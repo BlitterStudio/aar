@@ -155,7 +155,7 @@ because the registers differ.
 | C-TABLE.23 | 8.8 | MUST | zz9000 | any | payload | yes | `aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)` returns a table whose `size` covers `build_id`; `gl_bind_flags` is NULL when the GL group is absent |
 | C-TABLE.24 | 3.5 | MUST | core | any | payload | yes | the error codes a call returns are the ones of section 3.5: over a battery of failing calls the payload makes (files, heap, shared buffers, groups, absent slots), no code is outside -1 to -17 |
 | C-TABLE.25 | 3.6 | MUST | core | any | none | todo | not tested here: the major and minor check on the client's view is C-CLIENT.3 |
-| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 84 slots (42 core, five optional slots, the groups, three async file slots and two optional native requesters) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 exercise optional calls |
+| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 85 slots (42 core, five optional slots, the groups, three async file slots, two optional native requesters and one optional native menu slot) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
 | C-TABLE.27 | 3.3 | MUST | core | any | none | todo | not tested: apps MUST NOT gate on `version`; an obligation of the app |
 | C-TABLE.28 | 3.5 | MUST | core | any | none | todo | not tested: the numeric values of the error codes are pinned by the header and `tests/abi_check.sh` |
 | C-TABLE.29 | 8.8 | SHOULD | core | any | none | todo | not tested: an app that uses an extension SHOULD say it is not portable; documentation of the app |
@@ -520,6 +520,10 @@ The runner supplies its own display table to `aar_serve` (pixel memory it names
 with `AARSharedToken`, where the platform allows) and reads the presented frames
 from it; with a real screen the picture is judged by the operator.
 
+The native menu row uses the client's built-in public window, not the
+runner's display table. Run it separately with
+`aar-conf ONLY=C-DISPLAY.37 INTERACTIVE`; see the [operator procedure](README.md#native-menus).
+
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
 | C-DISPLAY.1 | 8.2 | MUST | display | any | payload | yes | `display_open` of 320x200, 640x480 and 4096x1 in RGB565 and BGRA8888 succeeds with width, height and format as asked, `pitch` at least width times bytes per pixel, `reserved` 0, `caps` only defined bits |
@@ -557,6 +561,8 @@ from it; with a real screen the picture is judged by the operator.
 | C-DISPLAY.33 | 8.2 | MUST | display | any | none | todo | not tested: `display_resize` is `AAR_E_BUSY` while a flip is pending; a client that completes a flip at once never shows the state, and the runner's display table is not granted `AAR_DISPCAP_RESIZE` |
 | C-DISPLAY.34 | 8.2 | MUST | display | any | payload | yes | variant window: if `AAR_DISPCAP_PRESENT_FEEDBACK` is granted, a tracked synchronous flip and, where supported, an asynchronous one each produce one acknowledged result with the frame ID and a timestamp within the interval from submission to collection; conflicting flags are rejected. Without feedback support a tracked flip returns `AAR_E_NOSYS` and no ID |
 | C-DISPLAY.35 | 8.2 | MUST | display | any | payload | yes | variant present-latest: when LATEST and feedback are granted, four tracked frames each get one acknowledgement or replacement with their ID and a timestamp between submission and collection. The last frame is acknowledged and the replacement count agrees with the results |
+| C-DISPLAY.36 | 3.3, 8.2, 9.6 | MUST | display | any | payload | yes | variant std: installing and clearing a native menu on the runner's replacement display return `AAR_E_NOSYS`. The same calls on a runtime with no menu slot return `AAR_E_NOSYS`. With a slot and input available, a wrong surface ID, missing entries, bad group order, duplicate IDs or shortcuts, bad flags or reserved bytes, and exceeded count, label or wire limits return `AAR_E_INVAL` |
+| C-DISPLAY.37 | 8.2, 8.3 | SHOULD | display | any | runner | yes | exact `ONLY=C-DISPLAY.37 INTERACTIVE`: the app asserts the order, IDs and fields of real menu events, rejects any Save event or raw right input while attached, and requires a right press/release both after clear and after close/reopen without a menu. The operator checks the native labels, disabled Save and check mark before/after replacement and absence of the strip after clear/reopen. Return in the window confirms the observations; Escape fails. The app has 90 seconds; the runner requests stop at 100 seconds. `AAR_E_NOSYS` on the first install skips |
 
 ## C-INPUT: events and input (sections 8.3, 9.6, 10.4)
 

@@ -151,6 +151,7 @@
 #define AHIST_S16S 3
 
 #define IDCMP_MOUSEBUTTONS 0x00000008UL
+#define IDCMP_MENUPICK 0x00000100UL
 #define IDCMP_MOUSEMOVE 0x00000010UL
 #define IDCMP_CLOSEWINDOW 0x00000200UL
 #define IDCMP_RAWKEY 0x00000400UL
@@ -164,6 +165,22 @@
 #define MIDDLEDOWN 0x6A
 #define MIDDLEUP 0xEA
 #define WFLG_WINDOWACTIVE 0x2000
+#define WFLG_RMBTRAP 0x00010000UL
+#define CHECKIT 0x0001u
+#define MENUTOGGLE 0x0008u
+#define ITEMENABLED 0x0010u
+#define CHECKED 0x0100u
+#define MENUNUM(code) ((code) & 0x1fu)
+#define ITEMNUM(code) (((code) >> 5) & 0x3fu)
+#define SUBNUM(code) (((code) >> 11) & 0x1fu)
+#define NOSUB 0x1fu
+#define MENUNULL 0xffffu
+#define NM_END 0
+#define NM_TITLE 1
+#define NM_ITEM 2
+#define NM_ITEMDISABLED 0x0010u
+#define NM_BARLABEL ((STRPTR)(intptr_t)-1)
+#define GTMENUITEM_USERDATA(item) ((item)->hx_data)
 #define IDCMP_NEWSIZE 0x00000002UL
 #define IDCMP_ACTIVEWINDOW 0x00040000UL
 #define IDCMP_INACTIVEWINDOW 0x00080000UL
@@ -460,9 +477,31 @@ struct ScreenBuffer {
     int hx_safe_out;             /* a SafeMessage is still to come */
     int hx_changes;
 };
+struct NewMenu {
+    UBYTE nm_Type;
+    STRPTR nm_Label, nm_CommKey;
+    UWORD nm_Flags;
+    LONG nm_MutualExclude;
+    APTR nm_UserData;
+};
+struct MenuItem {
+    struct MenuItem *NextItem;
+    UWORD Flags, NextSelect;
+    BYTE Command;
+    const char *hx_label;
+    APTR hx_data;
+};
+struct Menu {
+    struct Menu *NextMenu;
+    struct MenuItem *FirstItem;
+    const char *hx_title;
+    struct Screen *hx_layout_screen;
+    struct Window *hx_attached;
+    int hx_was_set;
+};
 struct Window {
     struct MsgPort *UserPort;
-    UWORD Flags;
+    ULONG Flags;
     WORD Width, Height;
     struct Screen *WScreen;
     struct RastPort *RPort;
@@ -470,6 +509,7 @@ struct Window {
     struct RastPort hx_rp;
     /* what the test asks about the window it was opened with */
     ULONG IDCMPFlags;
+    struct Menu *MenuStrip;
     int hx_close_gadget, hx_size_gadget, hx_custom_screen;
     struct Screen *hx_pub;
     char hx_title[256], hx_screen_title[256];
@@ -480,6 +520,7 @@ struct IntuiMessage {
     UWORD Code, Qualifier;
     WORD MouseX, MouseY;
     APTR IAddress;
+    struct Menu *hx_pick_strip;
 };
 struct InputEvent {
     struct InputEvent *ie_NextEvent;
@@ -2004,6 +2045,15 @@ HX_UNUSED static int hx_pub_front;                   /* the public screen was br
 HX_UNUSED static int hx_pub_locks;
 HX_UNUSED static struct Screen *hx_cur_screen;
 HX_UNUSED static struct Window *hx_cur_window;
+HX_UNUSED static struct Library hx_gadtools_lib;
+HX_UNUSED static int hx_gadtools_present, hx_gadtools_open, hx_gadtools_opens;
+HX_UNUSED static int hx_menus_live, hx_visual_live, hx_menu_gate;
+HX_UNUSED static int hx_menu_fail_create, hx_menu_fail_visual, hx_menu_fail_layout, hx_menu_fail_set;
+HX_UNUSED static unsigned hx_menu_sets, hx_menu_clears, hx_menu_resets;
+HX_UNUSED static struct IntuiMessage *hx_pick_pending;
+/* Simulates Intuition finishing a user interaction while ClearMenuStrip waits. */
+HX_UNUSED static void (*hx_menu_finish)(void);
+HX_UNUSED static void (*hx_menu_attach_finish)(void);
 HX_UNUSED static int hx_requesters;
 HX_UNUSED static char hx_requester_text[256];
 HX_UNUSED static char hx_requester_format[16];
@@ -2112,6 +2162,15 @@ HX_UNUSED static struct Library *hx_open_lib(const char *name, ULONG version)
         hx_keymap_open++;
         return &hx_keymap_lib;
     }
+    if (strcmp(name, "gadtools.library") == 0) {
+        if (version != 36)
+            HX_FAIL("gadtools.library should require the first version with menus");
+        if (!hx_gadtools_present)
+            return NULL;
+        hx_gadtools_open++;
+        hx_gadtools_opens++;
+        return &hx_gadtools_lib;
+    }
     if (strcmp(name, "cybergraphics.library") == 0)
         HX_FAIL("OpenLibrary of cybergraphics.library: ScalePixelArray takes no BGRA8888 format");
     if (strcmp(name, "locale.library") == 0 && hx_locale_present) {
@@ -2139,6 +2198,12 @@ HX_UNUSED static void hx_close_lib(struct Library *l)
     }
     if (l == &hx_keymap_lib) {
         hx_keymap_open--;
+        return;
+    }
+    if (l == &hx_gadtools_lib) {
+        if (hx_gadtools_open <= 0 || (hx_gadtools_open == 1 && (hx_menus_live || hx_visual_live)))
+            HX_FAIL("gadtools.library closed with native objects outstanding");
+        hx_gadtools_open--;
         return;
     }
     if (l == &hx_locale_lib || l == &hx_iffparse_lib) {
@@ -2607,7 +2672,7 @@ HX_UNUSED static struct Window *hx_open_window(void *newwin, ULONG first, ...)
     struct Window *w;
     struct Screen *scr = NULL, *pub = NULL;
     ULONG idcmp = 0, iw = 0, ih = 0;
-    int close_gadget = 0, size_gadget = 0, size_bottom = 0;
+    int close_gadget = 0, size_gadget = 0, size_bottom = 0, rmb_trap = 0;
     const char *title = NULL;
 
     (void)newwin;
@@ -2631,6 +2696,8 @@ HX_UNUSED static struct Window *hx_open_window(void *newwin, ULONG first, ...)
             size_gadget = v != 0;
         else if (tag == WA_SizeBBottom)
             size_bottom = v != 0;
+        else if (tag == WA_RMBTrap)
+            rmb_trap = v != 0;
         else if (tag == WA_Title)
             title = (const char *)(uintptr_t)v;
         tag = va_arg(ap, ULONG);
@@ -2638,7 +2705,7 @@ HX_UNUSED static struct Window *hx_open_window(void *newwin, ULONG first, ...)
     va_end(ap);
     w = hx_alloc(sizeof(*w), 1);
     w->UserPort = hx_port_new();
-    w->Flags = WFLG_WINDOWACTIVE;
+    w->Flags = WFLG_WINDOWACTIVE | (rmb_trap ? WFLG_RMBTRAP : 0UL);
     w->RPort = &w->hx_rp;
     w->IDCMPFlags = idcmp;
     w->hx_close_gadget = close_gadget;
@@ -2671,6 +2738,8 @@ HX_UNUSED static struct Window *hx_open_window(void *newwin, ULONG first, ...)
 
 HX_UNUSED static void hx_close_window(struct Window *w)
 {
+    if (w->MenuStrip)
+        HX_FAIL("CloseWindow used before ClearMenuStrip");
     while (w->UserPort->n) {
         struct Message *m = hx_getmsg(w->UserPort);
 
@@ -2681,6 +2750,189 @@ HX_UNUSED static void hx_close_window(struct Window *w)
     if (hx_cur_window == w)
         hx_cur_window = NULL;
     hx_free(w);
+}
+
+HX_UNUSED static struct Menu *hx_create_menus(const struct NewMenu *nm)
+{
+    struct Menu *head = NULL;
+    struct Menu **tail = &head;
+    struct MenuItem **items = NULL;
+
+    if (!hx_gadtools_open || hx_menu_gate)
+        HX_FAIL("CreateMenusA without GadTools or under Forbid");
+    if (hx_menu_fail_create)
+        return NULL;
+    for (; nm->nm_Type != NM_END; nm++) {
+        if (nm->nm_Type == NM_TITLE) {
+            struct Menu *m = hx_alloc(sizeof(*m), 1);
+
+            m->hx_title = (const char *)nm->nm_Label;
+            *tail = m;
+            tail = &m->NextMenu;
+            items = &m->FirstItem;
+        } else if (nm->nm_Type == NM_ITEM && items) {
+            struct MenuItem *item = hx_alloc(sizeof(*item), 1);
+
+            item->hx_label = (const char *)nm->nm_Label;
+            item->hx_data = nm->nm_UserData;
+            item->Command = nm->nm_CommKey ? (BYTE)nm->nm_CommKey[0] : 0;
+            item->Flags = (UWORD)(nm->nm_Flags & (CHECKIT | MENUTOGGLE | CHECKED));
+            if (!(nm->nm_Flags & NM_ITEMDISABLED) && nm->nm_Label != NM_BARLABEL)
+                item->Flags |= ITEMENABLED;
+            item->NextSelect = MENUNULL;
+            *items = item;
+            items = &item->NextItem;
+        } else {
+            HX_FAIL("CreateMenusA with an invalid item");
+        }
+    }
+    if (!head)
+        HX_FAIL("CreateMenusA without any menus");
+    hx_menus_live++;
+    return head;
+}
+
+HX_UNUSED static void hx_free_menus(struct Menu *m)
+{
+    if (!hx_gadtools_open || hx_menu_gate || !m || m->hx_attached || hx_menus_live <= 0)
+        HX_FAIL("FreeMenus on an attached or invalid strip");
+    while (m) {
+        struct Menu *next = m->NextMenu;
+        struct MenuItem *item = m->FirstItem;
+
+        if (!hx_mem_live(m->hx_title) || !m->hx_title[0])
+            HX_FAIL("GadTools menu title did not outlive its strip");
+        while (item) {
+            struct MenuItem *next_item = item->NextItem;
+
+            if (item->hx_label != (const char *)NM_BARLABEL &&
+                (!hx_mem_live(item->hx_label) || !item->hx_label[0]))
+                HX_FAIL("GadTools menu label did not outlive its strip");
+            hx_free(item);
+            item = next_item;
+        }
+        hx_free(m);
+        m = next;
+    }
+    hx_menus_live--;
+}
+
+HX_UNUSED static APTR hx_get_visual_info(struct Screen *screen)
+{
+    if (!hx_gadtools_open || hx_menu_gate || !screen)
+        HX_FAIL("GetVisualInfoA without GadTools or a screen, or under Forbid");
+    if (hx_menu_fail_visual)
+        return NULL;
+    hx_visual_live++;
+    return screen;
+}
+
+HX_UNUSED static void hx_free_visual_info(APTR vi)
+{
+    if (!hx_gadtools_open || hx_menu_gate || !vi || hx_visual_live <= 0)
+        HX_FAIL("FreeVisualInfo on invalid visual info");
+    hx_visual_live--;
+}
+
+HX_UNUSED static int hx_layout_menus(struct Menu *m, APTR vi)
+{
+    if (!hx_gadtools_open || hx_menu_gate || !vi || !hx_visual_live || !m || m->hx_attached)
+        HX_FAIL("LayoutMenusA without a detached strip and live visual info");
+    if (hx_menu_fail_layout)
+        return 0;
+    m->hx_layout_screen = vi;
+    return 1;
+}
+
+HX_UNUSED static int hx_set_menu_strip(struct Window *w, struct Menu *m)
+{
+    if (hx_menu_gate || hx_pick_pending || !w || !w->hx_pub || w->MenuStrip ||
+        !(w->IDCMPFlags & IDCMP_MENUPICK) || m->hx_attached ||
+        m->hx_layout_screen != w->WScreen)
+        HX_FAIL("SetMenuStrip without a laid out strip and detached public input window");
+    if (hx_menu_attach_finish) {
+        void (*finish)(void) = hx_menu_attach_finish;
+
+        hx_menu_attach_finish = NULL;
+        finish();
+    }
+    if (hx_menu_fail_set)
+        return 0;
+    hx_menu_sets++;
+    m->hx_was_set = 1;
+    w->MenuStrip = m;
+    m->hx_attached = w;
+    return 1;
+}
+
+HX_UNUSED static void hx_clear_menu_strip(struct Window *w)
+{
+    if (hx_menu_gate || hx_pick_pending || !w || !w->MenuStrip ||
+        w->MenuStrip->hx_attached != w)
+        HX_FAIL("ClearMenuStrip under Forbid, before reply or without an attached strip");
+    if (hx_menu_finish) {
+        void (*finish)(void) = hx_menu_finish;
+
+        hx_menu_finish = NULL;
+        finish();
+    }
+    hx_menu_clears++;
+    w->MenuStrip->hx_attached = NULL;
+    w->MenuStrip = NULL;
+}
+
+HX_UNUSED static int hx_reset_menu_strip(struct Window *w, struct Menu *m)
+{
+    if (hx_menu_gate || hx_pick_pending || !w || !m || w->MenuStrip || m->hx_attached ||
+        !m->hx_was_set || m->hx_layout_screen != w->WScreen)
+        HX_FAIL("ResetMenuStrip without a previously initialized detached menu strip");
+    hx_menu_resets++;
+    w->MenuStrip = m;
+    m->hx_attached = w;
+    return 1;
+}
+
+static struct MenuItem *hx_find_menu_item(struct Menu *m, UWORD code)
+{
+    struct MenuItem *item;
+    unsigned n;
+
+    if (code == MENUNULL || SUBNUM(code) != NOSUB)
+        return NULL;
+    for (n = MENUNUM(code); m && n; n--)
+        m = m->NextMenu;
+    item = m ? m->FirstItem : NULL;
+    for (n = ITEMNUM(code); item && n; n--)
+        item = item->NextItem;
+    return item;
+}
+
+HX_UNUSED static struct MenuItem *hx_item_address(struct Menu *m, UWORD code)
+{
+    if (!hx_menu_gate || !hx_pick_pending || hx_pick_pending->hx_pick_strip != m ||
+        !hx_block_live(m))
+        HX_FAIL("ItemAddress without the original strip and an unreplied MENUPICK");
+    return hx_find_menu_item(m, code);
+}
+
+HX_UNUSED static void hx_permit(void)
+{
+    if (!hx_menu_gate)
+        HX_FAIL("Permit without Forbid");
+    hx_menu_gate--;
+}
+
+HX_UNUSED static struct Message *hx_get_serve_msg(struct MsgPort *port)
+{
+    struct Message *m = hx_getmsg(port);
+
+    if (m && hx_cur_window && port == hx_cur_window->UserPort &&
+        ((struct IntuiMessage *)m)->Class == IDCMP_MENUPICK) {
+        if (hx_pick_pending)
+            HX_FAIL("took a second MENUPICK without returning the first");
+        hx_pick_pending = (struct IntuiMessage *)m;
+    }
+    return m;
 }
 
 /* A message of the input window: the test's input. */
@@ -2697,11 +2949,57 @@ HX_UNUSED static void hx_window_post(ULONG cls, UWORD code, UWORD qual, WORD mx,
     im->MouseX = mx;
     im->MouseY = my;
     im->IAddress = hx_post_iaddr;
+    if (cls == IDCMP_MENUPICK)
+        im->hx_pick_strip = hx_cur_window->MenuStrip;
     hx_post(hx_cur_window->UserPort, &im->ExecMessage);
+}
+
+#define HX_MENU_CODE(menu, item) ((UWORD)((menu) | ((item) << 5) | (NOSUB << 11)))
+
+static void hx_menu_pick_chain(const UWORD *codes, unsigned count)
+{
+    struct Window *w = hx_cur_window;
+    unsigned i;
+
+    if (!w || !w->MenuStrip || (w->Flags & WFLG_RMBTRAP))
+        HX_FAIL("menu activated on a window that traps the right mouse");
+    for (i = 0; i < count; i++) {
+        struct MenuItem *item = hx_find_menu_item(w->MenuStrip, codes[i]);
+
+        if (!item)
+            HX_FAIL("the test selected a non-existent menu item");
+        /* In classic Intuition CHECKIT alone sets the check on selection. */
+        if ((item->Flags & (ITEMENABLED | CHECKIT)) == (ITEMENABLED | CHECKIT))
+            item->Flags |= CHECKED;
+        item->NextSelect = i + 1u < count ? codes[i + 1u] : MENUNULL;
+    }
+    hx_window_post(IDCMP_MENUPICK, count ? codes[0] : MENUNULL, 0, 0, 0);
+}
+
+HX_UNUSED static void hx_menu_command(UBYTE key, UWORD raw)
+{
+    struct Menu *m;
+    unsigned menu, index;
+
+    for (m = hx_cur_window->MenuStrip, menu = 0; m; m = m->NextMenu, menu++) {
+        struct MenuItem *item;
+
+        for (item = m->FirstItem, index = 0; item; item = item->NextItem, index++) {
+            if (item->Command == key && (item->Flags & ITEMENABLED)) {
+                UWORD code = HX_MENU_CODE(menu, index);
+
+                hx_menu_pick_chain(&code, 1);
+                return; /* Intuition consumes a matching command-key event. */
+            }
+        }
+    }
+    hx_window_post(IDCMP_RAWKEY, raw, IEQUALIFIER_RCOMMAND, 0, 0);
 }
 
 HX_UNUSED static void hx_reply_msg(struct Message *m)
 {
+    if (hx_pick_pending && &hx_pick_pending->ExecMessage == m)
+        hx_pick_pending = NULL;
     /* The window's messages are the test's: the reply gives them back. */
     hx_free(m);
 }
@@ -3308,6 +3606,13 @@ HX_UNUSED static void hx_reset(void)
     hx_pub_front = hx_pub_locks = 0;
     hx_cur_screen = NULL;
     hx_cur_window = NULL;
+    hx_gadtools_present = 1;
+    hx_gadtools_open = hx_gadtools_opens = hx_menus_live = hx_visual_live = hx_menu_gate = 0;
+    hx_menu_fail_create = hx_menu_fail_visual = hx_menu_fail_layout = hx_menu_fail_set = 0;
+    hx_menu_sets = hx_menu_clears = hx_menu_resets = 0;
+    hx_pick_pending = NULL;
+    hx_menu_finish = NULL;
+    hx_menu_attach_finish = NULL;
     hx_requesters = 0;
     hx_requester_text[0] = 0;
     hx_requester_format[0] = 0;
@@ -3371,13 +3676,15 @@ HX_UNUSED static void hx_reset(void)
 #define X_WAIT_IO(io) hx_wait_io(io)
 #define X_CHECK_IO(io) hx_check_io(io)
 #define X_PUT_MSG(port, msg) hx_putmsg((port), (msg))
-#define X_GET_MSG(port) hx_getmsg(port)
+#define X_GET_MSG(port) hx_get_serve_msg(port)
 #define X_REPLY_MSG(msg) hx_reply_msg(msg)
 #define X_WAIT_PORT(port) hx_waitport(port)
 #define X_WAIT(mask) hx_wait(mask)
 #define X_SET_SIGNAL(n, m) hx_setsignal((n), (m))
 #define X_OPEN_LIB(name, ver) hx_open_lib((const char *)(name), (ver))
 #define X_CLOSE_LIB(l) hx_close_lib(l)
+#define X_FORBID() ((void)hx_menu_gate++)
+#define X_PERMIT() hx_permit()
 #define X_DATE_STAMP(ds) (*(ds) = hx_clock)
 #define X_GET_VAR(name, buf, size, flags) hx_get_var((const char *)(name), (char *)(buf), (size), (flags))
 #define X_OPEN_LOCALE(s, name) ((void)(s), hx_open_locale((const char *)(name)))
@@ -3420,6 +3727,15 @@ HX_UNUSED static void hx_reset(void)
 #define X_BUILD_EASY_REQUEST(w, es, flags, args) hx_build_easy_request((w), (es), (flags), (args))
 #define X_SYS_REQ_HANDLER(w, flags, wait) hx_sys_req_handler((w), (flags), (wait))
 #define X_FREE_SYS_REQUEST(w) hx_free_sys_request(w)
+#define X_SET_MENU_STRIP(win, menu) hx_set_menu_strip((win), (menu))
+#define X_CLEAR_MENU_STRIP(win) hx_clear_menu_strip(win)
+#define X_RESET_MENU_STRIP(win, menu) hx_reset_menu_strip((win), (menu))
+#define X_ITEM_ADDRESS(menu, code) hx_item_address((menu), (code))
+#define X_CREATE_MENUS(s, nm) ((void)(s), hx_create_menus(nm))
+#define X_FREE_MENUS(s, m) ((void)(s), hx_free_menus(m))
+#define X_GET_VISUAL_INFO(s, scr) ((void)(s), hx_get_visual_info(scr))
+#define X_FREE_VISUAL_INFO(s, vi) ((void)(s), hx_free_visual_info(vi))
+#define X_LAYOUT_MENUS(s, m, vi) ((void)(s), hx_layout_menus((m), (vi)))
 
 #define X_AAR_STATUS(h, st) aar_core_status(hx_aar, (h), (st))
 #define X_AAR_STOP(h) aar_core_stop(hx_aar, (h))

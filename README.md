@@ -28,6 +28,10 @@ welcome as issues in this repository.
 The firmware in [BlitterStudio/zz9000-firmware](https://github.com/BlitterStudio/zz9000-firmware)
 pins the commit of this repository it builds against in `sdk/AAR_REF`.
 
+The native Amiga client can put [app-defined menus](docs/aar-developer-guide.md#native-menus)
+on its public display windows. Apps can fall back to their own controls where
+the native menu service is unavailable.
+
 ## Layout
 
 | Path | Content |

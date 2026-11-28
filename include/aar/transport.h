@@ -403,6 +403,10 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 #define AAR_OP_DISPLAY_TITLE   0x37u /* arg: ID; title in buf, NUL-terminated, at most 255 bytes, UTF-8 (the client converts) */
 #define AAR_OP_DISPLAY_POINTER 0x38u /* arg: ID, MODE, W, H, HOT_X, HOT_Y (int32); CUSTOM: big-endian 0xAARRGGBB words in buf */
 #define AAR_OP_DISPLAY_VBLANK  0x39u /* arg: ID, TIMEOUT_US; completes at the next vertical blank, or AAR_E_TIMEDOUT */
+/* Native menu. All other args and entry flags are zero. The payload is input
+ * only: concatenated records with no count, padding or NULs. buf_len 0 clears
+ * the strip and requires no buffer token. */
+#define AAR_OP_DISPLAY_MENU    0x3Au /* arg: ID; records in buf */
 
 /* Audio. */
 #define AAR_OP_AUDIO_OPEN      0x40u /* arg: RATE, CHANNELS, ROUTE; ring named in buf, buf_len (allocated by the runtime); out: RATE, CHANNELS, RING (echoes buf), RING_BYTES, FRAMES */
@@ -503,6 +507,12 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 /* One DISPLAY_MODES record: six big-endian words in aar_display_mode order
  * (width, height, refresh_mhz, formats, flags, reserved). */
 #define AAR_DISPLAY_MODE_REC_BYTES 24u
+
+#define AAR_A_DISPLAY_MENU_ID 0u
+/* One DISPLAY_MENU record: kind:u8, flags:u8, id:BE16, shortcut:u8,
+ * label_bytes:u8, then label_bytes UTF-8 bytes (no trailing NUL). Record
+ * headers may be unaligned. The strip is at most AAR_MENU_MAX_BYTES bytes. */
+#define AAR_MENU_REC_BYTES 6u
 
 #define AAR_A_AUDIO_OPEN_RATE     0u
 #define AAR_A_AUDIO_OPEN_CHANNELS 1u

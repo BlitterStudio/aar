@@ -264,6 +264,7 @@ typedef struct aar_shared {
 #define AAR_EV_WHEEL        10u  /* dx: horizontal steps (+ right), dy: vertical steps (+ down, towards the user); buttons: qualifiers. Sent when the client can produce it; the wheel is then not sent as raw keys */
 #define AAR_EV_CLOSE_REQUEST 11u /* the close gadget was used; only with AAR_DISPCAP_CLOSE_REQUEST, which then replaces the stop that gadget sends */
 #define AAR_EV_ACTIVE       12u  /* code 1: the display gained input focus, 0: lost it. Sent when the client can produce it */
+#define AAR_EV_MENU         13u  /* code: nonzero app menu item ID; dx, dy, buttons and reserved are zero */
 
 /* AAR_EV_MOUSE: code is 0 for motion only, or the button whose state changed
  * (1 left, 2 right, 3 middle). buttons holds the state of all buttons. */
@@ -291,7 +292,8 @@ typedef struct aar_shared {
 #define AAR_BREAK_CTRL_F 6u
 
 /* 16 bytes on both profiles. code: Amiga raw key (up bit removed), AAR_BREAK_*,
- * the mouse button that changed, the joystick port, or a code point (TEXT);
+ * the mouse button that changed, the joystick port, a code point (TEXT), or
+ * an app menu item ID (MENU);
  * dx, dy: mouse deltas or position, joystick axes -1, 0, 1, wheel steps, or
  * the new size (RESIZE); buttons: key qualifiers, AAR_MOUSE_* bits or
  * AAR_JOY_* bits; time_ms: a timestamp in milliseconds that the client
@@ -503,6 +505,29 @@ typedef struct aar_pointer {
     const uint32_t *argb;     /* width * height pixels, 0xAARRGGBB in host order; alpha 0 is transparent */
 } aar_pointer;
 
+/* Native menu description. Each TITLE starts a group with at least one ITEM.
+ * Titles and separators have zero id, flags and shortcut. Item IDs and any
+ * ASCII alphanumeric shortcuts (case insensitive) are unique in a strip. */
+#define AAR_MENU_TITLE     1u
+#define AAR_MENU_ITEM      2u
+#define AAR_MENU_SEPARATOR 3u
+
+#define AAR_MENU_DISABLED  (1u << 0)
+#define AAR_MENU_CHECKABLE (1u << 1)
+#define AAR_MENU_CHECKED   (1u << 2) /* requires CHECKABLE; the app owns the check state */
+
+#define AAR_MENU_MAX_ENTRIES 32u
+#define AAR_MENU_LABEL_MAX   63u   /* UTF-8 bytes, excluding the NUL */
+#define AAR_MENU_MAX_BYTES   1024u /* encoded strip, including record headers */
+
+typedef struct aar_menu_entry {
+    uint16_t id;             /* nonzero for an ITEM; stable command ID for the life of the app */
+    uint8_t kind, flags;
+    uint8_t shortcut;        /* 0 or ASCII letter/digit for the native command key */
+    uint8_t reserved[3];     /* zero */
+    const char *label;       /* nonempty UTF-8 for TITLE and ITEM; NULL for SEPARATOR */
+} aar_menu_entry;
+
 /* ---- Audio (spec 8.4) ------------------------------------------------------------------------ */
 
 /* Rates a platform may grant; 22050 is mandatory. Channels: 2. */
@@ -606,6 +631,7 @@ typedef struct aar_audio_decode_result {
  *      the table's size covers are non-NULL, except where a slot is marked
  *      optional below.
  *   5. Optional asynchronous file slots.
+ *   6. Optional native UI slots, independent of the group slots.
  * A slot exists if `size` covers it (AAR_API_COVERS). A slot that exists and is
  * NULL means "not implemented".
  *
@@ -756,6 +782,10 @@ typedef struct aar_api {
     /* -- optional: native message requester -- */
     int      (*requester)(const char *title, const char *text,
                           const char *buttons, uint32_t *choice);
+
+    /* -- optional: native display menu -- */
+    int      (*display_set_menu)(uint32_t surface_id, const aar_menu_entry *entries,
+                                 uint32_t count);
 } aar_api;
 
 /* True when size covers field. A NULL function pointer still means absent. */
@@ -945,6 +975,14 @@ int      aar_display_present(uint32_t id, uint32_t flags, uint64_t *frame_id);
 /* Returns 1 and consumes a result, 0 if none is ready, or a negative error.
  * May be called after display close. Does not block or pump display events. */
 int      aar_display_present_poll(aar_present_result *out);
+/* Atomically replace the native menu strip, or clear it with count 0. No
+ * submenus. Enabled picks arrive as AAR_EV_MENU; replacing the strip does
+ * not change the IDs in events already queued for the app. Unsupported
+ * displays return AAR_E_NOSYS; an invalid ID or description returns
+ * AAR_E_INVAL. A failed request leaves the current strip unchanged
+ * while the app is running. */
+int      aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries,
+                              uint32_t count);
 
 int      aar_audio_open(uint32_t rate, uint32_t channels, aar_audio *out);
 int      aar_audio_close(void);
@@ -995,7 +1033,7 @@ void     aar_free(void *p);
       AAR_ALIGNOF(type) - 1u) & ~(AAR_ALIGNOF(type) - 1u))
 
 /* Number of pointer slots in the table after the 16-byte header. */
-#define AAR_API_SLOT_COUNT 84u
+#define AAR_API_SLOT_COUNT 85u
 #define AAR_API_CORE_SLOT_COUNT 42u
 
 AAR_STATIC_ASSERT(sizeof(aar_info) == 88, "aar_info size");
@@ -1064,6 +1102,13 @@ AAR_STATIC_ASSERT(offsetof(aar_pointer, hot_x) == 8, "aar_pointer.hot_x");
 AAR_STATIC_ASSERT(offsetof(aar_pointer, reserved) == 16, "aar_pointer.reserved");
 AAR_STATIC_ASSERT(offsetof(aar_pointer, argb) == 24, "aar_pointer.argb");
 AAR_STATIC_ASSERT(sizeof(aar_pointer) == AAR_ABI_SIZE(aar_pointer, 24, 1), "aar_pointer size");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, id) == 0, "aar_menu_entry.id");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, kind) == 2, "aar_menu_entry.kind");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, flags) == 3, "aar_menu_entry.flags");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, shortcut) == 4, "aar_menu_entry.shortcut");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, reserved) == 5, "aar_menu_entry.reserved");
+AAR_STATIC_ASSERT(offsetof(aar_menu_entry, label) == 8, "aar_menu_entry.label");
+AAR_STATIC_ASSERT(sizeof(aar_menu_entry) == 8 + sizeof(void *), "aar_menu_entry size");
 
 AAR_STATIC_ASSERT(offsetof(aar_audio, rate) == 4, "aar_audio.rate");
 AAR_STATIC_ASSERT(offsetof(aar_audio, flags) == 12, "aar_audio.flags");
@@ -1104,9 +1149,12 @@ AAR_STATIC_ASSERT(offsetof(aar_api, file_read_async) ==
 AAR_STATIC_ASSERT(offsetof(aar_api, requester) ==
                       offsetof(aar_api, file_request) + sizeof(void *),
                   "aar_api message requester follows the file requester");
-AAR_STATIC_ASSERT(offsetof(aar_api, requester) ==
+AAR_STATIC_ASSERT(offsetof(aar_api, display_set_menu) ==
+                      offsetof(aar_api, requester) + sizeof(void *),
+                  "aar_api native menu follows the message requester");
+AAR_STATIC_ASSERT(offsetof(aar_api, display_set_menu) ==
                       16 + (AAR_API_SLOT_COUNT - 1) * sizeof(void *),
-                  "aar_api ends at requester");
+                  "aar_api ends at display_set_menu");
 
 #ifdef __cplusplus
 }

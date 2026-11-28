@@ -81,7 +81,7 @@ static unsigned long failures;
     X(image_close) X(audio_decode_open) X(audio_decode)                  \
     X(audio_decode_close)                                              \
     X(file_read_async) X(file_write_async) X(file_collect)              \
-    X(file_request) X(requester)
+    X(file_request) X(requester) X(display_set_menu)
 
 #define GL_SLOTS(X)                                                      \
     X(Begin) X(End) X(Vertex2f) X(Vertex3f) X(Vertex3fv) X(TexCoord2f)   \
@@ -124,6 +124,7 @@ static void test_table(void)
     API_SLOTS(X)
 #undef X
     CHECK_EQ(index, AAR_API_SLOT_COUNT);
+    CHECK_EQ(AAR_API_SLOT_COUNT, 85);
     CHECK_EQ(sizeof(aar_api), 16 + AAR_API_SLOT_COUNT * P);
     CHECK_EQ(offsetof(aar_api, size), 0);
     CHECK_EQ(offsetof(aar_api, version), 4);
@@ -156,6 +157,7 @@ static void test_table(void)
     CHECK_EQ(offsetof(aar_api, file_collect), 16 + 81 * P);
     CHECK_EQ(offsetof(aar_api, file_request), 16 + 82 * P);
     CHECK_EQ(offsetof(aar_api, requester), 16 + 83 * P);
+    CHECK_EQ(offsetof(aar_api, display_set_menu), 16 + 84 * P);
 
     /* AAR_API_COVERS gates on size. */
     {
@@ -172,9 +174,13 @@ static void test_table(void)
         t.size = (uint32_t)offsetof(aar_api, requester);
         CHECK(AAR_API_COVERS(&t, file_request));
         CHECK(!AAR_API_COVERS(&t, requester));
+        t.size = (uint32_t)sizeof(t) - 1u;
+        CHECK(AAR_API_COVERS(&t, requester));
+        CHECK(!AAR_API_COVERS(&t, display_set_menu));
         t.size = (uint32_t)sizeof(t);
         CHECK(AAR_API_COVERS(&t, file_request));
         CHECK(AAR_API_COVERS(&t, requester));
+        CHECK(AAR_API_COVERS(&t, display_set_menu));
         t.version = AAR_API_VERSION;
         CHECK(AAR_API_AT_LEAST(&t, 6));
         CHECK(!AAR_API_AT_LEAST(&t, 7));
@@ -312,6 +318,15 @@ static void test_structures(void)
     CHECK_EQ(offsetof(aar_pointer, reserved), 16);
     CHECK_EQ(offsetof(aar_pointer, argb), 24);
 
+    CHECK_EQ(sizeof(aar_menu_entry), 8 + P);
+    CHECK_EQ(offsetof(aar_menu_entry, id), 0);
+    CHECK_EQ(offsetof(aar_menu_entry, kind), 2);
+    CHECK_EQ(offsetof(aar_menu_entry, flags), 3);
+    CHECK_EQ(offsetof(aar_menu_entry, shortcut), 4);
+    CHECK_EQ(offsetof(aar_menu_entry, reserved), 5);
+    CHECK_EQ(sizeof(((aar_menu_entry *)0)->reserved), 3);
+    CHECK_EQ(offsetof(aar_menu_entry, label), 8);
+
     CHECK_EQ(offsetof(aar_surface, id), 0);
     CHECK_EQ(offsetof(aar_surface, width), 4);
     CHECK_EQ(offsetof(aar_surface, height), 8);
@@ -383,14 +398,14 @@ static void test_structures(void)
         CHECK_EQ(sizeof(aar_audio), 40);
         CHECK_EQ(sizeof(aar_image_params), 32);
         CHECK_EQ(sizeof(aar_pointer), 32);
-        CHECK_EQ(sizeof(aar_api), 16 + 84 * 8);
+        CHECK_EQ(sizeof(aar_api), 16 + 85 * 8);
         CHECK_EQ(sizeof(aar_gl), 8 + 123 * 8);
     } else {
         CHECK_EQ(sizeof(aar_surface), 40);
         CHECK_EQ(sizeof(aar_audio), 28);
         CHECK_EQ(sizeof(aar_image_params), 28);
         CHECK_EQ(sizeof(aar_pointer), 28);
-        CHECK_EQ(sizeof(aar_api), 16 + 84 * 4);
+        CHECK_EQ(sizeof(aar_api), 16 + 85 * 4);
         CHECK_EQ(sizeof(aar_gl), 8 + 123 * 4);
 #if defined(__arm__)
         CHECK_EQ(sizeof(aar_shared), 24);
@@ -487,6 +502,7 @@ static void test_constants(void)
     CHECK_EQ(AAR_EV_WHEEL, 10);
     CHECK_EQ(AAR_EV_CLOSE_REQUEST, 11);
     CHECK_EQ(AAR_EV_ACTIVE, 12);
+    CHECK_EQ(AAR_EV_MENU, 13);
     CHECK_EQ(AAR_MOUSE_LEFT, 1);
     CHECK_EQ(AAR_MOUSE_RIGHT, 2);
     CHECK_EQ(AAR_MOUSE_MIDDLE, 4);
@@ -537,6 +553,15 @@ static void test_constants(void)
     CHECK_EQ(AAR_POINTER_BUSY, 2);
     CHECK_EQ(AAR_POINTER_CUSTOM, 3);
     CHECK_EQ(AAR_POINTER_MAX_DIM, 64);
+    CHECK_EQ(AAR_MENU_TITLE, 1);
+    CHECK_EQ(AAR_MENU_ITEM, 2);
+    CHECK_EQ(AAR_MENU_SEPARATOR, 3);
+    CHECK_EQ(AAR_MENU_DISABLED, 1);
+    CHECK_EQ(AAR_MENU_CHECKABLE, 2);
+    CHECK_EQ(AAR_MENU_CHECKED, 4);
+    CHECK_EQ(AAR_MENU_MAX_ENTRIES, 32);
+    CHECK_EQ(AAR_MENU_LABEL_MAX, 63);
+    CHECK_EQ(AAR_MENU_MAX_BYTES, 1024);
 
     CHECK_EQ(AAR_FILE_READ, 1);
     CHECK_EQ(AAR_FILE_WRITE, 2);
@@ -741,6 +766,7 @@ static void test_transport_layout(void)
             AAR_OP_DISPLAY_INFO, AAR_OP_DISPLAY_MODES,
             AAR_OP_DISPLAY_RESIZE, AAR_OP_DISPLAY_TITLE,
             AAR_OP_DISPLAY_POINTER, AAR_OP_DISPLAY_VBLANK,
+            AAR_OP_DISPLAY_MENU,
             AAR_OP_TIME_UNIX, AAR_OP_LOCALE_INFO, AAR_OP_ENV_GET,
             AAR_OP_CLIP_READ, AAR_OP_CLIP_WRITE,
         };
@@ -785,6 +811,9 @@ static void test_transport_layout(void)
     CHECK_EQ(AAR_OP_DISPLAY_TITLE, 0x37);
     CHECK_EQ(AAR_OP_DISPLAY_POINTER, 0x38);
     CHECK_EQ(AAR_OP_DISPLAY_VBLANK, 0x39);
+    CHECK_EQ(AAR_OP_DISPLAY_MENU, 0x3A);
+    CHECK_EQ(AAR_A_DISPLAY_MENU_ID, 0);
+    CHECK_EQ(AAR_MENU_REC_BYTES, 6);
     CHECK_EQ(AAR_OP_TIME_UNIX, 0x50);
     CHECK_EQ(AAR_OP_LOCALE_INFO, 0x51);
     CHECK_EQ(AAR_OP_ENV_GET, 0x52);

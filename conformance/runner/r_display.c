@@ -274,6 +274,62 @@ static int resize_accept(char *why)
     return 1;
 }
 
+/* The payload receives real Intuition input; Return in the test window
+ * confirms the visual conditions without an unbounded Shell prompt. */
+static void t_menu(int idx)
+{
+    const char *skip = conf_operator_skip_reason(conf_g.interactive, 1, conf_tests[idx].id, conf_g.only);
+    struct conf_run run;
+    struct conf_outcome out;
+    struct conf_parsed parsed;
+    char why[CONF_DETAIL_MAX];
+
+    if (skip || !(conf_g.info.groups & AAR_GROUP_INPUT)) {
+        conf_set_result(idx, CONF_R_SKIP, skip ? skip : "input group not declared");
+        return;
+    }
+    conf_emitf("# Follow the numbered test window title. Activate the window by left-clicking inside it.");
+    conf_emitf("# 1: Hold right mouse, pick Project/Open, release, then press Return in the window.");
+    conf_emitf("# 2: Press Right Amiga+O. 3: Use the menu to pick Show Mark once.");
+    conf_emitf("# 4: Reopen Project. Show Mark must still be unchecked. Release outside the items, then press Return.");
+    conf_emitf("# 5: Show Mark must now be checked and Save disabled. Try Save by mouse and Right Amiga+S,");
+    conf_emitf("#    then press Right Amiga+O and Return. Use Escape instead if anything looks wrong.");
+    conf_emitf("# 6: Right-click once inside the cleared window; Project must not appear.");
+    conf_emitf("# 7: Activate the reopened window, try Right Amiga+O and right-click once inside;");
+    conf_emitf("#    if Project appeared in step 6 or 7, press Escape. Otherwise press Return.");
+    conf_emitf("# Complete all steps within %u seconds. Press the main Return key, not keypad Enter.",
+               CD_MENU_ACTIVE_S);
+    conf_run_init(&run, "C-DISPLAY");
+    run.variant = CD_MENU_VARIANT;
+    run.serve_flags_off = AAR_SERVEF_NO_INPUT_WINDOW;
+    run.timeout_s = CD_MENU_ACTIVE_S + 10u;
+    run.norelay = 1;
+    conf_run_payload(&run, &out);
+    conf_parse_capture(&run, &parsed);
+    conf_run_free(&run);
+    if (out.timed_out) {
+        conf_set_result(idx, CONF_R_FAIL, "native menu payload exceeded the runner deadline");
+    } else if (!out.ran) {
+        conf_detailf(why, "native menu payload not run: %.120s", out.why);
+        conf_set_result(idx, CONF_R_FAIL, why);
+    } else if (out.end_reason != AAR_END_EXIT) {
+        conf_detailf(why, "native menu payload did not exit normally (end reason %lu)",
+                     (unsigned long)out.end_reason);
+        conf_set_result(idx, CONF_R_FAIL, why);
+    } else if (out.exit_code == CD_MENU_UNSUPPORTED) {
+        conf_set_result(idx, CONF_R_SKIP, "native menus unavailable (AAR_E_NOSYS)");
+    } else if (out.exit_code) {
+        conf_set_result(idx, CONF_R_FAIL, "native menu sequence failed; see payload diagnostic");
+    } else {
+        conf_set_result(idx, CONF_R_PASS,
+                        "Open x3 and Show Mark once; no Save; raw right press/release restored; visuals confirmed");
+    }
+}
+
+static const struct conf_r_test tests[] = {
+    { "C-DISPLAY.37", t_menu },
+};
+
 static const struct conf_operator operators[] = {
     { "C-DISPLAY.17", "picture", NULL, NULL, 0 },
     { "C-DISPLAY.30", "pointer", NULL, NULL, 0 },
@@ -306,6 +362,8 @@ static void on_end(const struct conf_run *run, const struct conf_outcome *out,
 
 const struct conf_area conf_area_display = {
     .name = "C-DISPLAY",
+    .tests = tests,
+    .test_count = CONF_COUNT(tests),
     .peers = peers,
     .peer_count = CONF_COUNT(peers),
     .variants = variants,

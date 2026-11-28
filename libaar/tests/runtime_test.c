@@ -308,6 +308,7 @@ static int test_wrappers(void)
     CHECK(memcmp(buf, "old", sizeof buf) == 0);
     CHECK(aar_requester(NULL, "Message", "OK", &choice) == AAR_E_NOSYS);
     CHECK(choice == 99u);
+    CHECK(aar_display_set_menu(1u, NULL, 0u) == AAR_E_NOSYS);
     return 0;
 }
 

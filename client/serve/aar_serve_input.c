@@ -71,14 +71,39 @@ static void push_text(struct aar_serve *s, uint16_t raw, uint16_t qual, APTR dea
         push_event(s, AAR_EV_TEXT, chars[i], 0, 0, qual);
 }
 
-static void drain_window(struct aar_serve *s, struct Window *win)
+static void menu_pick(struct aar_serve *s, struct Menu *strip, UWORD code)
+{
+    uint16_t ids[AAR_MENU_MAX_ENTRIES];
+    unsigned count = 0, walked = 0, i;
+
+    /* NextSelect lives in the strip, not the message. Snapshot it before
+     * replying and without letting Intuition rewrite the chain mid-walk. */
+    X_FORBID();
+    while (code != MENUNULL && SUBNUM(code) == NOSUB &&
+           walked++ < AAR_MENU_MAX_ENTRIES) {
+        struct MenuItem *item = X_ITEM_ADDRESS(strip, code);
+        uint32_t data;
+
+        if (!item)
+            break;
+        data = menu_item_data(item);
+        if ((uint16_t)data && !(data & ((uint32_t)AAR_MENU_DISABLED << 16)))
+            ids[count++] = (uint16_t)data;
+        code = item->NextSelect;
+    }
+    X_PERMIT();
+    for (i = 0; i < count; i++)
+        push_event(s, AAR_EV_MENU, ids[i], 0, 0, 0);
+}
+
+static int drain_window(struct aar_serve *s, struct Window *win, struct Menu *strip)
 {
     struct IntuiMessage *im;
     int absolute = (s->gfx.caps & AAR_DISPCAP_POINTER_ABS) != 0;
-    int extended_wheel;
+    int extended_wheel, menu_seen = 0;
 
     if (!win || !win->UserPort)
-        return;
+        return 0;
     extended_wheel = (win->IDCMPFlags & AAR_IDCMP_EXTENDEDMOUSE) != 0;
     while ((im = (struct IntuiMessage *)X_GET_MSG(win->UserPort)) != NULL) {
         ULONG class = im->Class;
@@ -87,6 +112,15 @@ static void drain_window(struct aar_serve *s, struct Window *win)
         WORD mx = im->MouseX;
         WORD my = im->MouseY;
         APTR dead = NULL;
+
+        if (class == IDCMP_MENUPICK) {
+            if (strip && !s->stop_asked) {
+                menu_pick(s, strip, code);
+                menu_seen = 1;
+            }
+            X_REPLY_MSG((struct Message *)im);
+            continue;
+        }
 
         if (class == AAR_IDCMP_EXTENDEDMOUSE) {
             int16_t delta[2] = {0, 0};
@@ -140,6 +174,8 @@ static void drain_window(struct aar_serve *s, struct Window *win)
                 continue;
             }
 
+            /* A native command shortcut arrives as MENUPICK, not RAWKEY.
+             * Unmatched Amiga chords remain normal raw input. */
             /* Ctrl-C and Ctrl-D/E/F are the loop's only while break_mask says so:
              * otherwise the key is the program's, an ordinary key event. */
             if (signal && !(s->cfg.break_mask & break_signal_bit(signal)))
@@ -160,6 +196,8 @@ static void drain_window(struct aar_serve *s, struct Window *win)
             uint16_t id = 0;
             int16_t px = 0, py = 0;
 
+            if (strip && (code == MENUDOWN || code == MENUUP))
+                continue;
             if (code == SELECTDOWN) { s->in.mouse_buttons |= 1u; id = 1; }
             else if (code == SELECTUP) { s->in.mouse_buttons &= (uint16_t)~1u; id = 1; }
             else if (code == MENUDOWN) { s->in.mouse_buttons |= 2u; id = 2; }
@@ -188,6 +226,7 @@ static void drain_window(struct aar_serve *s, struct Window *win)
             }
         }
     }
+    return menu_seen;
 }
 
 /* One CD32 pad or joystick port read with lowlevel.library: AAR_JOY_* buttons

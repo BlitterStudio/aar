@@ -11,6 +11,7 @@
  * the built-in screen). The variant resize reports each resize it answered to the runner as a
  * message that starts with "RSZ" (a = width, b = height), "RSZBAD" for a refused resize and "NOCP"
  * when the display did not grant AAR_DISPCAP_RESIZE.
+ * The menu variant is run separately by the runner's exact interactive test.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -28,6 +29,10 @@
 /* The runner compares the palette it received with cd_pal and answers with a result message
  * (ok, count = entries it has, errors = entries that differ). */
 #define CD_K_PALETTE "CONF-DISPLAY-PAL"
+
+#define CD_MENU_VARIANT "menu"
+#define CD_MENU_ACTIVE_S 90u
+#define CD_MENU_UNSUPPORTED 2
 
 #define CD_PAT_BYTES 1u /* row bytes (cd_byte(b, i, y)); the padding is not looked at */
 #define CD_PAT_QUADS 2u /* four colours: red, green / blue, white, by the layout in c */

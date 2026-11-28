@@ -1,8 +1,7 @@
 /*
  * aar_serve: the display backend (a Picasso96 screen, two screen buffers or a
  * panned tall screen, or a surface of its own shown in a window or scaled to
- * the screen; the palette, the input window, the pointer, the title and the mode
- * list).
+ * the screen; the palette, input window, pointer, title, modes and native menus).
  *
  * This file is part of aar_serve.c, which includes it after the services of the
  * loop and before the public calls; it is not compiled alone. State lives in the
@@ -468,10 +467,332 @@ static void release_surface(struct aar_serve *s)
     memset(&s->gfx.surf_ri, 0, sizeof(s->gfx.surf_ri));
 }
 
+/* GadTools borrows menu labels until FreeMenus. It copies each shortcut byte
+ * into the MenuItem, so the NewMenu array and command strings are only staging. */
+struct aar_serve_menu {
+    struct Menu *strip;
+    char labels[];
+};
+
+static int drain_window(struct aar_serve *s, struct Window *win, struct Menu *strip);
+
+static void menu_free(struct aar_serve *s, struct aar_serve_menu *menu)
+{
+    if (!menu)
+        return;
+    if (menu->strip)
+        X_FREE_MENUS(s, menu->strip);
+    X_FREE_VEC(menu);
+}
+
+static void menu_close_library(struct aar_serve *s)
+{
+    if (s->gfx.gadtools) {
+        X_CLOSE_LIB(s->gfx.gadtools);
+        s->gfx.gadtools = NULL;
+    }
+}
+
+static void menu_capture_right(struct aar_serve *s, struct Window *win, int capture)
+{
+    /* Intuition documents RMBTRAP as writable, but the flag change must be
+     * atomic with respect to its task. None of the menu calls may wait here. */
+    X_FORBID();
+    if (capture)
+        win->Flags |= WFLG_RMBTRAP;
+    else
+        win->Flags &= ~WFLG_RMBTRAP;
+    X_PERMIT();
+    s->in.mouse_buttons &= (uint16_t)~AAR_MOUSE_RIGHT;
+}
+
+static void dispose_detached_menu(struct aar_serve *s)
+{
+    menu_capture_right(s, s->gfx.win, 1);
+    menu_free(s, s->gfx.menu);
+    s->gfx.menu = NULL;
+}
+
+static void close_menu(struct aar_serve *s)
+{
+    if (s->gfx.menu) {
+        X_CLEAR_MENU_STRIP(s->gfx.win);
+        dispose_detached_menu(s);
+    }
+    menu_close_library(s);
+}
+
+/* Intuition can hold a menu call until tracking ends. Check again when
+ * it returns, before making a new strip effective or reporting success. */
+static int menu_request_status(struct aar_serve *s)
+{
+    uint32_t state, end_reason;
+
+    if (claim_live(s) && !s->stop_asked)
+        service_break_stop(s, 0);
+    if (claim_state(s, &state, &end_reason) != AAR_OK)
+        return claim_live(s) ? AAR_E_IO : AAR_E_STALE;
+    return !s->stop_asked && state == AAR_STATE_RUNNING && end_reason == AAR_END_NONE
+        ? AAR_OK : AAR_E_IO;
+}
+
+static uint32_t menu_item_data(struct MenuItem *item)
+{
+    return (uint32_t)(uintptr_t)GTMENUITEM_USERDATA(item);
+}
+
+static int menu_checks(struct Menu *strip, int restore)
+{
+    for (; strip; strip = strip->NextMenu) {
+        struct MenuItem *item;
+
+        for (item = strip->FirstItem; item; item = item->NextItem) {
+            UWORD checked = ((menu_item_data(item) >> 16) & AAR_MENU_CHECKED) ? CHECKED : 0;
+
+            if ((item->Flags & CHECKED) != checked) {
+                if (!restore)
+                    return 1;
+                item->Flags = (UWORD)((item->Flags & ~CHECKED) | checked);
+            }
+        }
+    }
+    return 0;
+}
+
+static void sync_menu_checks(struct aar_serve *s)
+{
+    struct Menu *strip = s->gfx.menu->strip;
+
+    /* CHECKIT without MENUTOGGLE can still set CHECKED on a selection.
+     * Nothing may mutate native menu items while they are attached. */
+    if (menu_checks(strip, 0)) {
+        X_CLEAR_MENU_STRIP(s->gfx.win);
+        /* An interaction that finished during Clear may have queued a pick.
+         * Read it before another interaction on the same strip can reuse it. */
+        drain_window(s, s->gfx.win, strip);
+        if (menu_request_status(s) != AAR_OK) {
+            dispose_detached_menu(s);
+            menu_close_library(s);
+            return;
+        }
+        menu_checks(strip, 1);
+        X_RESET_MENU_STRIP(s->gfx.win, strip);
+        if (menu_request_status(s) != AAR_OK)
+            close_menu(s);
+    }
+}
+
+/* Decode and convert before touching the strip. labels has buf_len bytes when
+ * the window can use the result; otherwise one scratch label is enough. */
+static int menu_decode(const struct aar_serve_req *q, struct NewMenu *entries,
+                       char keys[AAR_MENU_MAX_ENTRIES][2], char *labels)
+{
+    const uint8_t *p = q->buf;
+    uint32_t left = q->buf_len;
+    unsigned count = 0;
+    int have_title = 0, have_item = 0;
+    char scratch[AAR_MENU_LABEL_MAX + 1u];
+
+    while (left) {
+        struct NewMenu nm = {0};
+        unsigned kind, flags, id, key, bytes, i;
+
+        if (left < AAR_MENU_REC_BYTES || count == AAR_MENU_MAX_ENTRIES)
+            return 0;
+        kind = p[0];
+        flags = p[1];
+        /* The previous label can leave this record at an odd offset. */
+        id = ((unsigned)p[2] << 8) | p[3];
+        key = p[4];
+        bytes = p[5];
+        p += AAR_MENU_REC_BYTES;
+        left -= AAR_MENU_REC_BYTES;
+        if (bytes > left || bytes > AAR_MENU_LABEL_MAX ||
+            (kind != AAR_MENU_ITEM && (id || flags || key)))
+            return 0;
+        switch (kind) {
+        case AAR_MENU_TITLE:
+            if (have_title && !have_item)
+                return 0;
+            have_title = 1;
+            have_item = 0;
+            nm.nm_Type = NM_TITLE;
+            break;
+        case AAR_MENU_ITEM:
+            if (!have_title || !id ||
+                (flags & ~(AAR_MENU_DISABLED | AAR_MENU_CHECKABLE | AAR_MENU_CHECKED)) ||
+                ((flags & AAR_MENU_CHECKED) && !(flags & AAR_MENU_CHECKABLE)))
+                return 0;
+            if (key >= 'a' && key <= 'z')
+                key -= 'a' - 'A';
+            if (key && !(key >= 'A' && key <= 'Z') && !(key >= '0' && key <= '9'))
+                return 0;
+            for (i = 0; i < count; i++)
+                if ((uint16_t)(uintptr_t)entries[i].nm_UserData == id ||
+                    (key && (unsigned char)keys[i][0] == key))
+                    return 0;
+            have_item = 1;
+            nm.nm_Type = NM_ITEM;
+            nm.nm_Flags = (UWORD)(((flags & AAR_MENU_DISABLED) ? NM_ITEMDISABLED : 0) |
+                                 ((flags & AAR_MENU_CHECKABLE) ? CHECKIT : 0) |
+                                 ((flags & AAR_MENU_CHECKED) ? CHECKED : 0));
+            nm.nm_UserData = (APTR)(uintptr_t)(id | ((uint32_t)flags << 16));
+            if (key)
+                nm.nm_CommKey = (STRPTR)keys[count];
+            break;
+        case AAR_MENU_SEPARATOR:
+            if (!have_title || bytes)
+                return 0;
+            nm.nm_Type = NM_ITEM;
+            nm.nm_Label = NM_BARLABEL;
+            nm.nm_Flags = NM_ITEMDISABLED;
+            break;
+        default:
+            return 0;
+        }
+        if (kind != AAR_MENU_SEPARATOR) {
+            char *label = labels ? labels : scratch;
+            int32_t n;
+
+            if (!bytes || memchr(p, 0, bytes))
+                return 0;
+            n = aar_serve_utf8_to_latin1_checked(p, bytes, (uint8_t *)label);
+            if (n < 0)
+                return 0;
+            label[n] = '\0';
+            if (labels) {
+                nm.nm_Label = (STRPTR)label;
+                labels += n + 1u;
+            }
+        }
+        keys[count][0] = (char)key;
+        keys[count][1] = '\0';
+        entries[count++] = nm;
+        p += bytes;
+        left -= bytes;
+    }
+    entries[count] = (struct NewMenu){ .nm_Type = NM_END };
+    return !count || have_item;
+}
+
+static int display_menu_request(struct aar_serve *s, const struct aar_serve_req *q,
+                                struct aar_serve_done *done)
+{
+    const struct aar_serve_display *d = &s->core.display;
+    struct Window *win = s->gfx.win;
+    struct aar_serve_menu *old = s->gfx.menu, *next = NULL;
+    struct NewMenu entries[AAR_MENU_MAX_ENTRIES + 1u];
+    char keys[AAR_MENU_MAX_ENTRIES][2];
+    int supported;
+    unsigned i;
+
+    done->result = AAR_E_INVAL;
+    if (!d->open || q->arg[AAR_A_DISPLAY_MENU_ID] != d->id ||
+        q->flags || q->buf_len > AAR_MENU_MAX_BYTES ||
+        (q->buf_len ? (!q->buf_token || !q->buf) : (q->buf_token || q->buf_off)))
+        goto done;
+    for (i = 0; i < AAR_ENTRY_ARGS; i++)
+        if (i != AAR_A_DISPLAY_MENU_ID && q->arg[i])
+            goto done;
+
+    supported = !AAR_SERVE_HOOK(s, display) && win && win == s->gfx.input_win &&
+                (s->gfx.caps & AAR_DISPCAP_WINDOW) && s->gfx.pub &&
+                IntuitionBase && X_INTUITION_VERSION() >= 36u;
+    if (supported && q->buf_len) {
+        next = X_ALLOC_VEC(sizeof(*next) + q->buf_len, MEMF_PUBLIC);
+        if (next)
+            next->strip = NULL;
+    }
+    if (!menu_decode(q, entries, keys, next ? next->labels : NULL))
+        goto done;
+    done->result = AAR_E_NOSYS;
+    if (!supported)
+        goto done;
+    done->result = AAR_E_IO;
+    if (s->stop_asked)
+        goto done;
+    if (q->buf_len) {
+        APTR vi;
+        int laid_out;
+
+        done->result = AAR_E_NOMEM;
+        if (!next)
+            goto done;
+        if (!s->gfx.gadtools)
+            s->gfx.gadtools = X_OPEN_LIB((CONST_STRPTR)"gadtools.library", 36);
+        if (!s->gfx.gadtools) {
+            done->result = AAR_E_NOSYS;
+            goto done;
+        }
+        next->strip = X_CREATE_MENUS(s, entries);
+        if (!next->strip)
+            goto done;
+        vi = X_GET_VISUAL_INFO(s, win->WScreen);
+        if (!vi)
+            goto done;
+        laid_out = X_LAYOUT_MENUS(s, next->strip, vi);
+        X_FREE_VISUAL_INFO(s, vi);
+        if (!laid_out) {
+            done->result = AAR_E_IO;
+            goto done;
+        }
+    }
+    if (old || next) {
+        /* Clear can wait for an active menu to finish and enqueue its last
+         * pick. Retire all those window messages in order while their old
+         * strip is still alive. Never use the new strip for those menu codes. */
+        if (old)
+            X_CLEAR_MENU_STRIP(win);
+        drain_window(s, win, old ? old->strip : NULL);
+        done->result = menu_request_status(s);
+        if (done->result != AAR_OK) {
+            if (old)
+                dispose_detached_menu(s);
+            goto done;
+        }
+        if (next && !X_SET_MENU_STRIP(win, next->strip)) {
+            done->result = menu_request_status(s);
+            /* Classic Intuition documents SetMenuStrip as always true. Keep
+             * the previous snapshot if another implementation refuses it. */
+            if (old && done->result == AAR_OK) {
+                menu_checks(old->strip, 1);
+                X_RESET_MENU_STRIP(win, old->strip);
+                done->result = menu_request_status(s);
+                if (done->result != AAR_OK)
+                    close_menu(s);
+            } else if (old) {
+                dispose_detached_menu(s);
+            }
+            if (done->result == AAR_OK)
+                done->result = AAR_E_IO;
+            goto done;
+        }
+        menu_capture_right(s, win, !next);
+        s->gfx.menu = next;
+        next = NULL;
+        menu_free(s, old);
+        if (s->gfx.menu) {
+            done->result = menu_request_status(s);
+            if (done->result != AAR_OK) {
+                close_menu(s);
+                goto done;
+            }
+        }
+    }
+    done->result = AAR_OK;
+
+done:
+    menu_free(s, next);
+    if (!s->gfx.menu)
+        menu_close_library(s);
+    return AAR_SERVE_REQ_DONE;
+}
+
 static void close_display(struct aar_serve *s)
 {
     if (s->gfx.screen)
         requester_close_message_on_screen(s, s->gfx.screen);
+    close_menu(s);
     if (s->gfx.have_two && s->gfx.buf_front && s->gfx.buf_back && s->gfx.screen && s->gfx.safe_port) {
         /* A prior app flip may still own either buffer. */
         flip_wait_safe_messages(s);
@@ -720,7 +1041,7 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
         WA_NoCareRefresh, TRUE,
         WA_RMBTrap, TRUE,
         WA_ReportMouse, TRUE,
-        WA_IDCMP, input ? input_idcmp(flags, size) : 0UL,
+        WA_IDCMP, input ? input_idcmp(flags, size) | IDCMP_MENUPICK : 0UL,
         TAG_DONE);
     if (!win) {
         free_stable(pin.mem, pin.handle, pin.bytes);

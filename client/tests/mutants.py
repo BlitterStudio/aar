@@ -828,11 +828,12 @@ mutant("safe-message-count-wraps", "serve_policy", SH,
 mutant("lost-claim-not-noticed", "revoke_read_pending", SL,
        ("    return s->handle != NULL && !s->claim_lost;", "    return s->handle != NULL;"))
 mutant("user-stop-not-recorded", "ctrl_c_stop", SL,
-       ("        s->user_stop = 1;\n        want_stop(s, AAR_SERVE_WHY_BREAK);\n    }\n    /* A Shell", "        want_stop(s, AAR_SERVE_WHY_BREAK);\n    }\n    /* A Shell"))
-# Also equivalent, so not run: the `breaks &` before ctrl_c_set(s) in aar_serve_step
+       ("        X_SET_SIGNAL(0, SIGBREAKF_CTRL_C);\n        s->user_stop = 1;",
+        "        X_SET_SIGNAL(0, SIGBREAKF_CTRL_C);"))
+# Also equivalent, so not run: the mask check before ctrl_c_set(s) in service_break_stop
 # (ctrl_c_set(s) and the Wait mask already leave Ctrl-C out without break_mask).
 mutant("unserved-group-is-served", "groups", SL,
-       ("    return group == 0 || s->cfg.groups == 0 || (s->cfg.groups & group) != 0;", "    return 1;"))
+       ("    return s->cfg.groups == 0 || (s->cfg.groups & group) == group;", "    return 1;"))
 mutant("full-cq-completion-dropped", "full_cq_held", SL,
        ("            AAR_E_BUSY)\n            break;", "            AAR_E_BUSY)\n            i++;"))
 mutant("corrupt-queue-not-noticed", "queue_corrupt", SL,

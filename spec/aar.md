@@ -165,8 +165,9 @@ The table is the `aar_api` structure of [`aar/app.h`](../include/aar/app.h) (cal
 3. Groups, in this order: display (`display_open` through `display_present_poll`, eighteen slots), audio (`audio_open`, `audio_close`, `audio_stats`), GL (`gl_bind`, `gl_swap`, `gl_unbind`) and services (`sha256`, `decompress`, `image_open`, `image_decode`, `image_close`, `audio_decode_open`, `audio_decode`, `audio_decode_close`). The input group has no slots.
 4. Optional async files, three slots: `file_read_async`, `file_write_async`, `file_collect`.
 5. Optional native requesters, two slots: `file_request`, `requester`.
+6. Optional native menu, slot 84 (zero-based): `display_set_menu`. It is available only with both display and input, but neither group requires it.
 
-The table has 84 slots in all (`AAR_API_SLOT_COUNT`), 42 of them core (`AAR_API_CORE_SLOT_COUNT`). A wrapper is named after the slot, with an `aar_` prefix, except that a slot whose name is a type name gets a `get`: the slots `info`, `heap_info`, `audio_stats`, `volume_info`, `locale_info` and `display_info` are reached through `aar_get_info`, `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`, `aar_get_locale_info` and `aar_display_get_info`, because `aar_info`, `aar_heap_info`, `aar_audio_stats`, `aar_volume_info`, `aar_locale_info` and `aar_display_info` are type names. The signatures are in the header.
+The table has 85 slots in all (`AAR_API_SLOT_COUNT`), 42 of them core (`AAR_API_CORE_SLOT_COUNT`). A wrapper is named after the slot, with an `aar_` prefix, except that a slot whose name is a type name gets a `get`: the slots `info`, `heap_info`, `audio_stats`, `volume_info`, `locale_info` and `display_info` are reached through `aar_get_info`, `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`, `aar_get_locale_info` and `aar_display_get_info`, because `aar_info`, `aar_heap_info`, `aar_audio_stats`, `aar_volume_info`, `aar_locale_info` and `aar_display_info` are type names. The signatures are in the header.
 
 Rules:
 
@@ -185,6 +186,7 @@ The structures are defined in `aar/app.h`, which is authoritative (reference: [`
 - `aar_shared`: `bytes` and `haddr` and `flags` first, then `ptr` at offset 16. `flags` is output only (`AAR_SHAREDF_COHERENT`).
 - `aar_event` (16 bytes), `aar_stat` (24 bytes, `int64_t mtime`, `uint32_t protect` at offset 20) and `aar_dirent` (260 bytes: `mode` and a 256-byte name).
 - `aar_volume_info` (40 bytes), `aar_locale_info` (72 bytes) and `aar_display_info` (48 bytes) begin with a `size` that the caller sets, and the runtime MUST fill at most `size` bytes and zero the rest, as for `aar_info`. `aar_display_mode` (24 bytes) is one record of an array that the caller supplies (8.2). `aar_pointer` (8.2) has its `argb` pointer last, at offset 24 on both profiles.
+- `aar_menu_entry` (8.2) is 12 bytes on A32 and 16 on A64. Its `label` pointer is at offset 8 on both profiles.
 - `aar_surface`, `aar_audio`, `aar_image_params` and the service result structures are described with their groups (8.2, 8.4, 8.6).
 
 A runtime and its client library describe one platform. These values MUST be equal in `aar_info` and in `AARInfo` (9.2): `platform_id`, `groups`, `flags`, `shared_granule`, `msg_capacity`, `stall_limit_ms` and `stop_grace_ms`. `aar_info.profile` is one of the profiles in `AARInfo.profiles`. The other fields differ by design: `shared_limit`, `shared_used` and `max_files` are per app, and `AARInfo` carries the limits of the platform itself.
@@ -569,9 +571,60 @@ A runtime MUST resolve a tracked frame even if the application submits no
 more frames. An application can yield or sleep between polls to let the
 runtime advance the backend.
 
+#### Native menus
+
+`aar_display_set_menu(surface_id, entries, count)` installs or replaces the
+whole native menu strip on the open surface. `count == 0` removes the strip
+without reading `entries` (pass NULL). The client owns the native menu objects
+and the installation; the app's array and labels need only live for the call.
+The optional slot requires both `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT`.
+There is no menu capability bit: use the wrapper and handle `AAR_E_NOSYS` if
+the slot, active display or client cannot provide native menus.
+
+`aar_menu_entry` has a `uint16_t id`, then `uint8_t kind, flags, shortcut,
+reserved[3]` and a `const char *label`. Reserved bytes are zero. The strip has
+at most `AAR_MENU_MAX_ENTRIES` (32) entries. A top-level group starts with
+`AAR_MENU_TITLE` (1) and contains at least one `AAR_MENU_ITEM` (2). There are no
+submenus. A title, like an `AAR_MENU_SEPARATOR` (3), has zero `id`, `flags`
+and `shortcut`. A separator has NULL `label`; titles and items have nonempty,
+NUL-terminated UTF-8 labels of at most `AAR_MENU_LABEL_MAX` (63) bytes before the
+NUL. The entire encoded strip, including record headers (9.6), fits within
+`AAR_MENU_MAX_BYTES` (1024). The client may convert valid labels to its native
+character set.
+
+An item has a nonzero `id`. IDs are unique within the strip and identify the
+same command for the app's lifetime, including in events posted from an
+earlier strip. The optional `shortcut` is zero or an ASCII letter or digit;
+shortcuts are unique across the strip, ignoring case. Amiga clients use the
+native command-key shortcut. The only item flags are `AAR_MENU_DISABLED` (1),
+`AAR_MENU_CHECKABLE` (2) and `AAR_MENU_CHECKED` (4); `CHECKED` requires
+`CHECKABLE`. The check mark reflects the installed description. An activation
+reports a command and does not toggle the check mark; the app sets a new
+description to change it.
+
+An invalid surface ID or malformed description is `AAR_E_INVAL`. The client
+MUST replace the strip atomically and MUST leave the existing strip unchanged
+if the request fails while the app is running. The call may park until a native
+menu interaction ends, with no fixed deadline. Stop or claim loss ends the
+app's wait; a client inside a blocking native menu call may have to wait for
+that call to return before it can service requests or remove the strip.
+Success means the requested strip is in effect.
+An unprocessed native selection from the old strip MUST NOT be interpreted
+against the new strip. Events already posted to the app retain their IDs.
+Closing the display or ending its claim removes the strip. Resizing the same
+window does not remove it.
+
+The Amiga reference client offers this service only on its own public display
+window when it also owns that window's input. It returns `AAR_E_NOSYS` on
+private screens, headless or redirected displays, replacement display tables
+and host-owned windows. In the presence of a strip, the right mouse button is
+reserved for the native menus and is not reported in raw mouse events. The
+client resets its tracked right-button state on attach and detach and restores
+its normal right-button capture on removal.
+
 ### 8.3 Input (`AAR_GROUP_INPUT`) and events
 
-`event_poll` is core and always returns lifecycle events: `AAR_EV_STOP` 5, `AAR_EV_LOW_MEMORY` 8. With `AAR_GROUP_INPUT` it also returns `AAR_EV_KEY_DOWN` 1, `KEY_UP` 2, `MOUSE` 3, `JOY` 4, `RESIZE` 6 (only with `AAR_DISPCAP_RESIZE`), `BREAK` 7, `TEXT` 9 (only with `AAR_DISPCAP_TEXT_INPUT`), `WHEEL` 10, `CLOSE_REQUEST` 11 (only with `AAR_DISPCAP_CLOSE_REQUEST`) and `ACTIVE` 12. `WHEEL` and `ACTIVE` are sent whenever the client can produce them. An app MUST ignore an event type it does not know.
+`event_poll` is core and always returns lifecycle events: `AAR_EV_STOP` 5, `AAR_EV_LOW_MEMORY` 8. With `AAR_GROUP_INPUT` it also returns `AAR_EV_KEY_DOWN` 1, `KEY_UP` 2, `MOUSE` 3, `JOY` 4, `RESIZE` 6 (only with `AAR_DISPCAP_RESIZE`), `BREAK` 7, `TEXT` 9 (only with `AAR_DISPCAP_TEXT_INPUT`), `WHEEL` 10, `CLOSE_REQUEST` 11 (only with `AAR_DISPCAP_CLOSE_REQUEST`), `ACTIVE` 12 and `MENU` 13 (native menus only). `WHEEL` and `ACTIVE` are sent whenever the client can produce them. An app MUST ignore an event type it does not know.
 
 - `code`: Amiga raw key (up bit removed); `AAR_BREAK_CTRL_D/E/F` (4, 5, 6) for `BREAK`; the button that changed for `MOUSE`; the port for `JOY`; a Unicode code point for `TEXT`; 1 or 0 for `ACTIVE`. `dx`, `dy`: mouse deltas or position, joystick axes -1, 0, 1, wheel steps, or the new size for `RESIZE`. `buttons`: key qualifiers, the `AAR_MOUSE_*` bits, or the `AAR_JOY_*` bits. `time_ms`: a timestamp in milliseconds that the client chooses (the library does not change it).
 - `MOUSE`: `code` is 0 for motion only, and otherwise the button whose state changed: 1 left, 2 right, 3 middle. `buttons` holds the state of the buttons: `AAR_MOUSE_LEFT` 1, `AAR_MOUSE_RIGHT` 2, `AAR_MOUSE_MIDDLE` 4. With `AAR_DISPCAP_POINTER_ABS` every `MOUSE` event has `AAR_MOUSE_ABSOLUTE` (1<<15) in `buttons`, and `dx`, `dy` are the pointer position relative to the surface's top-left pixel instead of deltas. The position can lie outside the surface while a button is held.
@@ -580,6 +633,7 @@ runtime advance the backend.
 - `WHEEL`: `dx` is horizontal steps (positive to the right), `dy` vertical steps (positive down, towards the user), `buttons` the qualifiers. The client converts wheel input (the NewMouse raw keys 0x7A and 0x7B, 0x7C and 0x7D, or `IDCMP_EXTENDEDMOUSE`) to this event and does not also send it as raw keys.
 - `CLOSE_REQUEST`: the close gadget was used. It replaces the stop that the gadget sends otherwise.
 - `ACTIVE`: `code` is 1 when the display gained input focus and 0 when it lost it.
+- `MENU`: selection of an enabled native menu item by mouse or shortcut. `code` is the nonzero app-assigned command ID from the installed strip, `time_ms` is the client timestamp, and `dx`, `dy`, `buttons` and `reserved` are zero. No event is sent for a disabled item or a cancelled menu. These events use the ordinary input FIFO and drop rules.
 - `RESIZE`: `dx`, `dy` are the new inner size in pixels. The app answers with `aar_display_resize` (8.2).
 - Events are delivered in order; the client posts them with `AARPostEvent`, as unsolicited completion-queue entries (10.4). `AARPostEvent` passes the event to the app as given: `type`, `code`, `dx`, `dy`, `buttons` and `time_ms` arrive unchanged and the reserved word arrives as 0. The only change is the mouse merge below, where the merged event carries the sums and the `time_ms` of the latest motion. An `AAR_EV_STOP` posted with `AARPostEvent` is an event only: it does not set the stop request and does not stop the app, which `AARStop` does. A runtime delivers one `AAR_EV_STOP` for a stop request even if the client also posted one.
 - Mouse motion is never lost without a count. A client library either merges it (it sums `dx` and `dy`, saturating at the `int16_t` range, while `buttons` and `code` are unchanged, and keeps the `time_ms` of the latest motion; for an absolute event, with `AAR_MOUSE_ABSOLUTE` in `buttons`, it keeps the position of the latest event instead of summing) or counts the refused event in `AAR_CB_EVENTS_DROPPED`. The reference `aar.library` merges while the completion queue is full or an event is already pending and posts the merged event as soon as there is room, so it counts a refused event only for a non-motion event or a change of buttons; another library MAY count motion instead of merging. Any other event that finds the queue full is dropped (the new event, never an old one) and counted.
@@ -763,6 +817,7 @@ The app's service calls become *requests* in the app's queue pair (section 10.4)
 | `DISPLAY_TITLE` | 0x37 | arg0 id; the title in buf, NUL-terminated, at most 255 bytes, UTF-8 (the client converts it) | |
 | `DISPLAY_POINTER` | 0x38 | arg0 id, arg1 mode, arg2 width, arg3 height, arg4 `hot_x`, arg5 `hot_y` (int32); for `AAR_POINTER_CUSTOM` the pixels in buf as big-endian `0xAARRGGBB` words | |
 | `DISPLAY_VBLANK` | 0x39 | arg0 id, arg1 `timeout_us` | completes at the next vertical blank, or with `AAR_E_TIMEDOUT` |
+| `DISPLAY_MENU` | 0x3A | arg0 surface ID (`AAR_A_DISPLAY_MENU_ID`); entry flags and other args zero; input-only strip in buf | no outputs; zero buffer length with no token clears the strip |
 | `AUDIO_OPEN` | 0x40 | arg0 rate, arg1 channels, arg2 route (`AAR_AUDIO_ROUTE_PLATFORM` 0, `AAR_AUDIO_ROUTE_AHI` 1); the runtime allocates the audio ring as a shared buffer first and names it in buf, buf_len | out0 granted rate, out1 granted channels, out2 ring token (echoes buf), out3 ring bytes, out4 frames; the ring is freed on close |
 | `AUDIO_CLOSE` | 0x41 | | |
 | `TIME_UNIX` | 0x50 | | out0 and out1 Unix microseconds (high, low; an int64), out2 flags (`AAR_LOCALEF_OFFSET_KNOWN` when the value is exact UTC) |
@@ -770,6 +825,15 @@ The app's service calls become *requests* in the app's queue pair (section 10.4)
 | `ENV_GET` | 0x52 | name in buf, NUL-terminated; buf_len is the room for the value | the value bytes in buf; out0 the full length of the value |
 | `CLIP_READ` | 0x58 | arg0 unit, arg1 type (`AAR_CLIP_*`), arg2 byte offset into the clip; buf is the room | bytes in buf; out0 full size of the clip, out1 bytes written |
 | `CLIP_WRITE` | 0x59 | arg0 unit, arg1 type, arg2 byte offset, arg3 total size; the bytes in buf; entry `flags` `AAR_CLIPF_LAST` (1) on the final chunk | out0 bytes taken |
+
+`DISPLAY_MENU` is served only with both display and input available. A menu
+buffer is a sequence of records with no leading count, padding or label
+terminators. Each starts with `AAR_MENU_REC_BYTES` (6) bytes in the order
+`kind:u8, flags:u8, id:BE16, shortcut:u8, label_bytes:u8`, followed by exactly
+`label_bytes` raw UTF-8 bytes. The client MUST validate the full strip and
+label encoding before changing native state. A separator has zero label
+bytes; the nonempty labels of titles and items contain no NUL. Size limits and
+strip grammar are in 8.2. The client never writes to the request's buffer.
 
 `AAR_OP_MSG` (1), `AAR_OP_EVENT` (2) and `AAR_OP_LOG` (3) are not requests (10.4). The argument and result word indices are the `AAR_A_*` and `AAR_R_*` constants in `transport.h`. The display caps of the `DISPLAY_OPEN` reply travel in `reply_flags`.
 
@@ -998,7 +1062,7 @@ These are changes that would alter a header. They are not part of API 0.6 and ar
 
 ## Changes
 
-**API 0.6** adds 28 slots to `aar_api` (`AAR_API_SLOT_COUNT` 84). Twelve are core slots after `msg_wait` (`AAR_API_CORE_SLOT_COUNT` 42): `file_delete`, `file_rename`, `dir_create`, `file_set_date`, `file_set_protect`, `file_truncate`, `volume_info`, `time_unix_us`, `locale_info`, `env_get`, `clip_read` and `clip_write`. Two optional slots after `unmap_file` read and write native file comments. Nine are display slots after `display_latest_dropped`: `display_info`, `display_modes`, `display_resize`, `display_set_title`, `display_pointer`, `display_wait_vblank`, `display_last_present_us`, `display_present` and `display_present_poll`. Three optional slots after the service group submit and collect asynchronous file transfers, followed by the optional `file_request` (7.1) and `requester` (7.5) slots. The display group gains six request flags and their caps (window, resize, absolute pointer, text input, close request, scaled surface), a runtime cap for present feedback, and the events `TEXT`, `WHEEL`, `CLOSE_REQUEST` and `ACTIVE`; `AAR_EV_RESIZE` is now sent; the `MOUSE` and `JOY` fields are specified, with `AAR_MOUSE_ABSOLUTE`. `aar_stat.reserved` becomes `protect`. `aar_gl` grows to 123 slots (`AAR_GL_VERSION_11`). The transport gains the ops 0x19 to 0x1F, 0x22 to 0x25, 0x34 to 0x39, 0x50 to 0x52, 0x58 and 0x59. `FILE_STAT` returns the protection bits in out5. `AAR_FILEF_ASYNC` flags an existing `FILE_READ` or `FILE_WRITE` for deferred service.
+**API 0.6** adds 29 slots to `aar_api` (`AAR_API_SLOT_COUNT` 85). Twelve are core slots after `msg_wait` (`AAR_API_CORE_SLOT_COUNT` 42): `file_delete`, `file_rename`, `dir_create`, `file_set_date`, `file_set_protect`, `file_truncate`, `volume_info`, `time_unix_us`, `locale_info`, `env_get`, `clip_read` and `clip_write`. Two optional slots after `unmap_file` read and write native file comments. Nine are display slots after `display_latest_dropped`: `display_info`, `display_modes`, `display_resize`, `display_set_title`, `display_pointer`, `display_wait_vblank`, `display_last_present_us`, `display_present` and `display_present_poll`. Three optional slots after the service group submit and collect asynchronous file transfers, followed by the optional `file_request` (7.1), `requester` (7.5) and `display_set_menu` (8.2) slots. The display group gains six request flags and their caps (window, resize, absolute pointer, text input, close request, scaled surface), a runtime cap for present feedback, and the events `TEXT`, `WHEEL`, `CLOSE_REQUEST`, `ACTIVE` and `MENU`; `AAR_EV_RESIZE` is now sent; the `MOUSE` and `JOY` fields are specified, with `AAR_MOUSE_ABSOLUTE`. `aar_stat.reserved` becomes `protect`. `aar_gl` grows to 123 slots (`AAR_GL_VERSION_11`). The transport gains the ops 0x19 to 0x1F, 0x22 to 0x25, 0x34 to 0x3A, 0x50 to 0x52, 0x58 and 0x59. `FILE_STAT` returns the protection bits in out5. `AAR_FILEF_ASYNC` flags an existing `FILE_READ` or `FILE_WRITE` for deferred service.
 
 Probe and load report `AAR_E_VERSION` for a structurally valid image with an unsupported app API (2.3, 3.6). The API remains 0.6 and the note format remains version 1.
 

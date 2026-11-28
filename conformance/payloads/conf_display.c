@@ -1427,6 +1427,225 @@ static void variant_resize(int argc, char **argv)
     (void)aar_display_close(s.id);
 }
 
+enum { MENU_OPEN = 0x1234, MENU_SAVE = 0x5678, MENU_MARK = 0x8765 };
+enum { MENU_RETURN = 1u, MENU_RIGHT = 2u, MENU_COMMAND = 4u };
+
+static const aar_menu_entry menu[] = {
+    { .kind = AAR_MENU_TITLE, .label = "Project" },
+    { .kind = AAR_MENU_ITEM, .id = MENU_OPEN, .shortcut = 'O', .label = "Open" },
+    { .kind = AAR_MENU_ITEM, .id = MENU_SAVE, .shortcut = 'S', .label = "Save",
+      .flags = AAR_MENU_DISABLED },
+    { .kind = AAR_MENU_SEPARATOR },
+    { .kind = AAR_MENU_ITEM, .id = MENU_MARK, .label = "Show Mark",
+      .flags = AAR_MENU_CHECKABLE }
+};
+
+#define MENU_COUNT ((uint32_t)(sizeof(menu) / sizeof(menu[0])))
+
+/* C-DISPLAY.36: the standard run uses a replacement display table with no
+ * native window. The host build instead exercises the optional slot fallback. */
+static void test_menu_fallback(void)
+{
+    struct conf_test t;
+    aar_surface s;
+    const aar_api *api = aar_api_ptr;
+
+    conf_begin(&t, "C-DISPLAY.36");
+    if (!open_s(&t, &s, 160, 100, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW))
+        goto done;
+    expect_rc(&t, aar_display_set_menu(s.id, menu, MENU_COUNT), AAR_E_NOSYS,
+              "install a menu without native support");
+    expect_rc(&t, aar_display_set_menu(s.id, 0, 0), AAR_E_NOSYS,
+              "clear a menu without native support");
+    if (AAR_API_COVERS(api, display_set_menu) && api->display_set_menu &&
+        (api->groups & AAR_GROUP_INPUT)) {
+        aar_menu_entry bad[3] = { menu[0], menu[1], menu[2] };
+        static const char long_label[] =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        aar_menu_entry oversized[AAR_MENU_MAX_ENTRIES + 1u];
+        unsigned i;
+
+        expect_rc(&t, aar_display_set_menu(s.id ^ 0x80000000u, menu, MENU_COUNT),
+                  AAR_E_INVAL, "install on a different surface ID");
+        expect_rc(&t, aar_display_set_menu(s.id, 0, 1), AAR_E_INVAL, "missing entries");
+        expect_rc(&t, aar_display_set_menu(s.id, menu, 1), AAR_E_INVAL, "title with no items");
+        expect_rc(&t, aar_display_set_menu(s.id, menu + 1, 1), AAR_E_INVAL, "item before a title");
+        bad[2].id = bad[1].id;
+        expect_rc(&t, aar_display_set_menu(s.id, bad, 3), AAR_E_INVAL, "duplicate item ID");
+        bad[2].id = MENU_SAVE;
+        bad[2].shortcut = 'o';
+        expect_rc(&t, aar_display_set_menu(s.id, bad, 3), AAR_E_INVAL, "duplicate shortcut");
+        bad[2].shortcut = 'S';
+        bad[2].flags = AAR_MENU_CHECKED;
+        expect_rc(&t, aar_display_set_menu(s.id, bad, 3), AAR_E_INVAL, "checked without checkable");
+        bad[2].flags = AAR_MENU_DISABLED;
+        bad[2].reserved[2] = 1;
+        expect_rc(&t, aar_display_set_menu(s.id, bad, 3), AAR_E_INVAL, "nonzero reserved byte");
+        bad[2].reserved[2] = 0;
+        bad[2].label = long_label;
+        expect_rc(&t, aar_display_set_menu(s.id, bad, 3), AAR_E_INVAL, "64-byte label");
+        for (i = 0; i < sizeof(oversized) / sizeof(oversized[0]); i++) {
+            oversized[i] = i ? menu[1] : menu[0];
+            oversized[i].id = (uint16_t)i;
+            oversized[i].shortcut = 0;
+        }
+        expect_rc(&t, aar_display_set_menu(s.id, oversized, AAR_MENU_MAX_ENTRIES + 1u),
+                  AAR_E_INVAL, "too many entries");
+        for (i = 0; i < 16u; i++)
+            oversized[i].label = long_label + 1; /* 63 bytes each; 16 records exceed 1024 bytes. */
+        expect_rc(&t, aar_display_set_menu(s.id, oversized, 16),
+                  AAR_E_INVAL, "encoded strip exceeds 1024 bytes");
+        conf_buf_str(&t.note, "unserved replacement display; invalid surface and descriptions refused");
+    } else {
+        conf_buf_str(&t.note, "native menu slot unavailable");
+    }
+    close_s(&t, &s);
+done:
+    conf_end(&t);
+}
+
+struct menu_step {
+    const char *title;
+    uint16_t command;
+    unsigned keys;
+};
+
+static const struct menu_step menu_steps[] = {
+    { "1/7: Mouse Open, then Return", MENU_OPEN, MENU_RETURN },
+    { "2/7: Right Amiga + O", MENU_OPEN, 0 },
+    { "3/7: Pick Show Mark", MENU_MARK, 0 },
+    { "4/7: Still unchecked? Return", 0, MENU_RETURN },
+    { "5/7: Check mark; Save, Open, Return", MENU_OPEN, MENU_RETURN },
+    { "6/7: Cleared: right-click", 0, MENU_RIGHT },
+    { "7/7: Reopened: right-click + Return", 0, MENU_RIGHT | MENU_RETURN }
+};
+
+static int menu_wait(struct conf_test *t, uint32_t id, uint64_t start, unsigned slot)
+{
+    const struct menu_step *step = &menu_steps[slot];
+    unsigned need = step->keys | (step->command ? MENU_COMMAND : 0u);
+    unsigned seen = 0;
+    int right_down = 0;
+
+    if (!expect_rc(t, aar_display_set_title(id, step->title), AAR_OK, "set menu test window title"))
+        return 0;
+    while (aar_time_us() - start < CD_MENU_ACTIVE_S * 1000000u && !aar_should_stop()) {
+        aar_event events[8];
+        uint32_t i, n;
+
+        if (!expect_rc(t, aar_event_poll(events, 8, &n), AAR_OK, "poll menu and input events"))
+            return 0;
+        for (i = 0; i < n; i++) {
+            const aar_event *e = &events[i];
+
+            if (e->type == AAR_EV_MENU) {
+                if (e->code != step->command || !step->command || (seen & MENU_COMMAND) ||
+                    e->dx || e->dy || e->buttons || e->reserved) {
+                    if (conf_fail_first(t)) {
+                        conf_buf_str(&t->why, step->title);
+                        conf_buf_str(&t->why, ": unexpected or malformed menu event, ID ");
+                        conf_buf_hex(&t->why, e->code);
+                    }
+                    return 0;
+                }
+                seen |= MENU_COMMAND;
+            } else if (e->type == AAR_EV_MOUSE) {
+                int down = (e->buttons & AAR_MOUSE_RIGHT) != 0;
+
+                if (!(need & MENU_RIGHT)) {
+                    if (!conf_check(t, e->code != 2u && !down, "menu leaked raw right mouse input"))
+                        return 0;
+                } else if (e->code == 2u) {
+                    if (!conf_check(t, down != right_down && !(seen & MENU_RIGHT),
+                                    "expected one right-button press followed by release"))
+                        return 0;
+                    right_down = down;
+                    if (!down)
+                        seen |= MENU_RIGHT;
+                } else if (!conf_check(t, down == right_down, "stale right-button state in mouse event")) {
+                    return 0;
+                }
+            } else if (e->type == AAR_EV_KEY_DOWN) {
+                if (e->code == 0x45u) /* Escape */
+                    return conf_check(t, 0, "operator rejected the native menu observations");
+                if (e->code == 0x44u && (need & MENU_RETURN)) { /* main Return */
+                    if (!conf_check(t, (seen | MENU_RETURN) == need, "Return before the required event"))
+                        return 0;
+                    seen |= MENU_RETURN;
+                }
+            }
+        }
+        if (seen == need)
+            return 1;
+        if (!n)
+            aar_sleep_us(5000u);
+    }
+    if (conf_fail_first(t)) {
+        conf_buf_str(&t->why, "timed out or stopped at ");
+        conf_buf_str(&t->why, step->title);
+    }
+    return 0;
+}
+
+/* C-DISPLAY.37: the real client, with raw events and no synthetic input peer. */
+static int variant_menu(void)
+{
+    struct conf_test t;
+    aar_menu_entry replacement[MENU_COUNT];
+    aar_surface s;
+    uint64_t start = aar_time_us();
+    uint32_t i;
+    int rc;
+
+    /* The runner owns the result ID; this payload reports diagnostics and status. */
+    conf_begin(&t, NULL);
+    if (!open_s(&t, &s, 384, 200, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW))
+        goto done;
+    rc = aar_display_set_menu(s.id, menu, MENU_COUNT);
+    if (rc == AAR_E_NOSYS) {
+        close_s(&t, &s);
+        if (!t.failed)
+            return CD_MENU_UNSUPPORTED;
+        goto done;
+    }
+    if (!expect_rc(&t, rc, AAR_OK, "install the first native menu strip") ||
+        !conf_check(&t, s.caps & AAR_DISPCAP_WINDOW, "menu installed without a public window"))
+        goto close;
+    for (i = 0; i < MENU_COUNT; i++)
+        replacement[i] = menu[i];
+    replacement[2].id = MENU_OPEN;
+    if (!expect_rc(&t, aar_display_set_menu(s.id, replacement, MENU_COUNT), AAR_E_INVAL,
+                   "reject a bad replacement without losing the first strip"))
+        goto close;
+    for (i = 0; i < 4u; i++)
+        if (!menu_wait(&t, s.id, start, i))
+            goto close;
+    replacement[2].label = "\xc0\xaf";
+    replacement[2].id = MENU_SAVE;
+    if (!expect_rc(&t, aar_display_set_menu(s.id, replacement, MENU_COUNT), AAR_E_INVAL,
+                   "reject malformed UTF-8 on a native menu"))
+        goto close;
+    replacement[2].label = menu[2].label;
+    replacement[4].flags |= AAR_MENU_CHECKED;
+    if (!expect_rc(&t, aar_display_set_menu(s.id, replacement, MENU_COUNT), AAR_OK, "replace with checked menu") ||
+        !menu_wait(&t, s.id, start, 4) ||
+        !expect_rc(&t, aar_display_set_menu(s.id, 0, 0), AAR_OK, "clear native menu") ||
+        !menu_wait(&t, s.id, start, 5) ||
+        !expect_rc(&t, aar_display_set_menu(s.id, replacement, MENU_COUNT), AAR_OK, "reattach before close"))
+        goto close;
+    if (!expect_rc(&t, aar_display_close(s.id), AAR_OK, "close with a live menu strip") ||
+        !open_s(&t, &s, 384, 200, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW))
+        goto done;
+    if (conf_check(&t, s.caps & AAR_DISPCAP_WINDOW, "reopen did not grant a public window"))
+        (void)menu_wait(&t, s.id, start, 6);
+close:
+    close_s(&t, &s);
+done:
+    if (t.failed)
+        conf_emit(&t.why);
+    return t.failed;
+}
+
 /* Variant picture (C-DISPLAY.17, INTERACTIVE only): four colours on the screen. */
 static void variant_picture(int argc, char **argv)
 {
@@ -1459,6 +1678,8 @@ int aar_main(int argc, char **argv)
 
     have_peer = conf_have_peer(argc, argv);
     present_at_start = aar_display_last_present_us();
+    if (variant && cmio_streq(variant, CD_MENU_VARIANT))
+        return variant_menu();
     if (variant && cmio_streq(variant, "window")) {
         variant_window();
         return conf_finish("C-DISPLAY");
@@ -1496,6 +1717,7 @@ int aar_main(int argc, char **argv)
     test_palette();
     test_palette_refused();
     test_last_present();
+    test_menu_fallback();
     if (!have_peer) {
         test_present_feedback();
         test_latest_feedback();
