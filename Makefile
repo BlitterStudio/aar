@@ -117,7 +117,7 @@ check: check-tool check-debug-tools check-abi check-fp-codegen $(CHECK_TARGETS) 
 	check-expect-note check-mode-switch check-freestanding-guard check-cxx-ld \
 	check-cxx-guard check-cxx-build check-conf-catalogue
 
-# The checker's own tests, with synthetic images for both profiles.
+# The checker's tests: synthetic images for both profiles and a Clang A32 image.
 check-tool:
 	$(PYTHON) $(AAR_SDK)/tests/aar_check_test.py
 

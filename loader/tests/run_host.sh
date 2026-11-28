@@ -9,7 +9,8 @@
 # tests, in each build:
 #   place_test     plan and place on images built in memory: relocations of A32
 #                  REL and RELA and of A64 RELA, the bss, write base unlike the
-#                  run address, the memory limit, damaged plans and images
+#                  run address, the memory limit, damaged plans and images;
+#                  note and exact relocation results of the Clang fixture
 #   manifest_test  the C-ELF corpus of the conformance suite (both profiles)
 #                  against its MANIFEST
 #   corpus_test    through loader_corpus.py: the corpus of tests/aar_check_test.py
@@ -62,7 +63,7 @@ suite() {
     iter=$2
     shift 2
     "$CC" $CFLAGS "$@" loader/tests/place_test.c $SRC -o "$OUT/place_test_$tag"
-    "$OUT/place_test_$tag"
+    "$OUT/place_test_$tag" tests/data/aar-clang-fixture/aar-clang-fixture.elf
     "$CC" $CFLAGS "$@" loader/tests/manifest_test.c $SRC -o "$OUT/manifest_test_$tag"
     "$OUT/manifest_test_$tag" "$MANIFEST"
     "$CC" $CFLAGS "$@" loader/tests/corpus_test.c $SRC -o "$OUT/corpus_test_$tag"
