@@ -1009,7 +1009,8 @@ mutant("step-arms-the-timer-only-with-a-heartbeat", "poll0_stop", SL,
        ("    timer_arm_for(s, timed_wake_us(s));\n    return AAR_SERVE_CONTINUE;", "    if (s->cfg.poll_us)\n        timer_arm(s);\n    return AAR_SERVE_CONTINUE;"),
        loop_case="test_a_stop_deadline_is_met_without_a_heartbeat")
 mutant("sigmask-ignores-a-timed-wake", "poll0_mask", SL,
-       ("    if (s->tm.port && (s->cfg.poll_us || s->tm.pending))", "    if (s->tm.port && s->cfg.poll_us)"))
+       ("    if (s->tm.port && (s->cfg.poll_us || s->tm.pending))", "    if (s->tm.port && s->cfg.poll_us)"),
+       loop_case="test_the_timer_is_in_the_mask_without_a_heartbeat")
 mutant("a-dos-wait-takes-the-break-the-program-owns", "break_mask_dos", "client/serve/aar_serve_dos.c",
        ("    mask = (1UL << port->mp_SigBit) | (s->cfg.break_mask & SIGBREAKF_CTRL_C);", "    mask = (1UL << port->mp_SigBit) | SIGBREAKF_CTRL_C;"))
 mutant("ctrl-c-looked-at-without-break-mask", "break_mask_dos", SL,
