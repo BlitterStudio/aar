@@ -585,7 +585,8 @@ static int menu_decode(const struct aar_serve_req *q, struct NewMenu *entries,
             return 0;
         kind = p[0];
         flags = p[1];
-        id = aar_get_be16(p + 2);
+        /* The previous label can leave this record at an odd offset. */
+        id = ((unsigned)p[2] << 8) | p[3];
         key = p[4];
         bytes = p[5];
         p += AAR_MENU_REC_BYTES;
