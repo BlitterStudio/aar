@@ -121,6 +121,16 @@ static void want_stop(struct aar_serve *s, ULONG why)
         request_stop(s);
 }
 
+static void service_break_stop(struct aar_serve *s, ULONG signals)
+{
+    if ((s->cfg.break_mask & SIGBREAKF_CTRL_C) &&
+        ((signals & SIGBREAKF_CTRL_C) || ctrl_c_set(s))) {
+        X_SET_SIGNAL(0, SIGBREAKF_CTRL_C);
+        s->user_stop = 1;
+        want_stop(s, AAR_SERVE_WHY_BREAK);
+    }
+}
+
 static void launcher_status(struct aar_serve *s, const char *msg)
 {
     if (AAR_SERVE_HOOK(s, status))
@@ -792,12 +802,7 @@ static LONG step_body(aar_serve *s, ULONG signals)
         timer_reap(s);
         return AAR_SERVE_LOST;
     }
-    if ((breaks & SIGBREAKF_CTRL_C) &&
-        ((signals & SIGBREAKF_CTRL_C) || ctrl_c_set(s))) {
-        X_SET_SIGNAL(0, SIGBREAKF_CTRL_C);
-        s->user_stop = 1;
-        want_stop(s, AAR_SERVE_WHY_BREAK);
-    }
+    service_break_stop(s, signals);
     /* A Shell delivers Ctrl-D/E/F as task signals, not as keys in the app's
      * display window, so map them here as well. */
     if ((breaks & signals & SIGBREAKF_CTRL_D))

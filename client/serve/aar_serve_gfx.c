@@ -522,6 +522,20 @@ static void close_menu(struct aar_serve *s)
     menu_close_library(s);
 }
 
+/* Intuition can hold a menu call until tracking ends. Check again when
+ * it returns, before making a new strip effective or reporting success. */
+static int menu_request_status(struct aar_serve *s)
+{
+    uint32_t state, end_reason;
+
+    if (claim_live(s) && !s->stop_asked)
+        service_break_stop(s, 0);
+    if (claim_state(s, &state, &end_reason) != AAR_OK)
+        return claim_live(s) ? AAR_E_IO : AAR_E_STALE;
+    return !s->stop_asked && state == AAR_STATE_RUNNING && end_reason == AAR_END_NONE
+        ? AAR_OK : AAR_E_IO;
+}
+
 static uint32_t menu_item_data(struct MenuItem *item)
 {
     return (uint32_t)(uintptr_t)GTMENUITEM_USERDATA(item);
@@ -556,13 +570,15 @@ static void sync_menu_checks(struct aar_serve *s)
         /* An interaction that finished during Clear may have queued a pick.
          * Read it before another interaction on the same strip can reuse it. */
         drain_window(s, s->gfx.win, strip);
-        if (s->stop_asked || !claim_live(s)) {
+        if (menu_request_status(s) != AAR_OK) {
             dispose_detached_menu(s);
             menu_close_library(s);
             return;
         }
         menu_checks(strip, 1);
         X_RESET_MENU_STRIP(s->gfx.win, strip);
+        if (menu_request_status(s) != AAR_OK)
+            close_menu(s);
     }
 }
 
@@ -728,26 +744,40 @@ static int display_menu_request(struct aar_serve *s, const struct aar_serve_req 
         if (old)
             X_CLEAR_MENU_STRIP(win);
         drain_window(s, win, old ? old->strip : NULL);
-        if (!claim_check(s) || s->stop_asked) {
+        done->result = menu_request_status(s);
+        if (done->result != AAR_OK) {
             if (old)
                 dispose_detached_menu(s);
-            done->result = claim_live(s) ? AAR_E_IO : AAR_E_STALE;
             goto done;
         }
         if (next && !X_SET_MENU_STRIP(win, next->strip)) {
+            done->result = menu_request_status(s);
             /* Classic Intuition documents SetMenuStrip as always true. Keep
              * the previous snapshot if another implementation refuses it. */
-            if (old) {
+            if (old && done->result == AAR_OK) {
                 menu_checks(old->strip, 1);
                 X_RESET_MENU_STRIP(win, old->strip);
+                done->result = menu_request_status(s);
+                if (done->result != AAR_OK)
+                    close_menu(s);
+            } else if (old) {
+                dispose_detached_menu(s);
             }
-            done->result = AAR_E_IO;
+            if (done->result == AAR_OK)
+                done->result = AAR_E_IO;
             goto done;
         }
         menu_capture_right(s, win, !next);
         s->gfx.menu = next;
         next = NULL;
         menu_free(s, old);
+        if (s->gfx.menu) {
+            done->result = menu_request_status(s);
+            if (done->result != AAR_OK) {
+                close_menu(s);
+                goto done;
+            }
+        }
     }
     done->result = AAR_OK;
 

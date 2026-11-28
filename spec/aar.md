@@ -603,10 +603,12 @@ reports a command and does not toggle the check mark; the app sets a new
 description to change it.
 
 An invalid surface ID or malformed description is `AAR_E_INVAL`. The client
-MUST replace the whole strip atomically and MUST leave the existing strip
-unchanged on rejection. The call may park until a native menu interaction
-ends; it does not have a fixed interaction deadline, and stop or loss of the
-claim interrupts the wait. Success means the requested strip is in effect.
+MUST replace the strip atomically and MUST leave the existing strip unchanged
+if the request fails while the app is running. The call may park until a native
+menu interaction ends, with no fixed deadline. Stop or claim loss ends the
+app's wait; a client inside a blocking native menu call may have to wait for
+that call to return before it can service requests or remove the strip.
+Success means the requested strip is in effect.
 An unprocessed native selection from the old strip MUST NOT be interpreted
 against the new strip. Events already posted to the app retain their IDs.
 Closing the display or ending its claim removes the strip. Resizing the same

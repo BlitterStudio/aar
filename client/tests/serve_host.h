@@ -2053,6 +2053,7 @@ HX_UNUSED static unsigned hx_menu_sets, hx_menu_clears, hx_menu_resets;
 HX_UNUSED static struct IntuiMessage *hx_pick_pending;
 /* Simulates Intuition finishing a user interaction while ClearMenuStrip waits. */
 HX_UNUSED static void (*hx_menu_finish)(void);
+HX_UNUSED static void (*hx_menu_attach_finish)(void);
 HX_UNUSED static int hx_requesters;
 HX_UNUSED static char hx_requester_text[256];
 HX_UNUSED static char hx_requester_format[16];
@@ -2849,6 +2850,12 @@ HX_UNUSED static int hx_set_menu_strip(struct Window *w, struct Menu *m)
         !(w->IDCMPFlags & IDCMP_MENUPICK) || m->hx_attached ||
         m->hx_layout_screen != w->WScreen)
         HX_FAIL("SetMenuStrip without a laid out strip and detached public input window");
+    if (hx_menu_attach_finish) {
+        void (*finish)(void) = hx_menu_attach_finish;
+
+        hx_menu_attach_finish = NULL;
+        finish();
+    }
     if (hx_menu_fail_set)
         return 0;
     hx_menu_sets++;
@@ -3605,6 +3612,7 @@ HX_UNUSED static void hx_reset(void)
     hx_menu_sets = hx_menu_clears = hx_menu_resets = 0;
     hx_pick_pending = NULL;
     hx_menu_finish = NULL;
+    hx_menu_attach_finish = NULL;
     hx_requesters = 0;
     hx_requester_text[0] = 0;
     hx_requester_format[0] = 0;

@@ -979,7 +979,8 @@ int      aar_display_present_poll(aar_present_result *out);
  * submenus. Enabled picks arrive as AAR_EV_MENU; replacing the strip does
  * not change the IDs in events already queued for the app. Unsupported
  * displays return AAR_E_NOSYS; an invalid ID or description returns
- * AAR_E_INVAL. Failures leave the current strip unchanged. */
+ * AAR_E_INVAL. A failed request leaves the current strip unchanged
+ * while the app is running. */
 int      aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries,
                               uint32_t count);
 

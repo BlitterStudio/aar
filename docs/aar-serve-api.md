@@ -308,10 +308,13 @@ While the strip is attached, Intuition handles the right button instead of
 the input window reporting it to the app. The loop clears its tracked right
 state on attachment changes and restores normal right capture on removal.
 
-Replace and clear may defer past an active Intuition menu interaction; the
-request has no fixed interaction deadline. Detach the strip before closing
-the window. Stop, display close, release or revoke removes it; resizing the
-same public window keeps it.
+Intuition can block the serving task while a menu on any window is active,
+including during attach, detach and check-state restoration. The app request
+has no fixed interaction deadline. Stop or claim loss can end the app's wait
+without interrupting Intuition. After the native call returns, the loop checks
+for stop or claim loss before reporting success and removes any attached strip
+on teardown. Display close detaches the strip before closing the window;
+resizing the same public window keeps it.
 
 `DISPLAY_VBLANK` parks the app until the next vertical blank of the display's
 screen and does not block the loop. The built-in displays (a Picasso96 screen, a

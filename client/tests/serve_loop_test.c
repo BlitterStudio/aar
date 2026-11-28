@@ -5026,6 +5026,43 @@ static void test_display_menu_replacement_is_atomic_and_never_reuses_old_codes(v
     finish();
 }
 
+static void menu_break_during_wait(void)
+{
+    ctrl_c_cb(NULL);
+}
+
+static void menu_revoke_during_wait(void)
+{
+    revoke_notice_cb(NULL);
+}
+
+static void test_display_menu_does_not_commit_after_stop_or_revoke_during_native_wait(void)
+{
+    struct comp c = {0};
+    unsigned route;
+
+    for (route = 0; route < 3; route++) {
+        setup("display_menu_interrupted");
+        make_serve();
+        CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+        CHECK(MENU_CALL(menu_strip, 21, &c) && c.result == AAR_OK);
+
+        if (route == 0u)
+            hx_menu_finish = menu_break_during_wait;
+        else
+            hx_menu_attach_finish = route == 1u ? menu_break_during_wait : menu_revoke_during_wait;
+        if (route == 2u) {
+            CHECK(!MENU_CALL(menu_other, 22, &c) && S->ownership_lost);
+        } else {
+            CHECK(MENU_CALL(menu_other, 22, &c) && c.result == AAR_E_IO && S->user_stop);
+        }
+        CHECK(hx_menu_sets == (route == 0u ? 1u : 2u));
+        CHECK(!hx_cur_window->MenuStrip && (hx_cur_window->Flags & WFLG_RMBTRAP) &&
+              !hx_menus_live && !hx_gadtools_open);
+        finish();
+    }
+}
+
 static void test_display_menu_clear_close_stop_and_revoke_restore_right_capture(void)
 {
     struct comp c = {0};
@@ -5270,6 +5307,7 @@ static const struct {
     T(test_display_menu_rejects_invalid_wire_without_changing_the_strip),
     T(test_display_menu_picks_follow_native_order_and_checked_snapshot),
     T(test_display_menu_replacement_is_atomic_and_never_reuses_old_codes),
+    T(test_display_menu_does_not_commit_after_stop_or_revoke_during_native_wait),
     T(test_display_menu_clear_close_stop_and_revoke_restore_right_capture),
     T(test_display_menu_is_only_for_a_serve_owned_public_input_window),
 };

@@ -2578,13 +2578,13 @@ int aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries, uin
 ```
 
 Installs the whole native menu strip on the open surface, replacing any
-previous strip. `count == 0` removes it; pass NULL for `entries`. On failure the
-previous strip stays in place. The runtime copies the description before
-returning. Each title starts a group with at least one item; submenus are not
-supported. Item IDs must be unique in the strip and stable across the app
-lifetime: already queued events keep their original IDs. A shortcut is zero or
-an ASCII letter or digit, unique without regard to case. Under AmigaOS it is
-a native command-key shortcut.
+previous strip. `count == 0` removes it; pass NULL for `entries`. If a request
+fails while the app is running, the previous strip stays in place. The runtime
+copies the description before returning. Each title starts a group with at
+least one item. Submenus are not supported. Item IDs must be unique in the
+strip and stable across the app's lifetime: already queued events keep their
+original IDs. A shortcut is zero or an ASCII letter or digit, unique without
+regard to case. Under AmigaOS it is a native command-key shortcut.
 
 Selection posts [`AAR_EV_MENU`](#aar_ev_menu). It does not change the check
 state; update the strip to change it. A disabled item cannot post an event.
@@ -2595,9 +2595,11 @@ strip, but resizing its existing window does not.
 `AAR_E_INVAL` is a wrong surface ID or a malformed description.
 `AAR_E_NOSYS` means the slot or native service is unavailable. There is no
 cap bit; success is the availability check. The call may park while a native
-menu is open, without a fixed interaction deadline. A stop or loss of the
-claim interrupts the wait. Gate: `AAR_API_COVERS(api, display_set_menu)` and
-the non-NULL slot. Requires both display and input. Minimum minor: 6.
+menu is open, without a fixed interaction deadline. Stop or claim loss ends
+the app's wait. On AmigaOS the serving task can still be blocked in Intuition:
+it can service other requests or remove the strip once the native call returns.
+Gate: `AAR_API_COVERS(api, display_set_menu)` and the non-NULL slot. Requires
+both display and input. Minimum minor: 6.
 
 ### AAR_MENU_TITLE
 
