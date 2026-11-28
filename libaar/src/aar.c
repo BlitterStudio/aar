@@ -808,6 +808,16 @@ int aar_display_set_title(uint32_t id, const char *title)
     return AAR_E_NOSYS;
 }
 
+int aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries,
+                         uint32_t count)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, display_set_menu) && api->display_set_menu)
+        return api->display_set_menu(surface_id, entries, count);
+    return AAR_E_NOSYS;
+}
+
 int aar_display_pointer(uint32_t id, uint32_t mode, const aar_pointer *image)
 {
     const aar_api *api = aar_api_ptr;

@@ -45,7 +45,10 @@ AAR_NOTE(0, 0, 0, 0)
 #define SLOT_AUDIO     65u  /* audio_open, audio_close, audio_stats */
 #define SLOT_GL        68u  /* gl_bind, gl_swap, gl_unbind */
 #define SLOT_SERVICES  71u  /* sha256 .. audio_decode_close: 8 slots */
-#define SLOT_COUNT     84u
+#define SLOT_DISPLAY_MENU 84u /* optional native menu, not part of DISPLAY */
+#define SLOT_COUNT     85u
+
+AAR_STATIC_ASSERT(SLOT_COUNT == AAR_API_SLOT_COUNT, "table slot count");
 
 static const char *const slot_names[SLOT_COUNT] = {
     "exit", "yield", "should_stop", "time_us", "sleep_us", "info",
@@ -70,7 +73,7 @@ static const char *const slot_names[SLOT_COUNT] = {
     "sha256", "decompress", "image_open", "image_decode", "image_close",
     "audio_decode_open", "audio_decode", "audio_decode_close",
     "file_read_async", "file_write_async", "file_collect",
-    "file_request", "requester",
+    "file_request", "requester", "display_set_menu",
 };
 
 static uint32_t slot_end(uint32_t i)
@@ -445,6 +448,11 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
         CLEAR_CALL(SLOT_SERVICES + 7u, aar_audio_decode_close(1u), "audio_decode_close");
     }
 #undef CLEAR_CALL
+    /* The menu is optional even with both DISPLAY and INPUT. */
+    if (slot_absent(api, SLOT_DISPLAY_MENU)) {
+        expect_nosys(&t, aar_display_set_menu(1u, 0, 0u), "display_set_menu");
+        called++;
+    }
     if (called == 0)
         conf_buf_str(&t.note, "every group is declared");
     else {

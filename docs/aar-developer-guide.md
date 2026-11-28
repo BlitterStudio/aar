@@ -373,11 +373,12 @@ requested) and `AAR_EV_LOW_MEMORY` (the free pool crossed below its low-water
 mark). A runtime with `AAR_GROUP_INPUT` also delivers `AAR_EV_KEY_DOWN`,
 `AAR_EV_KEY_UP`, `AAR_EV_MOUSE`, `AAR_EV_JOY`, `AAR_EV_BREAK` and the display
 events of the [reference](aar-api.md): `AAR_EV_RESIZE`, `AAR_EV_TEXT`,
-`AAR_EV_WHEEL`, `AAR_EV_CLOSE_REQUEST` and `AAR_EV_ACTIVE`. Ignore an event
-type you do not know. `code` is the Amiga raw key without the up bit, an
-`AAR_BREAK_*` value, the mouse button that changed, the joystick port or a
-code point. `dx` and `dy` are mouse deltas or the pointer position, or joystick
-axes in -1, 0 and 1. `buttons` holds the key qualifiers, the `AAR_MOUSE_*`
+`AAR_EV_WHEEL`, `AAR_EV_CLOSE_REQUEST`, `AAR_EV_ACTIVE` and `AAR_EV_MENU`.
+Ignore an event type you do not know. `code` may be the Amiga raw key
+without the up bit, an `AAR_BREAK_*` value, the mouse button that changed,
+the joystick port, a code point or the app's native menu command ID. `dx`
+and `dy` are mouse deltas or position, or joystick axes in -1, 0 and 1.
+`buttons` holds the key qualifiers, the `AAR_MOUSE_*`
 bits or the `AAR_JOY_*` bits. Ask for the optional behaviour (window, resize,
 absolute pointer, text input, close request, scaling) with the
 `AAR_DISPLAY_*` flags of `aar_display_open`; the granted `AAR_DISPCAP_*` caps
@@ -392,6 +393,46 @@ Ctrl-D, Ctrl-E and Ctrl-F in the display window are raw keys and also
 Poll once per frame or loop and honour `AAR_EV_STOP`. An app that has nothing to
 do waits with `aar_msg_wait` or `aar_sleep_us`, or yields with `aar_yield`; it
 does not spin on `aar_event_poll`.
+
+### Native menus
+
+Ask for `AAR_DISPLAY_WINDOW` and pass the open surface ID to
+[`aar_display_set_menu`](aar-api.md#aar_display_set_menu). The Amiga client
+can install native menus only on a public window it owns and reads input
+from. There is no menu capability bit. If the call returns `AAR_E_NOSYS`,
+keep the same commands available through your own UI, including on the
+SDL host runner. A display window by itself does not guarantee menu support.
+
+```c
+enum { CMD_OPEN = 1, CMD_SAVE = 2, CMD_SHOW_GRID = 3 };
+
+static int set_project_menu(uint32_t surface, int can_save, int show_grid)
+{
+    const aar_menu_entry entries[] = {
+        { .kind = AAR_MENU_TITLE, .label = "Project" },
+        { .kind = AAR_MENU_ITEM, .id = CMD_OPEN, .shortcut = 'O', .label = "Open" },
+        { .kind = AAR_MENU_ITEM, .id = CMD_SAVE, .shortcut = 'S', .label = "Save",
+          .flags = can_save ? 0 : AAR_MENU_DISABLED },
+        { .kind = AAR_MENU_SEPARATOR },
+        { .kind = AAR_MENU_ITEM, .id = CMD_SHOW_GRID, .label = "Show Grid",
+          .flags = AAR_MENU_CHECKABLE | (show_grid ? AAR_MENU_CHECKED : 0) }
+    };
+    return aar_display_set_menu(surface, entries, sizeof(entries) / sizeof(entries[0]));
+}
+```
+
+Dispatch `AAR_EV_MENU` by `event.code`, not by the position or label of the
+item. Mouse and command-key selection use the same ID. Keep each ID tied to
+one command for the app's lifetime: events already in the FIFO may arrive
+after a replacement. On `CMD_SHOW_GRID`, change your app's state and call
+`set_project_menu` again to update the check mark. The native menu does not
+toggle it for you. Entries and labels can be local; the call copies them
+before it returns. It may wait for an active native menu interaction to end.
+
+Clear with `aar_display_set_menu(surface, NULL, 0)`. While the strip is
+attached, AmigaOS uses the right mouse button for menus; clear it before
+relying on raw right-button input. Closing the display also removes its strip;
+install a new one if you open another window.
 
 ## Files
 

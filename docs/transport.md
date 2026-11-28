@@ -520,6 +520,7 @@ at the app API; it never goes on the wire.
 | `AAR_OP_DISPLAY_TITLE` | `0x37` | request | Arg `AAR_A_DISPLAY_ID`; the title is in `buf`, NUL-terminated, at most 255 bytes, UTF-8. |
 | `AAR_OP_DISPLAY_POINTER` | `0x38` | request | Args `AAR_A_DISPLAY_ID`, `AAR_A_DISPLAY_POINTER_MODE`, `_W`, `_H`, `_HOT_X`, `_HOT_Y` (int32). For `AAR_POINTER_CUSTOM` the pixels are big-endian `0xAARRGGBB` words in `buf`. |
 | `AAR_OP_DISPLAY_VBLANK` | `0x39` | request | Args `AAR_A_DISPLAY_ID`, `AAR_A_DISPLAY_VBLANK_TIMEOUT_US`. Completes at the next vertical blank, or with `AAR_E_TIMEDOUT`. |
+| `AAR_OP_DISPLAY_MENU` | `0x3A` | request | Arg `AAR_A_DISPLAY_MENU_ID`. Input-only menu records in `buf`; zero-length buffer with no token clears the strip. |
 | `AAR_OP_AUDIO_OPEN` | `0x40` | request | Args `AAR_A_AUDIO_OPEN_RATE`, `_CHANNELS`, `_ROUTE`. The runtime allocates the audio ring first and names it in `buf` and `buf_len`; out `AAR_R_AUDIO_OPEN_RATE`, `_CHANNELS`, `_RING` (the request's `buf`, echoed), `_RING_BYTES`, `_FRAMES`. |
 | `AAR_OP_AUDIO_CLOSE` | `0x41` | request | No arguments. |
 | `AAR_OP_TIME_UNIX` | `0x50` | request | Out `AAR_R_TIME_UNIX_US_HI`, `AAR_R_TIME_UNIX_US_LO` (Unix microseconds, an int64) and `AAR_R_TIME_UNIX_FLAGS` (`AAR_LOCALEF_OFFSET_KNOWN` when the value is exact UTC). |
@@ -556,6 +557,29 @@ The runtime checks the completion before storing the choice: an unexpected
 positive status or a choice outside the supplied labels on `AAR_OK` gives
 `AAR_E_IO`. The app parks without a timeout; a stop ends the wait with
 `AAR_E_IO` and closes the dialog.
+
+`AAR_OP_DISPLAY_MENU` is routed only where both display and input are
+available. Entry flags and all argument words except the surface ID are
+zero. A nonempty input is a sequence of records with no leading count or
+padding:
+
+| Byte offset | Field |
+|---|---|
+| 0 | `kind` (u8) |
+| 1 | `flags` (u8) |
+| 2 | `id` (big-endian u16) |
+| 4 | `shortcut` (u8) |
+| 5 | `label_bytes` (u8) |
+| 6 | Exactly `label_bytes` UTF-8 bytes; no NUL or padding. |
+
+The client validates the entire strip against [the spec](../spec/aar.md#native-menus)
+before attaching it. Each record header is `AAR_MENU_REC_BYTES` (6); the
+whole strip is at most `AAR_MENU_MAX_BYTES` (1024) bytes including headers.
+The reply has no output words or buffer writes. The app may remain parked
+while a native menu interaction is still in progress; there is no fixed
+interaction deadline. A selection is a separate `AAR_OP_EVENT` on the
+ordinary unsolicited event path: type `AAR_EV_MENU`, `code` the command
+ID, `time_ms` the client timestamp and the remaining event fields zero.
 
 File and list ids are chosen by the runtime and are small integers from
 `AAR_FD_BASE`. Paths and names are NUL-terminated bytes in the payload buffer.
@@ -615,6 +639,7 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_A_DISPLAY_POINTER_W`, `AAR_A_DISPLAY_POINTER_H` | 2, 3 | display pointer |
 | `AAR_A_DISPLAY_POINTER_HOT_X`, `AAR_A_DISPLAY_POINTER_HOT_Y` | 4, 5 | display pointer; int32 |
 | `AAR_A_DISPLAY_VBLANK_TIMEOUT_US` | 1 | display vblank |
+| `AAR_A_DISPLAY_MENU_ID` | 0 | `AAR_OP_DISPLAY_MENU`; active surface ID |
 | `AAR_A_AUDIO_OPEN_RATE`, `AAR_A_AUDIO_OPEN_CHANNELS` | 0, 1 | audio open |
 | `AAR_A_AUDIO_OPEN_ROUTE` | 2 | audio open; `AAR_AUDIO_ROUTE_*` |
 | `AAR_R_AUDIO_OPEN_RATE`, `AAR_R_AUDIO_OPEN_CHANNELS` | 0, 1 | audio open, the granted values |
@@ -637,6 +662,7 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_AUDIO_ROUTE_AHI` | 1 | AHI through the client, which reads PCM with its audio read call. |
 | `AAR_CLIPF_LAST` | `1 << 0` | Entry flag of `AAR_OP_CLIP_WRITE`: the final chunk. |
 | `AAR_DISPLAY_MODE_REC_BYTES` | 24 | Size of one `AAR_OP_DISPLAY_MODES` record. |
+| `AAR_MENU_REC_BYTES` | 6 | Size of the `AAR_OP_DISPLAY_MENU` record header, excluding its label. |
 | `AAR_LOCALE_REC_BYTES` | 64 | Size of the `AAR_OP_LOCALE_INFO` record. |
 | `AAR_LOCALE_REC_UTC_OFFSET_MIN` | `0x00` | int32, minutes east of UTC. |
 | `AAR_LOCALE_REC_FLAGS` | `0x04` | `AAR_LOCALEF_*`. |

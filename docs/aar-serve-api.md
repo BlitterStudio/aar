@@ -146,6 +146,10 @@ ARGB words. `vblank` is told to watch (1) or stop (0) and returns 0 when it
 cannot see a vertical blank; the program then calls `aar_serve_vblank` at each
 one. A call a table does not have answers `AAR_E_NOSYS`.
 
+`DISPLAY_MENU` is not a replacement table member. The loop returns
+`AAR_E_NOSYS` for a valid request on a replacement display, even if the
+application hosting the loop owns a window of its own.
+
 `struct aar_serve_console_ops` is the table under the console handlers:
 `write_start`, `read_start` and `live` are required, `open`, `read_allowed` and
 `output_error` optional. A start that returns 1 is completed by exactly one
@@ -284,6 +288,30 @@ three pointer colours of Preferences (colours 17 to 19, read with `GetPrefs`), s
 the image takes the user's pointer colours. The image is at most 64 by 64. A
 program with no window of ours has nothing to set it on and the call answers
 `AAR_E_NOSYS`.
+
+`DISPLAY_MENU` uses the built-in display's own public input window: the
+display must have granted `AAR_DISPCAP_WINDOW` and its display and input
+windows must be the same. Both display and input must be served. Private or
+borderless screens, no-input-window and headless launches, redirected
+displays and host-owned windows do not get a strip. The loop validates the
+whole strip and its UTF-8 labels before touching the attached one. It builds
+Intuition menus with GadTools and converts labels to ISO-8859-1
+(unrepresentable characters become `?`). It owns the native resources; no
+transport buffer is retained as native menu storage.
+
+The loop translates Intuition menu picks to app command IDs, including
+native shortcut picks. It ignores disabled picks and does not use native
+auto-toggle for checks; the installed description determines the mark.
+Pending native picks from the previous strip cannot select a command in its
+replacement. Already translated events stay in the normal input FIFO.
+While the strip is attached, Intuition handles the right button instead of
+the input window reporting it to the app. The loop clears its tracked right
+state on attachment changes and restores normal right capture on removal.
+
+Replace and clear may defer past an active Intuition menu interaction; the
+request has no fixed interaction deadline. Detach the strip before closing
+the window. Stop, display close, release or revoke removes it; resizing the
+same public window keeps it.
 
 `DISPLAY_VBLANK` parks the app until the next vertical blank of the display's
 screen and does not block the loop. The built-in displays (a Picasso96 screen, a

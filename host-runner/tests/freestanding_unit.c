@@ -78,6 +78,20 @@ static int fake_requester(const char *title, const char *text,
     return AAR_OK;
 }
 
+static const aar_menu_entry menu[] = {
+    { .kind = AAR_MENU_TITLE, .label = "Project" },
+    { .id = 31u, .kind = AAR_MENU_ITEM, .shortcut = 'O', .label = "Open" },
+};
+
+static int fake_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries,
+                                 uint32_t count)
+{
+    if (surface_id != 42u)
+        return AAR_E_INVAL;
+    assert((entries == menu && count == 2u) || (entries == NULL && count == 0u));
+    return AAR_OK;
+}
+
 static void fake_clear(uint32_t mask)
 {
     clear_calls++;
@@ -185,6 +199,26 @@ static void test_requester(void)
     aar_crt0_bind(NULL);
     assert(aar_requester(NULL, text, buttons, &choice) == AAR_E_NOSYS);
     assert(choice == 2u);
+}
+
+static void test_display_set_menu(void)
+{
+    aar_api api;
+
+    reset(&api);
+    assert(aar_display_set_menu(42u, menu, 2u) == AAR_E_NOSYS);
+
+    api.display_set_menu = fake_display_set_menu;
+    api.size = (uint32_t)offsetof(aar_api, display_set_menu);
+    assert(aar_display_set_menu(42u, menu, 2u) == AAR_E_NOSYS);
+
+    api.size = (uint32_t)sizeof api;
+    assert(aar_display_set_menu(42u, menu, 2u) == AAR_OK);
+    assert(aar_display_set_menu(42u, NULL, 0u) == AAR_OK);
+    assert(aar_display_set_menu(0u, menu, 2u) == AAR_E_INVAL);
+
+    aar_crt0_bind(NULL);
+    assert(aar_display_set_menu(42u, menu, 2u) == AAR_E_NOSYS);
 }
 
 static void test_publish_and_acquire(void)
@@ -414,6 +448,7 @@ int main(void)
     test_missing_slots();
     test_size_gate();
     test_requester();
+    test_display_set_menu();
     test_publish_and_acquire();
     test_gl_gate();
     test_zz9000_gl_bind_flags();

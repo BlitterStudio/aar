@@ -179,6 +179,8 @@ static void finish(void)
     CHECK(hx_bitmaps_live == 0 && hx_pointers_live == 0);
     CHECK(refplat.surface_live == 0 && hx_arena_mem_live == 0);
     CHECK(hx_ll_open == 0 && hx_keymap_open == 0);
+    CHECK(hx_gadtools_open == 0 && hx_menus_live == 0 && hx_visual_live == 0);
+    CHECK(!hx_pick_pending && hx_menu_gate == 0);
 }
 
 static volatile uint8_t *buf(uint32_t off)
@@ -4794,6 +4796,306 @@ static void test_a_replacement_display_has_no_window_caps_and_serves_the_rest(vo
     finish();
 }
 
+/* Literal wire records, including unaligned headers and a label that needs
+ * converting before it can be retained by GadTools. */
+#define MENU_PROJECT "\x01\0\0\0\0\x05" "Caf\xc3\xa9"
+#define MENU_SAVE "\x02\x02\x81\x23" "s\x04" "Save"
+static const char menu_strip[] = MENU_PROJECT MENU_SAVE
+    "\x03\0\0\0\0\0"
+    "\x02\x07\0\x42" "d\x08" "Disabled"
+    "\x02\x06\0\xff" "1\x04" "Quit"
+    "\x01\0\0\0\0\x04" "Edit"
+    "\x02\0\0\x21\0\x05" "Pi \xcf\x80";
+static const char menu_other[] = "\x01\0\0\0\0\x05" "Other"
+    "\x02\0\xab\xcd\0\x07" "Replace";
+
+static int menu_call(const char *bytes, uint32_t len, uint32_t ticket,
+                     uint32_t display_id, struct comp *c)
+{
+    const uint32_t off = len ? 0x180u : 0u;
+
+    if (len)
+        memcpy((void *)(uintptr_t)buf(off), bytes, len);
+    return call(AAR_OP_DISPLAY_MENU, ticket, display_id, 0, 0, 0, off, len, c);
+}
+
+#define MENU_CALL(data, id, c) menu_call(data, sizeof(data) - 1u, id, AAR_SERVE_DISPLAY_ID, c)
+
+static void test_display_menu_rejects_invalid_wire_without_changing_the_strip(void)
+{
+#define BAD(s) { (s), sizeof(s) - 1u }
+    static const struct { const char *bytes; uint32_t len; } malformed[] = {
+        BAD("\x01\0\0"),                        /* short header */
+        BAD(MENU_PROJECT "\x02\0\0\x01\0\x02" "X"), /* short label */
+        BAD(MENU_SAVE),                         /* no title */
+        BAD(MENU_PROJECT "\x03\0\0\0\0\0"),     /* separator is not an item */
+        BAD(MENU_PROJECT MENU_PROJECT MENU_SAVE),
+        BAD(MENU_PROJECT MENU_SAVE MENU_PROJECT),
+        BAD(MENU_PROJECT MENU_SAVE "\0\0\0\0\0\0"),
+        BAD(MENU_PROJECT MENU_SAVE "\x03\0\0\0\0\x01" "X"),
+        BAD(MENU_PROJECT MENU_SAVE "\x03\0\0\x01\0\0"),
+        BAD("\x01\0\0\x01\0\x01" "X" MENU_SAVE),
+        BAD("\x01\0\0\0\0\0" MENU_SAVE),
+        BAD(MENU_PROJECT "\x02\0\0\0\0\x01" "X"),     /* zero id */
+        BAD(MENU_PROJECT "\x02\x08\0\x01\0\x01" "X"), /* unknown flag */
+        BAD(MENU_PROJECT "\x02\x04\0\x01\0\x01" "X"), /* checked, not checkable */
+        BAD(MENU_PROJECT "\x02\0\0\x01" "$\x01" "X"),
+        BAD(MENU_PROJECT "\x02\0\0\x01\0\0"),
+        BAD(MENU_PROJECT "\x02\0\0\x01\0\x03" "A\0B"),
+        BAD(MENU_PROJECT "\x02\0\0\x01\0\x03" "\xed\xa0\x80"),
+        BAD(MENU_PROJECT "\x02\0\0\x01\0\x02" "\xe2\x82"),
+        BAD(MENU_PROJECT MENU_SAVE MENU_PROJECT "\x02\0\x81\x23\0\x01" "X"),
+        BAD(MENU_PROJECT MENU_SAVE MENU_PROJECT "\x02\0\0\x01" "S\x01" "X"),
+    };
+#undef BAD
+    struct comp c = {0};
+    struct Menu *strip;
+    char over[AAR_MENU_MAX_BYTES + 1u] = {0};
+    const uint32_t title_bytes = sizeof(MENU_PROJECT) - 1u;
+    uint32_t arg[AAR_ENTRY_ARGS] = { AAR_SERVE_DISPLAY_ID };
+    unsigned i;
+
+    setup("display_menu_wire");
+    make_serve();
+    CHECK(MENU_CALL(menu_strip, 11, &c) && c.result == AAR_E_INVAL && !hx_gadtools_opens);
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    CHECK(MENU_CALL(menu_strip, 21, &c) && c.result == AAR_OK && hx_gadtools_opens == 1);
+    strip = hx_cur_window->MenuStrip;
+    CHECK(strip != NULL);
+    for (i = 0; i < sizeof(malformed) / sizeof(malformed[0]); i++) {
+        CHECK(menu_call(malformed[i].bytes, malformed[i].len, 30u + i, AAR_SERVE_DISPLAY_ID, &c));
+        CHECK(c.op == AAR_OP_DISPLAY_MENU && c.id == 30u + i && c.result == AAR_E_INVAL && !c.flags);
+        CHECK(memcmp((const void *)(uintptr_t)buf(0x180), malformed[i].bytes, malformed[i].len) == 0);
+    }
+    CHECK(menu_call(over, sizeof(over), 59, AAR_SERVE_DISPLAY_ID, &c) && c.result == AAR_E_INVAL);
+    memcpy(over, MENU_PROJECT, title_bytes);
+    memset(over + title_bytes + AAR_MENU_REC_BYTES, 'X', AAR_MENU_LABEL_MAX + 1u);
+    memcpy(over + title_bytes, "\x02\0\0\x01\0\x40", AAR_MENU_REC_BYTES);
+    CHECK(menu_call(over, title_bytes + AAR_MENU_REC_BYTES + AAR_MENU_LABEL_MAX + 1u,
+                    60, AAR_SERVE_DISPLAY_ID, &c) && c.result == AAR_E_INVAL);
+    for (i = 0; i < AAR_MENU_MAX_ENTRIES; i++) {
+        char *record = over + title_bytes + i * (AAR_MENU_REC_BYTES + 1u);
+
+        memcpy(record, "\x02\0\0\x01\0\x01" "X", AAR_MENU_REC_BYTES + 1u);
+        record[3] = (char)(i + 1u);
+    }
+    CHECK(menu_call(over, title_bytes + AAR_MENU_MAX_ENTRIES * (AAR_MENU_REC_BYTES + 1u),
+                    61, AAR_SERVE_DISPLAY_ID, &c) && c.result == AAR_E_INVAL);
+    CHECK(menu_call(menu_strip, sizeof(menu_strip) - 1u, 62, 0x1234, &c) && c.result == AAR_E_INVAL);
+    CHECK(refplat_app_request(SLOT, AAR_OP_DISPLAY_MENU, 1, 63, arg, 0, 0, 0) == AAR_OK);
+    CHECK(wait_comp(&c, 4) && c.result == AAR_E_INVAL);
+    CHECK(refplat_app_request(SLOT, AAR_OP_DISPLAY_MENU, 0, 64, arg, 0, 0, 1) == AAR_OK);
+    CHECK(wait_comp(&c, 4) && c.result == AAR_E_INVAL);
+    CHECK(refplat_app_request(SLOT, AAR_OP_DISPLAY_MENU, 0, 65, arg,
+                             refplat_buf_token(SLOT, 0), 0, 0) == AAR_OK);
+    CHECK(wait_comp(&c, 4) && c.result == AAR_E_INVAL);
+    arg[AAR_ENTRY_ARGS - 1u] = 1;
+    CHECK(refplat_app_request(SLOT, AAR_OP_DISPLAY_MENU, 0, 66, arg, 0, 0, 0) == AAR_OK);
+    CHECK(wait_comp(&c, 4) && c.result == AAR_E_INVAL);
+    CHECK(hx_cur_window->MenuStrip == strip && hx_menu_sets == 1 && hx_menu_clears == 0 &&
+          hx_gadtools_open == 1 && hx_menus_live == 1);
+    finish();
+}
+
+static void check_menu_event(unsigned i, uint16_t id)
+{
+    CHECK(i < nev && evs[i].type == AAR_EV_MENU && evs[i].code == id &&
+          !evs[i].dx && !evs[i].dy && !evs[i].buttons);
+}
+
+static void test_display_menu_picks_follow_native_order_and_checked_snapshot(void)
+{
+    static const UWORD chain[] = {
+        HX_MENU_CODE(0, 3), HX_MENU_CODE(0, 2), HX_MENU_CODE(0, 1),
+        HX_MENU_CODE(0, 0), HX_MENU_CODE(1, 0),
+    };
+    struct comp c = {0};
+    struct Window *win;
+    struct Menu *strip;
+    struct MenuItem *save, *disabled, *quit, *pi;
+
+    setup("display_menu_picks");
+    cfg.joy_ports = 0;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_RGB565, WINF_ALL) && c.result == AAR_OK);
+    win = hx_cur_window;
+    CHECK((win->Flags & WFLG_RMBTRAP) && (win->IDCMPFlags & IDCMP_MENUPICK));
+    hx_window_post(IDCMP_MOUSEBUTTONS, MENUDOWN, 0, 10, 10);
+    CHECK(MENU_CALL(menu_strip, 21, &c) && c.result == AAR_OK && !(win->Flags & WFLG_RMBTRAP));
+    CHECK(nev == 1 && evs[0].code == 2 && (evs[0].buttons & AAR_MOUSE_RIGHT));
+    nev = 0;
+    strip = win->MenuStrip;
+    save = hx_find_menu_item(strip, HX_MENU_CODE(0, 0));
+    disabled = hx_find_menu_item(strip, HX_MENU_CODE(0, 2));
+    quit = hx_find_menu_item(strip, HX_MENU_CODE(0, 3));
+    pi = hx_find_menu_item(strip, HX_MENU_CODE(1, 0));
+    CHECK(strip && strcmp(strip->hx_title, "Caf\xe9") == 0);
+    CHECK(save && save->Command == 'S' && save->Flags == (CHECKIT | ITEMENABLED));
+    CHECK(disabled && disabled->Flags == (CHECKIT | CHECKED));
+    CHECK(quit && quit->Command == '1' && quit->Flags == (CHECKIT | CHECKED | ITEMENABLED));
+    CHECK(pi && strcmp(pi->hx_label, "Pi ?") == 0);
+    memset((void *)(uintptr_t)buf(0x180u), 0, sizeof(menu_strip));
+    CHECK(save && strcmp(save->hx_label, "Save") == 0);
+    hx_window_post(IDCMP_MOUSEBUTTONS, MENUUP, 0, 10, 10);
+    hx_window_post(IDCMP_MOUSEMOVE, 0, 0, 15, 27);
+    hx_menu_pick_chain(chain, sizeof(chain) / sizeof(chain[0]));
+    hx_window_post(IDCMP_RAWKEY, 0x44, 0, 0, 0);
+    CHECK(ticks(2) == AAR_SERVE_CONTINUE);
+    drain();
+    CHECK(events_of(AAR_EV_MOUSE) == 1 && evs[0].type == AAR_EV_MOUSE &&
+          evs[0].buttons == AAR_MOUSE_ABSOLUTE);
+    check_menu_event(1, 0x00ff);
+    check_menu_event(2, 0x8123);
+    check_menu_event(3, 0x0021);
+    CHECK(nev >= 5 && evs[4].type == AAR_EV_KEY_DOWN && evs[4].code == 0x44);
+    CHECK(win->MenuStrip == strip && save && save->Flags == (CHECKIT | ITEMENABLED));
+    CHECK(quit && quit->Flags == (CHECKIT | CHECKED | ITEMENABLED) && hx_menu_resets == 1);
+
+    nev = 0;
+    hx_menu_command('S', 0x21);
+    hx_menu_command('Q', 0x10);
+    hx_menu_pick_chain(NULL, 0); /* cancel, no command */
+    CHECK(ticks(2) == AAR_SERVE_CONTINUE);
+    drain();
+    check_menu_event(0, 0x8123);
+    CHECK(events_of(AAR_EV_MENU) == 1 && events_of(AAR_EV_KEY_DOWN) == 1 &&
+          event_seen(AAR_EV_KEY_DOWN, 0x10) && !event_seen(AAR_EV_KEY_DOWN, 0x21));
+    CHECK(save && save->Flags == (CHECKIT | ITEMENABLED));
+    CHECK(call(AAR_OP_DISPLAY_RESIZE, 22, AAR_SERVE_DISPLAY_ID, DW + 8u, DH + 8u, 0, 0, 0, &c));
+    CHECK(c.result == AAR_OK && hx_cur_window == win && win->MenuStrip == strip && hx_menu_sets == 1);
+    finish();
+}
+
+static void menu_pick_as_clear_waits(void)
+{
+    static const UWORD chain[] = { HX_MENU_CODE(0, 0), HX_MENU_CODE(0, 3) };
+
+    hx_window_post(IDCMP_RAWKEY, 0x44, 0, 0, 0);
+    hx_menu_pick_chain(chain, sizeof(chain) / sizeof(chain[0]));
+    hx_window_post(IDCMP_MOUSEBUTTONS, MENUUP, 0, 0, 0);
+}
+
+static void test_display_menu_replacement_is_atomic_and_never_reuses_old_codes(void)
+{
+    struct comp c = {0};
+    struct Menu *old;
+    const UWORD new_pick = HX_MENU_CODE(0, 0); /* same native code as old Save */
+
+    setup("display_menu_replacement");
+    cfg.joy_ports = 0;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    hx_menu_fail_create = 1;
+    CHECK(MENU_CALL(menu_strip, 21, &c) && c.result == AAR_E_NOMEM && !hx_gadtools_open);
+    CHECK(!hx_cur_window->MenuStrip && (hx_cur_window->Flags & WFLG_RMBTRAP));
+    hx_menu_fail_create = 0;
+    hx_menu_fail_visual = 1;
+    CHECK(MENU_CALL(menu_strip, 22, &c) && c.result == AAR_E_NOMEM && !hx_gadtools_open && !hx_menus_live);
+    hx_menu_fail_visual = 0;
+    CHECK(MENU_CALL(menu_strip, 23, &c) && c.result == AAR_OK && hx_menu_sets == 1);
+    old = hx_cur_window->MenuStrip;
+
+    hx_menu_fail_layout = 1;
+    CHECK(MENU_CALL(menu_other, 24, &c) && c.result == AAR_E_IO && hx_cur_window->MenuStrip == old &&
+          hx_menu_clears == 0 && hx_menus_live == 1 && hx_gadtools_open == 1 && !hx_visual_live);
+    hx_menu_fail_layout = 0;
+    hx_menu_fail_set = 1;
+    hx_menu_finish = menu_pick_as_clear_waits;
+    CHECK(MENU_CALL(menu_other, 25, &c) && c.result == AAR_E_IO && hx_cur_window->MenuStrip == old &&
+          hx_menu_resets == 1 && hx_menu_sets == 1 && hx_menus_live == 1 &&
+          !(hx_cur_window->Flags & WFLG_RMBTRAP));
+    CHECK(old && !(old->FirstItem->Flags & CHECKED)); /* restoring the prior snapshot */
+    CHECK(ticks(2) == AAR_SERVE_CONTINUE);
+    drain();
+    CHECK(nev == 3 && evs[0].type == AAR_EV_KEY_DOWN);
+    check_menu_event(1, 0x8123);
+    check_menu_event(2, 0x00ff);
+
+    nev = 0;
+    hx_menu_fail_set = 0;
+    hx_menu_finish = menu_pick_as_clear_waits;
+    CHECK(MENU_CALL(menu_other, 26, &c) && c.result == AAR_OK && hx_cur_window->MenuStrip != old &&
+          hx_menu_sets == 2 && hx_menus_live == 1 && hx_gadtools_open == 1);
+    hx_menu_pick_chain(&new_pick, 1);
+    CHECK(ticks(2) == AAR_SERVE_CONTINUE);
+    drain();
+    CHECK(nev == 4 && evs[0].type == AAR_EV_KEY_DOWN);
+    check_menu_event(1, 0x8123);
+    check_menu_event(2, 0x00ff);
+    check_menu_event(3, 0xabcd);
+    finish();
+}
+
+static void test_display_menu_clear_close_stop_and_revoke_restore_right_capture(void)
+{
+    struct comp c = {0};
+    struct Window *win;
+
+    setup("display_menu_teardown");
+    cfg.joy_ports = 0;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    win = hx_cur_window;
+    CHECK(menu_call(NULL, 0, 21, AAR_SERVE_DISPLAY_ID, &c) && c.result == AAR_OK && !hx_gadtools_opens);
+    CHECK(MENU_CALL(menu_other, 22, &c) && c.result == AAR_OK);
+    CHECK(menu_call(NULL, 0, 23, AAR_SERVE_DISPLAY_ID, &c) && c.result == AAR_OK);
+    CHECK(!win->MenuStrip && (win->Flags & WFLG_RMBTRAP) && !hx_gadtools_open && !hx_menus_live);
+    hx_window_post(IDCMP_MOUSEBUTTONS, MENUDOWN, 0, 0, 0);
+    CHECK(ticks(2) == AAR_SERVE_CONTINUE);
+    drain();
+    CHECK(nev == 1 && evs[0].type == AAR_EV_MOUSE && evs[0].code == 2 && evs[0].buttons == AAR_MOUSE_RIGHT);
+    CHECK(MENU_CALL(menu_other, 24, &c) && c.result == AAR_OK);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 25, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(c.result == AAR_OK && !hx_windows && !hx_gadtools_open && !hx_menus_live && hx_menu_clears == 2);
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    CHECK(MENU_CALL(menu_other, 26, &c) && c.result == AAR_OK);
+    aar_serve_stop(S);
+    CHECK(!hx_cur_window->MenuStrip && (hx_cur_window->Flags & WFLG_RMBTRAP) &&
+          !hx_menus_live && !hx_gadtools_open);
+    finish();
+
+    setup("display_menu_revoked");
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    CHECK(MENU_CALL(menu_other, 21, &c) && c.result == AAR_OK);
+    revoke_notice_cb(NULL);
+    CHECK(ticks(2) == AAR_SERVE_LOST);
+    CHECK(!hx_cur_window->MenuStrip && (hx_cur_window->Flags & WFLG_RMBTRAP) &&
+          !hx_menus_live && !hx_gadtools_open);
+    finish();
+}
+
+static void test_display_menu_is_only_for_a_serve_owned_public_input_window(void)
+{
+    struct comp c = {0};
+    unsigned route;
+
+    for (route = 0; route < 6u; route++) {
+        setup("display_menu_unsupported");
+        if (route == 1u)
+            cfg.flags |= AAR_SERVEF_NO_INPUT_WINDOW;
+        if (route == 2u) {
+            memset(&rd, 0, sizeof(rd));
+            use_hooks(&rd_only_open, NULL);
+        }
+        if (route == 3u)
+            cfg.groups = AAR_GROUP_DISPLAY;
+        if (route == 4u)
+            hx_intuition_version = 35;
+        if (route == 5u)
+            hx_gadtools_present = 0;
+        make_serve();
+        CHECK(open_display(&c, AAR_FMT_RGB565, route ? AAR_DISPLAY_WINDOW : 0) && c.result == AAR_OK);
+        CHECK(MENU_CALL(menu_other, 21, &c) && c.result == AAR_E_NOSYS);
+        CHECK(!hx_gadtools_opens && !hx_menus_live && !hx_menu_sets);
+        CHECK(!hx_cur_window || (!hx_cur_window->MenuStrip && (hx_cur_window->Flags & WFLG_RMBTRAP)));
+        finish();
+    }
+}
+#undef MENU_CALL
+#undef MENU_SAVE
+#undef MENU_PROJECT
+
 #include "serve_files_cases.h"
 
 /* ---- Main ------------------------------------------------------------------------------------------------------------ */
@@ -4965,6 +5267,11 @@ static const struct {
     T(test_a_32_bit_surface_is_scaled_by_the_loop_in_its_own_byte_order),
     T(test_a_surface_keeps_its_address_for_as_long_as_its_token_can_be_used),
     T(test_a_revoked_claim_gives_its_surface_back),
+    T(test_display_menu_rejects_invalid_wire_without_changing_the_strip),
+    T(test_display_menu_picks_follow_native_order_and_checked_snapshot),
+    T(test_display_menu_replacement_is_atomic_and_never_reuses_old_codes),
+    T(test_display_menu_clear_close_stop_and_revoke_restore_right_capture),
+    T(test_display_menu_is_only_for_a_serve_owned_public_input_window),
 };
 
 /* A test that loops without the simulation moving is a failure, not a hang. */

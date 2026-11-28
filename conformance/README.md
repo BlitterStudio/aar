@@ -64,6 +64,50 @@ results from what the app returns. They run only with `INTERACTIVE` and an
 exact `ONLY` id. See [C-FILE](TESTS.md#c-file-files-section-71) for the file
 and message requester commands.
 
+### Native menus
+
+Run this row on the Amiga with the display and input groups available and
+the built-in display able to open a public Workbench window:
+
+```text
+aar-conf ONLY=C-DISPLAY.37 INTERACTIVE
+```
+
+Use the same `DIR`, `PROFILE` and `TO` options as for a full run. The row
+skips in full and area runs, without `INTERACTIVE`, or if the native menu
+call is unavailable. The test window opens as soon as the runner prints the
+instructions. Follow its numbered title. Activate it by left-clicking inside
+if needed. Use the main Return key, not keypad Enter; tap it rather than
+holding it. Press Escape in the test window if a visual check fails.
+
+1. Hold the right mouse button, find **Project** and release over **Open**.
+   Press Return once.
+2. Press **Right Amiga+O**.
+3. Hold the right mouse button and select **Project → Show Mark** once.
+4. Open **Project** again: **Show Mark** must still be unchecked. Release
+   outside the items, then press Return to let the app update the strip.
+5. Open **Project**: **Show Mark** must now be checked and **Save** must be
+   disabled. Try selecting **Save** with the mouse, then press **Right Amiga+S**.
+   Press **Right Amiga+O** and Return to confirm.
+6. Right-click once inside the cleared window. The **Project** menu must not
+   appear. The app will reinstall the strip, then close the window without
+   clearing it.
+7. Activate the reopened window. Try **Right Amiga+O** and right-click once
+   inside it. The **Project** menu must not appear. Press Return to confirm
+   that neither step 6 nor step 7 showed **Project**, or Escape to fail.
+
+The app checks menu events in order: Open (`0x1234`) by mouse and by shortcut,
+Show Mark (`0x8765`), then Open again after replacement. It rejects Save
+(`0x5678`), unexpected or duplicate menu events, nonzero fields other than
+type, code and time, and raw right-button input while the menu is attached.
+It requires a right-button press and release, in order, after clear and in
+the reopened window. It cannot see the menu's appearance or tell how an
+Open event was generated, so follow the specified mouse and keyboard steps
+and press Return only when the visual checks pass. The app has a 90-second
+deadline, and the runner asks it to stop after 100 seconds even if a service
+call is still pending. Read the row's `PASS`, `FAIL` or `SKIP` line; a failed
+SHOULD row does not set a failure return code.
+
 ### CD32 pad
 
 Run the row for the physical port with a CD32 pad connected:

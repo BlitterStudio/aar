@@ -48,6 +48,7 @@
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <libraries/Picasso96.h>
+#include <libraries/gadtools.h>
 #include <graphics/displayinfo.h>
 #include <intuition/intuitionbase.h>
 #include <intuition/pointerclass.h>
@@ -59,6 +60,7 @@
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
+#include <proto/gadtools.h>
 #include <proto/Picasso96.h>
 #include <proto/timer.h>
 #include <devices/clipboard.h>
@@ -91,6 +93,8 @@
 #define X_SET_SIGNAL(...) SetSignal(__VA_ARGS__)
 #define X_OPEN_LIB(...) OpenLibrary(__VA_ARGS__)
 #define X_CLOSE_LIB(...) CloseLibrary(__VA_ARGS__)
+#define X_FORBID() Forbid()
+#define X_PERMIT() Permit()
 
 /* dos.library */
 #define X_UNLOCK(...) UnLock(__VA_ARGS__)
@@ -143,6 +147,20 @@
 #define X_BUILD_EASY_REQUEST(...) BuildEasyRequestArgs(__VA_ARGS__)
 #define X_SYS_REQ_HANDLER(...) SysReqHandler(__VA_ARGS__)
 #define X_FREE_SYS_REQUEST(...) FreeSysRequest(__VA_ARGS__)
+#define X_SET_MENU_STRIP(win, menu) SetMenuStrip(win, menu)
+#define X_CLEAR_MENU_STRIP(win) ClearMenuStrip(win)
+#define X_RESET_MENU_STRIP(win, menu) ResetMenuStrip(win, menu)
+#define X_ITEM_ADDRESS(menu, code) ItemAddress(menu, code)
+#define X_GET_VISUAL_INFO(s, screen) \
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; GetVisualInfoA(screen, NULL); })
+#define X_FREE_VISUAL_INFO(s, vi) \
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; FreeVisualInfo(vi); })
+#define X_CREATE_MENUS(s, entries) \
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; CreateMenusA(entries, NULL); })
+#define X_LAYOUT_MENUS(s, menu, vi) \
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; LayoutMenusA(menu, vi, NULL); })
+#define X_FREE_MENUS(s, menu) \
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; FreeMenus(menu); })
 
 /* aar.library, through the program's AARBase */
 #define X_AAR_STATUS(...) AARStatus(__VA_ARGS__)
@@ -360,6 +378,8 @@ struct aar_serve {
          * (a bitmap on the board) that each flip shows. */
         struct Window *win;             /* the display window of a window display */
         struct Screen *pub;             /* the locked public screen it is on */
+        struct Library *gadtools;       /* opened lazily for a native menu strip */
+        struct aar_serve_menu *menu;
         void *surf_mem;                 /* its pixels: a stable allocation, never moved or locked */
         ULONG surf_handle;              /* the platform's handle of it (0: Amiga memory from X_ALLOC_MEM) */
         ULONG surf_bytes;               /* its size */

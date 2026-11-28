@@ -314,17 +314,19 @@ static void sink_complete(void *ctx, const struct aar_serve_req *req,
     reply_request(s, req, done);
 }
 
-/* config.groups: the display and audio groups can be left unserved; the ops of
- * the other groups (files, console) are always answered. */
+/* config.groups can leave the display and audio groups unserved. Native menus
+ * also need the input group, since their selections are input events. */
 static int group_served(const struct aar_serve *s, uint16_t op)
 {
     ULONG group = 0;
 
-    if (op >= AAR_OP_DISPLAY_OPEN && op <= AAR_OP_DISPLAY_VBLANK)
+    if (op == AAR_OP_DISPLAY_MENU)
+        group = AAR_GROUP_DISPLAY | AAR_GROUP_INPUT;
+    else if (op >= AAR_OP_DISPLAY_OPEN && op <= AAR_OP_DISPLAY_VBLANK)
         group = AAR_GROUP_DISPLAY;
     else if (op == AAR_OP_AUDIO_OPEN || op == AAR_OP_AUDIO_CLOSE)
         group = AAR_GROUP_AUDIO;
-    return group == 0 || s->cfg.groups == 0 || (s->cfg.groups & group) != 0;
+    return s->cfg.groups == 0 || (s->cfg.groups & group) == group;
 }
 
 #include "aar_serve_requester.c"
@@ -392,6 +394,7 @@ static void service_requests(struct aar_serve *s)
             d.result = AAR_E_BUSY;
         else if ((q.op == AAR_OP_REQUESTER ? message_requester_begin(s, &q, &d) :
                   q.op == AAR_OP_FILE_REQUEST ? file_requester_begin(s, &q, &d) :
+                  q.op == AAR_OP_DISPLAY_MENU ? display_menu_request(s, &q, &d) :
                   file_transfer_flagged(&q) ? file_transfer_begin(s, &q, &d) :
                   aar_serve_core_request(&s->core, &q, &d)) != AAR_SERVE_REQ_DONE) {
             /* A parked DISPLAY_VBLANK has a deadline. The timer still armed may be
@@ -784,6 +787,7 @@ static LONG step_body(aar_serve *s, ULONG signals)
      * handle went stale is not served any more. */
     if (!claim_live(s)) {
         requester_pump(s, 1);
+        close_menu(s);
         s->ownership_lost = 1;
         timer_reap(s);
         return AAR_SERVE_LOST;
@@ -802,7 +806,15 @@ static LONG step_body(aar_serve *s, ULONG signals)
         push_event(s, AAR_EV_BREAK, AAR_BREAK_CTRL_E, 0, 0, 0);
     if ((breaks & signals & SIGBREAKF_CTRL_F))
         push_event(s, AAR_EV_BREAK, AAR_BREAK_CTRL_F, 0, 0, 0);
-    drain_window(s, s->gfx.input_win);
+    {
+        int menu_seen = drain_window(s, s->gfx.input_win,
+                                     s->gfx.menu ? s->gfx.menu->strip : NULL);
+
+        if (s->stop_asked)
+            close_menu(s);
+        else if (menu_seen)
+            sync_menu_checks(s);
+    }
     poll_joysticks(s);
     aar_serve_events_flush(&s->events);
     /* The library flushes a pending coalesced mouse event itself. */
@@ -818,6 +830,7 @@ static LONG step_body(aar_serve *s, ULONG signals)
      * the claim is gone. */
     if (claim_state(s, &state, &end_reason) != AAR_OK) {
         requester_pump(s, 1);
+        close_menu(s);
         s->ownership_lost = 1;
         timer_reap(s);
         return AAR_SERVE_LOST;
@@ -825,6 +838,8 @@ static LONG step_body(aar_serve *s, ULONG signals)
     s->app_state = state;
     requester_pump(s, s->stop_asked || state != AAR_STATE_RUNNING ||
                       end_reason != AAR_END_NONE);
+    if (s->stop_asked || state != AAR_STATE_RUNNING || end_reason != AAR_END_NONE)
+        close_menu(s);
     reply_flush(s);
     if (state == AAR_STATE_FAULTED)
         s->saw_fault = 1;
@@ -901,6 +916,8 @@ void aar_serve_stop(aar_serve *s)
 {
     request_stop(s);
     requester_pump(s, 1);
+    if (!s->in_step)
+        close_menu(s);
 }
 
 void aar_serve_status(aar_serve *s, const char *text)

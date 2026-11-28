@@ -310,6 +310,10 @@ static int test_input(void)
 
 static int test_display(void)
 {
+    static const aar_menu_entry menu[] = {
+        { .kind = AAR_MENU_TITLE, .label = "Project" },
+        { .id = 1u, .kind = AAR_MENU_ITEM, .label = "Open" },
+    };
     aar_surface s;
     aar_surface t;
     uint32_t rgb = 0x00ff0000u;
@@ -333,6 +337,10 @@ static int test_display(void)
         return fail(63, "rgb565 layout or buffers");
     if ((s.caps & AAR_DISPCAP_ASYNC) == 0u || (s.caps & AAR_DISPCAP_LATEST) != 0u)
         return fail(64, "plain open caps");
+    if (aar_api_ptr->display_set_menu ||
+        aar_display_set_menu(s.id, menu, 2u) != AAR_E_NOSYS ||
+        aar_display_set_menu(s.id, NULL, 0u) != AAR_E_NOSYS)
+        return fail(87, "the host has no native menu strip");
     if (aar_display_open(4u, 2u, AAR_FMT_RGB565, 0, &t) != AAR_E_BUSY)
         return fail(65, "second open was not EBUSY");
     if (aar_display_latest_dropped() != 0u)

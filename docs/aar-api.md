@@ -43,12 +43,12 @@ calls `aar_main`.
   `AAR_E_NOSYS` when the client does not serve that op. Optional slots outside
   groups (`ext`, `map_file`, `unmap_file`, `file_get_comment`,
   `file_set_comment`, `file_read_async`, `file_write_async`, `file_collect`,
-  `file_request` and `requester`) are NULL or absent where the platform does
-  not provide them. A group is present when its bit is set in `aar_api.groups`.
-  Every call of that group that the table's `size` covers is non-NULL, except
-  where a slot is marked
-  optional. An app that needs a group checks `groups` once. If the bit is
-  clear, every slot of that group is absent or NULL.
+  `file_request`, `requester` and `display_set_menu`) are NULL or absent where
+  the platform does not provide them. A group is present when its bit is set
+  in `aar_api.groups`. Every call of that group that the table's `size` covers
+  is non-NULL, except where a slot is marked optional. An app that needs a
+  group checks `groups` once. If the bit is clear, every slot of that group
+  is absent or NULL.
 - An app has one thread. No call is reentrant and no call takes variable
   arguments. A call that parks (files, requesters, console, display flip,
   `aar_msg_wait`) returns when the work completes, on stop (`AAR_E_IO`), or on
@@ -886,6 +886,22 @@ A custom mouse pointer for `aar_display_pointer`. `width` and `height` are 1 to
 host order; alpha 0 is transparent. The pointer is last, at offset 24 on both
 profiles. Minimum minor: 6.
 
+### aar_menu_entry
+
+```c
+typedef struct aar_menu_entry {
+    uint16_t id;
+    uint8_t kind, flags, shortcut;
+    uint8_t reserved[3];
+    const char *label;
+} aar_menu_entry;
+```
+
+One title, command or separator in a native menu strip. `reserved` must be
+zero. `label` is at offset 8 on both profiles; the record is 12 bytes on A32
+and 16 on A64. The app supplies a native C array, not the transport encoding.
+Minimum minor: 6.
+
 ### aar_audio
 
 ```c
@@ -1032,8 +1048,9 @@ runtime](#how-an-app-reaches-the-runtime). The slot order is fixed until 1.0:
    `image_close`, `audio_decode_open`, `audio_decode`, `audio_decode_close`).
 5. Optional async files: `file_read_async`, `file_write_async`, `file_collect`.
 6. Optional native requesters: `file_request`, `requester`.
+7. Optional native menu: `display_set_menu` (zero-based slot 84).
 
-The table has 84 pointer slots after the header. The table is const and apps
+The table has 85 pointer slots after the header. The table is const and apps
 must not write to it. A wrapper has the slot's name with an `aar_` prefix, except
 that a slot whose name is a type name gets a `get`: `aar_get_info`,
 `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`,
@@ -1059,7 +1076,7 @@ structures.
 
 ### AAR_API_SLOT_COUNT
 
-`84u`. The number of pointer slots in `aar_api` after the 16-byte header.
+`85u`. The number of pointer slots in `aar_api` after the 16-byte header.
 
 ### AAR_API_CORE_SLOT_COUNT
 
@@ -2142,6 +2159,14 @@ and then it replaces the stop that the gadget sends otherwise. Minimum minor: 6.
 `12u`. The display gained input focus (`code` 1) or lost it (`code` 0). The
 client sends it whenever it can produce it. Minimum minor: 6.
 
+### AAR_EV_MENU
+
+`13u`. An enabled item of the native menu strip was selected by mouse or by
+the native shortcut. `code` is the nonzero app-assigned command ID and
+`time_ms` is the client timestamp; `dx`, `dy`, `buttons` and `reserved` are
+zero. Like other input events, it can be dropped when the queue is full.
+Minimum minor: 6.
+
 ### AAR_MOUSE_LEFT
 
 `(1u << 0)`. Left button, in `buttons` of `AAR_EV_MOUSE`. Minimum minor: 6.
@@ -2545,6 +2570,74 @@ cancelled by close.
 
 Gate: `AAR_API_COVERS(api, display_present_poll)`. Missing slot: `AAR_E_NOSYS`.
 Minimum minor: 6.
+
+### aar_display_set_menu
+
+```c
+int aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries, uint32_t count);
+```
+
+Installs the whole native menu strip on the open surface, replacing any
+previous strip. `count == 0` removes it; pass NULL for `entries`. On failure the
+previous strip stays in place. The runtime copies the description before
+returning. Each title starts a group with at least one item; submenus are not
+supported. Item IDs must be unique in the strip and stable across the app
+lifetime: already queued events keep their original IDs. A shortcut is zero or
+an ASCII letter or digit, unique without regard to case. Under AmigaOS it is
+a native command-key shortcut.
+
+Selection posts [`AAR_EV_MENU`](#aar_ev_menu). It does not change the check
+state; update the strip to change it. A disabled item cannot post an event.
+On AmigaOS, the attached strip takes over the right mouse button. Removing
+the strip restores raw right-button input. Closing the display removes the
+strip, but resizing its existing window does not.
+
+`AAR_E_INVAL` is a wrong surface ID or a malformed description.
+`AAR_E_NOSYS` means the slot or native service is unavailable. There is no
+cap bit; success is the availability check. The call may park while a native
+menu is open, without a fixed interaction deadline. A stop or loss of the
+claim interrupts the wait. Gate: `AAR_API_COVERS(api, display_set_menu)` and
+the non-NULL slot. Requires both display and input. Minimum minor: 6.
+
+### AAR_MENU_TITLE
+
+`1u`. Top-level title; `id`, `flags` and `shortcut` are zero. `label` is
+nonempty UTF-8.
+
+### AAR_MENU_ITEM
+
+`2u`. Command item; `id` is nonzero, `flags` holds only `AAR_MENU_DISABLED`,
+`AAR_MENU_CHECKABLE` and `AAR_MENU_CHECKED`, and `label` is nonempty UTF-8.
+
+### AAR_MENU_SEPARATOR
+
+`3u`. A separator within a top-level group. `id`, `flags` and `shortcut`
+are zero and `label` is NULL.
+
+### AAR_MENU_DISABLED
+
+`1u`. Draw the command disabled and do not deliver selections for it.
+
+### AAR_MENU_CHECKABLE
+
+`2u`. The command has a check mark state controlled by the app.
+
+### AAR_MENU_CHECKED
+
+`4u`. Draw the check mark. Valid only with `AAR_MENU_CHECKABLE`.
+
+### AAR_MENU_MAX_ENTRIES
+
+`32u`. Maximum number of titles, commands and separators in a strip.
+
+### AAR_MENU_LABEL_MAX
+
+`63u`. Maximum length in UTF-8 bytes of a title or item label, excluding
+its terminating NUL.
+
+### AAR_MENU_MAX_BYTES
+
+`1024u`. Maximum encoded strip length, including all wire record headers.
 
 ### aar_present_result
 
