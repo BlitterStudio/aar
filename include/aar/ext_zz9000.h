@@ -32,7 +32,7 @@ extern "C" {
 /* Second argument of aar_ext(). */
 #define AAR_EXT_ZZ9000_MAIN 1u
 
-/* gl_bind_flags() requests. All four are specific to the ZZ9000 renderer. */
+/* gl_bind_flags() requests specific to the ZZ9000 renderer. */
 #define AAR_ZZ9000_GL_BIND_DIRECT_PRESENT 1u
 /* Debug: drain and copy every frame before aar_gl_swap returns. */
 #define AAR_ZZ9000_GL_BIND_SYNC_PRESENT 2u
@@ -40,6 +40,9 @@ extern "C" {
 #define AAR_ZZ9000_GL_BIND_SYNC_RIX_FEED 4u
 /* Debug: keep the asynchronous ring but push command words inline. */
 #define AAR_ZZ9000_GL_BIND_INLINE_RIX_FEED 8u
+/* Require an exact four-bit stencil attachment. If unavailable, the bind
+ * returns NULL; on success glGetIntegerv(GL_STENCIL_BITS) reports 4. */
+#define AAR_ZZ9000_GL_BIND_STENCIL4 16u
 
 typedef struct aar_ext_zz9000 {
     uint32_t size;     /* sizeof of the table the runtime built */

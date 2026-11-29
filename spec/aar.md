@@ -659,7 +659,7 @@ its normal right-button capture on removal.
 - The context is not promised a stencil buffer. `glGetIntegerv(GL_STENCIL_BITS)` reports its depth, 0 for none, and without one the stencil calls have no effect. The group stays a GL 1.1 subset through API 0.x.
 - Integer parameters are `int32_t`/`uint32_t`. Perspective, Ortho, Frustum and DepthRange use `double`. `gluPerspective` takes four doubles. There is no stdcall and no GL header from Khronos or any other vendor.
 - An isolated runtime MUST validate client-array pointers at draw time. For a bad range it MUST NOT draw, MUST make the next `glGetError` return `GL_INVALID_VALUE` and MUST NOT fault or stop the app. The `gl*` entries return nothing the app could use for this, so `glGetError` is the app's only signal; `AAR_E_FAULT` is the runtime's own status for the failed call.
-- Debug bind flags are not part of the standard. They are in the ZZ9000 extension table (8.8): `aar_ext_zz9000.gl_bind_flags`, reached through `aar_zz9000_gl_bind_flags(surface_id, flags)`. The flags are `AAR_ZZ9000_GL_BIND_DIRECT_PRESENT` 1, `_SYNC_PRESENT` 2, `_SYNC_RIX_FEED` 4 and `_INLINE_RIX_FEED` 8, defined in `aar/ext_zz9000.h`. The wrapper also records the returned table for the `gl*` wrappers (3.8).
+- Platform-specific GL bind flags are not part of the portable bind. The ZZ9000 extension (8.8) exposes them through `aar_zz9000_gl_bind_flags(surface_id, flags)`. The wrapper also records the returned table for the `gl*` wrappers (3.8).
 - Each platform has its own GL implementation. The ZZ9000's is MiniGL on RasterIX, licensed `PolyForm-Noncommercial-1.0.0 OR GPL-3.0-or-later` and not part of this standard.
 
 ### 8.6 Services (`AAR_GROUP_SERVICES`)
@@ -687,9 +687,17 @@ Synchronous buffer-in, buffer-out helpers for functions a platform may do faster
 
 ### 8.8 Platform extensions
 
-`const void *aar_ext(uint32_t platform_id, uint32_t ext_id)` returns a pointer to a size-first, append-only extension table owned by the platform, or NULL. It is the only place for features that exist on one platform: ZZ9000 GL bind debug flags, ZZ9000 mailbox presentation internals, a Pi's hardware video overlay. An app that uses an extension is not portable and SHOULD say so in its documentation. `aar_api.platform_id` tells the app which platform it is on. Platform ids are allocated in the standard's repository (`AAR_PLATFORM_ZZ9000` is 1).
+`const void *aar_ext(uint32_t platform_id, uint32_t ext_id)` returns a pointer to a size-first, append-only extension table owned by the platform, or NULL. It is the only place for features that exist on one platform: ZZ9000 GL bind options, ZZ9000 mailbox presentation internals, a Pi's hardware video overlay. An app that uses an extension is not portable and SHOULD say so in its documentation. `aar_api.platform_id` tells the app which platform it is on. Platform ids are allocated in the standard's repository (`AAR_PLATFORM_ZZ9000` is 1).
 
 The ZZ9000 table is `aar_ext_zz9000` in [`aar/ext_zz9000.h`](../include/aar/ext_zz9000.h), returned by `aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)`. Two `uint32_t` words (`size`, `reserved`) come first, so the first slot is at offset 8 on both profiles. It holds `gl_bind_flags` (NULL when the GL group is absent), `build_id` (resident firmware source revision) and `gl_build_id` (GL module source revision), the strings NUL-terminated or NULL. Test fields with `AAR_EXT_ZZ9000_COVERS`.
+
+The ZZ9000 bind flags are `AAR_ZZ9000_GL_BIND_DIRECT_PRESENT` 1, `_SYNC_PRESENT` 2,
+`_SYNC_RIX_FEED` 4, `_INLINE_RIX_FEED` 8 and `_STENCIL4` 16, defined in
+`aar/ext_zz9000.h`. `_STENCIL4` requires an exact four-bit stencil attachment.
+If the runtime cannot provide it for the requested surface, the bind MUST
+return NULL. On success `glGetIntegerv(GL_STENCIL_BITS)` returns 4. The extension
+does not guarantee stencil support on all ZZ9000 configurations and does not
+change the portable bind or add a table slot.
 
 ## 9. The Amiga client library: `aar.library`
 

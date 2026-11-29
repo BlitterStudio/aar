@@ -236,6 +236,25 @@ aar-conf DIR=<directory that holds a32 and a64> PROFILE=a32 TO=RAM:conf-a32.txt
 The runner returns 0 when the verdict is `CONFORMS` and 10 otherwise. The payloads
 take a few minutes in all; the watchdog and timeout tests take most of it.
 
+### Optional ZZ9000 stencil fixture
+
+Build just the GL payload with `make check-a32-conf_gl`, then copy
+`build/a32/conf_gl.elf` to the Amiga. On a ZZ9000 with stencil-capable
+firmware and FPGA image, run:
+
+```text
+aar-run RAM:conf_gl.elf conf:variant=stencil4
+```
+
+This requires a four-bit attachment and reads back rendered pixels with
+`glReadPixels` to check masked clears and draws that fail stencil, fail depth,
+or pass both. On a ZZ9000 configuration without stencil support, run
+`aar-run RAM:conf_gl.elf conf:variant=stencil4-unsupported` instead. That
+variant requires the stencil bind to return NULL. Both variants check that
+an ordinary bind still works without stencil. Look for
+`AAR-CONF ZZ9000-STENCIL4 PASS` and a summary with `fail=0`;
+neither variant runs in the default suite.
+
 ## Reading the result
 
 The report is plain text, one fact per line. Lines that start with `#` are
