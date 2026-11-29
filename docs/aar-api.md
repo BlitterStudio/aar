@@ -2881,10 +2881,17 @@ stream, is `AAR_E_BUSY`. The ring is shared with its consumer: the runtime, or
 on the AHI route the client library. Parks while the platform attaches the
 stream; stop cancels the wait with `AAR_E_IO`. Gate:
 `AAR_API_COVERS(api, audio_open)`. Missing slot:
-`AAR_E_NOSYS`. Minimum minor: 5. **ZZ9000:** two streams exist across all apps.
-The current runtime grants only 22050 Hz stereo with 8192 frames, and the ring is
-non-cacheable. With the `AUDIO=AHI` aar-run option the PCM goes to AHI, which
-must grant that exact stereo rate, and the converter does not resample.
+`AAR_E_NOSYS`. Minimum minor: 5. Read the granted `rate` and ring capacity
+`frames` from `aar_audio`.
+
+**ZZ9000:** The runtime grants 22050, 44100 and 48000 Hz stereo at the requested
+rate. The non-cacheable ring holds 8192 frames at 22050 Hz and 16384 frames at
+44100 or 48000 Hz. Two streams can be open across all apps. On the card route,
+48000 Hz needs no rate conversion. Either lower rate uses one of the fabric's
+two converter slots; the open returns `AAR_E_BUSY` if neither slot is free.
+On the [`AUDIO=AHI` route](../client/run/README.md#console-and-audio-routes),
+aar-run passes the granted rate to `ahi.device`, which resamples to its unit's
+mode as needed.
 
 ### aar_audio_close
 

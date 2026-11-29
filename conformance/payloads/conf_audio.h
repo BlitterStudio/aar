@@ -3,7 +3,7 @@
  * message helpers.
  *
  * Variants (conf:variant=<name>):
- *   std    C-AUDIO.1 to C-AUDIO.9, the platform route (the serving loop of aar_serve)
+ *   std    the platform route tests (the serving loop of aar_serve)
  *   ahi    the runner judges C-AUDIO.10 and C-AUDIO.11 (AAR_TAG_AUDIO_ROUTE AHI): the app
  *          writes a ramp and the runner reads it back with AARAudioRead, served by hand
  *   hold   an app that opens a stream and keeps it, for C-AUDIO.9 (a runner peer starts

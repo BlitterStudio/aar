@@ -581,17 +581,19 @@ The default audio route is the platform's own audio path and needs nothing from
 aar-run. Set `AUDIO=AHI` in the app icon or pass `AUDIO=AHI` after the ELF in a
 Shell command to request the AHI route. It is passed to the library as the audio
 route tag before the load. On that route the platform allocates the audio ring
-and names it in an `AUDIO_OPEN` request. aar-run opens AHI at the requested rate
-(stereo), and the library attaches the ring when aar-run completes the request
-and detaches it at `AUDIO_CLOSE`.
+and names it and the granted rate in an `AUDIO_OPEN` request. aar-run opens the default
+`ahi.device` unit. The library attaches the ring when aar-run completes the
+request, echoing the granted rate, and detaches it at `AUDIO_CLOSE`.
 
 aar-run reads the PCM with `AARAudioRead`, which converts the ring's interleaved
 S16LE samples (rate and channel count in its header) into AHI's S16BE bounce
-buffers without resampling or downmixing. The data goes through a reserve of up
-to the size of two requests (a FIFO between the ring and AHI), in two requests
-of up to 3/50 s (60 ms) each. This is the double buffering of the AHI developer
-guide. Each request is linked (`ahir_Link`) to the other while that one is
-queued, and a request is sent again as soon as it has finished.
+buffers without resampling or downmixing. aar-run passes the granted rate in
+each write request, and `ahi.device` resamples to the unit's mode as needed.
+The data goes through a reserve of up to the size of two requests (a FIFO
+between the ring and AHI), in two requests of up to 3/50 s (60 ms) each. This
+is the double buffering of the AHI developer guide. Each request is linked
+(`ahir_Link`) to the other while that one is queued, and a request is sent
+again as soon as it has finished.
 
 AHI is not started before about 120 ms are in the reserve (the prebuffer). After
 that every request is a whole one, never a short piece, because some drivers

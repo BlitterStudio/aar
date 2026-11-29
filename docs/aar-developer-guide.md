@@ -985,16 +985,20 @@ instead of waiting. `aar_event_poll` never blocks. Pace a game loop with
 `aar_sleep_us` or `aar_yield`, not a spin. A spin burns the CPU and can trip
 the stall watchdog if you never enter the API.
 
-Audio is interleaved S16LE stereo at 22050 Hz, which every platform supports.
-A platform may also grant 44100 and 48000 Hz; read the granted rate from the
-`aar_audio` structure rather than assuming. Write ahead of `*read_frame` and
-never more than `frames` ahead. Store the samples first, then publish
-`*write_frame` with a release store. Read `*read_frame` with an acquire load
+Audio is interleaved S16LE stereo. Every platform with audio supports 22050 Hz
+and may also grant 44100 and 48000 Hz. Read the granted `rate` and `frames`
+from `aar_audio`. Write ahead of `*read_frame` and never more than `frames`
+ahead. Store the samples first, then publish `*write_frame` with a release
+store. Read `*read_frame` with an acquire load
 before you work out the free space (`__atomic_store_n` and `__atomic_load_n`
 on GCC and Clang). `volatile` alone does not order the samples against the
 index. See `templates/tone.c`. The audio contract is in
 [spec section 8.4](../spec/aar.md#84-audio-aar_group_audio); AHI route behaviour is in the
 [aar-run manual](../client/run/README.md#console-and-audio-routes).
+
+**ZZ9000:** All three rates are supported. See
+[`aar_audio_open`](aar-api.md#aar_audio_open) for the ring sizes and card
+rate-conversion limits.
 
 SHA-256, decompress, and image or audio decode run inside the call.
 Their codec availability is platform-defined.
@@ -1100,8 +1104,9 @@ There is no SDL window and no event pump thread. The loop is ordinary C.
    `aar_display_refresh`.
 3. `aar_event_poll` each frame. Honour `AAR_EV_STOP`. Map raw keys yourself.
    Mouse deltas are in the event. Joystick axes are -1, 0 or 1.
-4. `aar_audio_open(22050, 2, &audio)` and fill interleaved S16LE up to
-   `*read_frame + frames`.
+4. Open audio with `aar_audio_open(22050, 2, &audio)` or request another supported
+   rate. Use `audio.rate` to generate samples and `audio.frames` to compute
+   how far ahead of `*audio.read_frame` to write.
 5. Sleep until the next frame with `aar_sleep_us`. Do not busy-wait on
    `aar_time_us`.
 6. Require `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT` in the note, and list
