@@ -6,8 +6,9 @@
  * address the app runs at while the writes go through another mapping, and
  * nothing written outside the memory offered, whatever the plan or the image
  * says.
+ * Also checks the note and relocated pointers of a real Clang-linked A32 image.
  *
- *   place_test
+ *   place_test CLANG_FIXTURE
  *
  * SPDX-License-Identifier: MIT
  */
@@ -614,9 +615,60 @@ static void test_dynamic_and_targets(void)
     }
 }
 
-int main(void)
+static void test_clang_fixture(const char *path)
+{
+    const uint64_t app_base = 0x20000000u;
+    const uint64_t span = 0x1010u;
+    struct aar_load_plan plan;
+    const char *why = "unset";
+    struct mem m;
+    struct run r;
+    size_t len;
+    uint8_t *img = read_whole(path, &len);
+    int rc;
+
+    CHECK(img != NULL);
+    if (!img)
+        return;
+
+    mem_init(&m, img, len, 512);
+    rc = aar_load_plan(mem_read, &m, len, AAR_PROFILE_A32, &plan, &why);
+    CHECK(rc == AAR_OK);
+    CHECK(why == NULL && !m.bad);
+    if (rc == AAR_OK) {
+        CHECK(plan.profile == AAR_PROFILE_A32);
+        CHECK(plan.note_version == 1);
+        CHECK(plan.api_major == 0 && plan.api_minor_required == 6);
+        CHECK(plan.stack_bytes == 0 && plan.min_heap_mib == 0);
+        CHECK(plan.groups_required == 0 && plan.groups_optional == 0);
+        CHECK(plan.nsegments == 2 && plan.span == span && plan.entry_offset == 0);
+        CHECK(plan.nrelocs == 1 && plan.reloc[0].count == 4 &&
+              plan.reloc[0].entsize == 8 && plan.reloc[0].rela == 0);
+
+        do_place(&r, &plan, img, len, span, app_base, GUARD + 1u);
+        CHECK(r.rc == AAR_OK && r.why == NULL);
+        CHECK(r.guard_ok && !r.bad_read);
+        if (r.rc == AAR_OK) {
+            CHECK(r.entry == app_base);
+            /* The fixture's link map gives these symbol addresses. */
+            CHECK(gen_get32(r.base + 0x1000) == 0x2000010cu); /* name_text */
+            CHECK(gen_get32(r.base + 0x1004) == 0x2000011eu); /* ok_text */
+            CHECK(gen_get32(r.base + 0x1008) == 0x20000104u); /* add_one (A32) */
+            CHECK(gen_get32(r.base + 0x100c) == 0x20000140u); /* bad_text */
+        }
+        free_run(&r);
+    }
+    free(img);
+}
+
+int main(int argc, char **argv)
 {
     size_t i;
+
+    if (argc != 2) {
+        fprintf(stderr, "usage: place_test CLANG_FIXTURE\n");
+        return 2;
+    }
 
     printf("place_test: pointers are %u bits\n", (unsigned)(8 * sizeof(void *)));
     for (i = 0; i < sizeof(variants) / sizeof(variants[0]); i++)
@@ -625,5 +677,6 @@ int main(void)
     test_images();
     test_note_words();
     test_dynamic_and_targets();
+    test_clang_fixture(argv[1]);
     return finish("place_test");
 }

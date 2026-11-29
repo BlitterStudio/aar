@@ -1,0 +1,20 @@
+image 9080 bytes, entry 0x0
+text segment 0x0-0x1e4, data 0x1000-0x1010, bss to 0x1010
+R_ARM_RELATIVE: 4 (0 in read-only sections)
+
+0        100    .text.aar_start          fixture.o
+100      0      .text                    fixture.o
+100      4      .text.aar_note_keep_0    fixture.o
+104      8      .text.add_one            fixture.o
+10c      12     .rodata.name_text        fixture.o
+11e      22     .rodata.ok_text          fixture.o
+140      24     .rodata.bad_text         fixture.o
+1ac      38     .note.aar                fixture.o
+1000     8      .data.rel.ro.fixture_ro_table fixture.o
+1008     4      .data.rel.ro.fixture_fn_table fixture.o
+100c     4      .data.fixture_rw_pointer fixture.o
+
+00000000 aar_start
+00001000 fixture_ro_table
+00001008 fixture_fn_table
+0000100c fixture_rw_pointer

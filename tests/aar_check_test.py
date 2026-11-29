@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Feed synthetic ELF32 and ELF64 images and link maps to tools/aar-check.
+"""Feed synthetic ELF images, link maps and a Clang-linked image to aar-check.
 
-No pytest. The images are built here, byte by byte, so every accept and
-refuse rule of spec 2.2 to 2.4 has a case. Run: python3 tests/aar_check_test.py
+No pytest. The synthetic images are built byte by byte to cover the rules
+of spec 2.2 to 2.4. Run: python3 tests/aar_check_test.py
 """
 import importlib.machinery
 import importlib.util
@@ -617,6 +617,14 @@ def cli_rules():
            proc.stderr)
 
 
+def clang_fixture():
+    path = os.path.join(ROOT, "tests", "data", "aar-clang-fixture",
+                        "aar-clang-fixture.elf")
+    rc, out, err = run(["--profile", "a32", path])
+    record("Clang-linked A32 image", rc, 0,
+           "a32 ok: R_ARM_RELATIVE only, AAR note v1 ok", out, err)
+
+
 def header_constants():
     """The tool's numbers must be the ones in include/aar/app.h."""
     header = os.path.join(ROOT, "include", "aar", "app.h")
@@ -659,6 +667,7 @@ def main():
         raise SystemExit("missing %s" % CHECK)
     header_constants()
     elf_rules()
+    clang_fixture()
     note_rules()
     expect_note_rules()
     map_rules()

@@ -6,5 +6,7 @@ build-*
 .build-pic-libstdcxx*
 **/*.o
 **/*.elf
+# make check-tool reads this original fixture, not a build output.
+!tests/data/aar-clang-fixture/aar-clang-fixture.elf
 **/*.a
 **/*.d
