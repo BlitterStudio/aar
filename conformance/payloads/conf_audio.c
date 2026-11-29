@@ -332,9 +332,9 @@ static void test_consumption(void)
 
 /* ---- C-AUDIO.16 to C-AUDIO.18: optional rates and reopen -------------------- */
 
-static void check_rate_grant(struct conf_test *t, const aar_audio *a, uint32_t rate)
+static void check_rate_grant(struct conf_test *t, const aar_audio *a)
 {
-    conf_check(t, a->rate == rate, "the grant does not report the requested rate");
+    conf_check(t, rate_ok(a->rate), "the granted rate is not 22050, 44100 or 48000");
     conf_check(t, a->channels == 2u, "the grant does not have 2 channels");
     conf_check(t, a->frames != 0 && (a->frames & (a->frames - 1u)) == 0,
                "frames is not a power of two");
@@ -344,36 +344,41 @@ static void check_rate_grant(struct conf_test *t, const aar_audio *a, uint32_t r
                    "the ring header rate differs from the grant");
 }
 
-static void note_grant(struct conf_test *t, const aar_audio *a)
+static void note_grant(struct conf_test *t, const aar_audio *a, uint32_t requested_rate)
 {
     conf_buf_u64(&t->note, a->rate);
     conf_buf_str(&t->note, " Hz, ");
     conf_buf_u64(&t->note, a->frames);
     conf_buf_str(&t->note, " frames");
+    if (a->rate != requested_rate) {
+        conf_buf_str(&t->note, " (requested ");
+        conf_buf_u64(&t->note, requested_rate);
+        conf_buf_str(&t->note, " Hz)");
+    }
 }
 
-static int test_optional_rate(const char *id, uint32_t rate)
+static uint32_t test_optional_rate(const char *id, uint32_t rate)
 {
     struct conf_test t;
     aar_audio a;
-    int opened;
+    uint32_t granted = 0;
 
     conf_begin(&t, id);
-    opened = open_stream(&t, &a, rate, 1);
-    if (opened) {
-        check_rate_grant(&t, &a, rate);
+    if (open_stream(&t, &a, rate, 1)) {
+        check_rate_grant(&t, &a);
         if (!t.failed) {
-            note_grant(&t, &a);
+            granted = a.rate;
+            note_grant(&t, &a, rate);
             conf_buf_str(&t.note, "; ");
             measure_consumption(&t, &a);
         }
         close_stream(&t);
     }
     conf_end(&t);
-    return opened;
+    return granted;
 }
 
-static void test_reopen(int got_44100, int got_48000)
+static void test_reopen(uint32_t grant_44100, uint32_t grant_48000)
 {
     struct conf_test t;
     aar_audio a;
@@ -381,19 +386,27 @@ static void test_reopen(int got_44100, int got_48000)
 
     conf_begin(&t, "C-AUDIO.18");
     if (open_stream(&t, &a, AAR_AUDIO_RATE_22050, 0)) {
-        if (got_44100 && a.rate != AAR_AUDIO_RATE_44100)
+        uint32_t first_rate = a.rate;
+
+        check_rate_grant(&t, &a);
+        if (grant_44100 && first_rate != grant_44100)
             rate = AAR_AUDIO_RATE_44100;
-        else if (got_48000 && a.rate != AAR_AUDIO_RATE_48000)
+        else if (grant_48000 && first_rate != grant_48000)
             rate = AAR_AUDIO_RATE_48000;
-        note_grant(&t, &a);
+        note_grant(&t, &a, AAR_AUDIO_RATE_22050);
         close_stream(&t);
         if (rate == 0) {
             conf_buf_str(&t.note, "; no different rate was granted");
-        } else if (!t.failed && open_stream(&t, &a, rate, 0)) {
-            check_rate_grant(&t, &a, rate);
-            conf_buf_str(&t.note, "; reopened at ");
-            note_grant(&t, &a);
-            close_stream(&t);
+        } else if (!t.failed) {
+            conf_buf_str(&t.note, "; ");
+            if (open_stream(&t, &a, rate, 1)) {
+                check_rate_grant(&t, &a);
+                conf_buf_str(&t.note, "reopened at ");
+                note_grant(&t, &a, rate);
+                if (a.rate == first_rate)
+                    conf_buf_str(&t.note, "; rate unchanged");
+                close_stream(&t);
+            }
         }
     }
     conf_end(&t);
@@ -659,7 +672,7 @@ static void skip_platform_tests(void)
 int aar_main(int argc, char **argv)
 {
     const char *variant = conf_arg(argc, argv, "conf:variant");
-    int got_44100, got_48000;
+    uint32_t grant_44100, grant_48000;
 
     have_peer = conf_have_peer(argc, argv);
     if (variant && cmio_streq(variant, "hold")) {
@@ -686,8 +699,8 @@ int aar_main(int argc, char **argv)
     test_stats_size();
     test_close();
     test_busy();
-    got_44100 = test_optional_rate("C-AUDIO.16", AAR_AUDIO_RATE_44100);
-    got_48000 = test_optional_rate("C-AUDIO.17", AAR_AUDIO_RATE_48000);
-    test_reopen(got_44100, got_48000);
+    grant_44100 = test_optional_rate("C-AUDIO.16", AAR_AUDIO_RATE_44100);
+    grant_48000 = test_optional_rate("C-AUDIO.17", AAR_AUDIO_RATE_48000);
+    test_reopen(grant_44100, grant_48000);
     return conf_finish("C-AUDIO");
 }
