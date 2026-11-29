@@ -379,6 +379,7 @@ static void test_structures(void)
     CHECK_EQ(offsetof(aar_ext_zz9000, build_id), 8 + P);
     CHECK_EQ(offsetof(aar_ext_zz9000, gl_build_id), 8 + 2 * P);
     CHECK_EQ(sizeof(aar_ext_zz9000), 8 + 3 * P);
+    CHECK_EQ(AAR_ZZ9000_GL_BIND_STENCIL4, 16u);
     {
         aar_ext_zz9000 e = {0};
 

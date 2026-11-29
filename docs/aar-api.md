@@ -2939,8 +2939,8 @@ Binds the app's one GL context to the open surface and returns the table of GL
 1.1 entry points, which the `gl*` wrappers then use. Failure, including a second
 bind before `aar_gl_unbind`, returns NULL. Does not block past context setup.
 Gate: `AAR_API_COVERS(api, gl_bind)`. Missing slot: NULL. Minimum minor: 5.
-**ZZ9000:** the GL implementation is MiniGL on RasterIX. To pass debug bind
-flags use `aar_zz9000_gl_bind_flags` from the
+**ZZ9000:** the GL implementation is MiniGL on RasterIX. To request ZZ9000 GL
+bind options, use `aar_zz9000_gl_bind_flags` from the
 [ZZ9000 extension table](#the-zz9000-extension-table). One app at a time
 may hold a GL context.
 
@@ -3251,9 +3251,10 @@ from `glVertexPointer` through `glUnlockArrays` are `AAR_GL_VERSION_ARRAYS`, the
 51 after them are `AAR_GL_VERSION_11`, and both need the `AAR_GL_COVERS` test. A
 platform whose renderer lacks a feature leaves its field NULL.
 
-The stencil buffer is not promised. `glGetIntegerv(GL_STENCIL_BITS)` reports its
-depth, 0 for none, and without one the stencil calls have no effect. The group
-stays a GL 1.1 subset through the 0.x versions.
+The portable bind does not promise a stencil buffer. `glGetIntegerv(GL_STENCIL_BITS)`
+reports its depth, 0 for none, and without one the stencil calls have no effect.
+See [the ZZ9000 stencil bind flag](#aar_zz9000_gl_bind_stencil4) for a
+platform-specific request. The group stays a GL 1.1 subset through the 0.x versions.
 
 ### AAR_GL_VERSION_V0
 
@@ -4349,6 +4350,19 @@ pointer is at offset 8 on both profiles. Test fields with
 ### AAR_ZZ9000_GL_BIND_INLINE_RIX_FEED
 
 `8u`. Debug: keep the asynchronous RasterIX ring but push command words inline from the calling path.
+
+### AAR_ZZ9000_GL_BIND_STENCIL4
+
+`16u`. Require an exact four-bit stencil attachment for this bind. If the
+runtime cannot provide that attachment for the requested surface, the bind
+must return NULL rather than bind without stencil or with a different depth.
+On success, `glGetIntegerv(GL_STENCIL_BITS)` returns 4 and the existing GL 1.1
+stencil calls operate on the attachment.
+
+Stencil support is not a general ZZ9000 hardware guarantee. It depends on
+the installed firmware, FPGA image, and surface. The extension table's
+presence does not imply stencil support. This flag does not change
+`aar_gl_bind` or either table layout.
 
 ### aar_ext_zz9000
 

@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aar/app.h"
+#include "aar/ext_zz9000.h"
 #include "aar/note.h"
 
 #include "conf.h"
@@ -683,6 +684,12 @@ static void test_isolated_draw(void)
 #define GL_COMPILE 0x1300u
 #define GL_UNSIGNED_INT 0x1405u
 #define GL_ENABLE_BIT 0x00002000u
+#define GL_STENCIL_BUFFER_BIT 0x00000400u
+#define GL_STENCIL_TEST 0x0B90u
+#define GL_EQUAL 0x0202u
+#define GL_INVERT 0x150Au
+#define GL_INCR 0x1E02u
+#define GL_DECR 0x1E03u
 
 /* C-GL.12: the table's size and version agree about the fields of API 0.6. */
 static void test_v11_table(void)
@@ -925,9 +932,127 @@ static void test_v11_state(void)
     conf_end(&t);
 }
 
+static void check_stencil4_pixel(struct conf_test *t, int32_t x,
+                                 uint8_t r, uint8_t g, uint8_t b, const char *stage)
+{
+    mgl_probe_rgba p = pixel_at(x, HEIGHT / 2 - 4);
+
+    if (gl_step(t, "stencil pixel readback") && !is_colour(p, r, g, b) && conf_fail_first(t)) {
+        conf_buf_str(&t->why, stage);
+        conf_buf_str(&t->why, " at x=");
+        conf_buf_i64(&t->why, x);
+        conf_buf_str(&t->why, ": got RGBA ");
+        conf_buf_hex(&t->why, pack(p));
+        conf_buf_str(&t->why, ", expected RGB ");
+        conf_buf_hex(&t->why, ((uint32_t)r << 16) | ((uint32_t)g << 8) | b);
+    }
+}
+
+static void test_stencil4_pixels(struct conf_test *t)
+{
+    glViewport(0, 0, WIDTH, HEIGHT);
+    reset_view();
+
+    /* Clear to 0xa, then clear only the low two bits, leaving 0x9. */
+    glStencilMask(0xfu);
+    glClearStencil(0x1a);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilMask(0x3u);
+    glClearStencil(1);
+    glClear(GL_STENCIL_BUFFER_BIT);
+
+    /* Masked replace leaves 0xa in the left band. Seed nearer depth in the right band. */
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 6, 0xfu);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    rect(-1, -1, -0.375f, 1, 0, 0, 0, 0);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    rect(0.375f, -1, 1, 1, -0.5f, 0, 0, 0);
+
+    /* Compare only the low two bits. Left fails stencil (0xa -> 0xb);
+     * middle passes both (0x9 -> 0x8); right fails depth (0x9 -> 0x6).
+     * Only the middle changes colour. */
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xfu);
+    glStencilFunc(GL_EQUAL, 1, 0x3u);
+    glStencilOp(GL_INCR, GL_INVERT, GL_DECR);
+    rect(-1, -1, 1, 1, 0, 0, 0, 1);
+    if (!gl_step(t, "masked clear and stencil/depth draws"))
+        return;
+    check_stencil4_pixel(t, 4, 0, 0, 0, "stencil fail wrote colour");
+    check_stencil4_pixel(t, 16, 0, 0, 255, "stencil and depth pass did not write colour");
+    check_stencil4_pixel(t, 27, 0, 0, 0, "depth fail wrote colour");
+
+    /* Read the resulting stencil values indirectly through colour output. */
+    glDisable(GL_DEPTH_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 0xb, 0xfu);
+    rect(-1, -1, 1, 1, 0, 1, 0, 0);
+    glStencilFunc(GL_EQUAL, 0x8, 0xfu);
+    rect(-1, -1, 1, 1, 0, 0, 1, 0);
+    glStencilFunc(GL_EQUAL, 0x6, 0xfu);
+    rect(-1, -1, 1, 1, 0, 0, 0, 1);
+    if (!gl_step(t, "stencil comparison draws"))
+        return;
+    check_stencil4_pixel(t, 4, 255, 0, 0, "stencil fail did not increment");
+    check_stencil4_pixel(t, 16, 0, 255, 0, "depth pass did not decrement");
+    check_stencil4_pixel(t, 27, 0, 0, 255, "depth fail did not invert");
+}
+
+/* Manual platform probe, not a portable conformance catalogue row. */
+static int run_stencil4(int expected)
+{
+    struct conf_test t;
+    int32_t bits = -1;
+    int rc;
+
+    conf_begin(&t, "ZZ9000-STENCIL4");
+    rc = aar_display_open(WIDTH, HEIGHT, AAR_FMT_RGB565, AAR_DISPLAY_VSYNC, &surf);
+    if (rc != AAR_OK) {
+        conf_fail_first(&t);
+        cmio_why_rc(&t, "display_open", rc);
+    } else {
+        gl = aar_zz9000_gl_bind_flags(surf.id, AAR_ZZ9000_GL_BIND_STENCIL4);
+        if (!expected) {
+            conf_check(&t, !gl, "stencil4 bind succeeded on an unsupported configuration");
+            conf_buf_str(&t.note, "unavailable attachment rejected");
+        } else if (conf_check(&t, gl != NULL, "stencil4 bind returned NULL")) {
+            glGetIntegerv(GL_STENCIL_BITS, &bits);
+            if (gl_step(&t, "GL_STENCIL_BITS") &&
+                conf_check(&t, bits == 4, "GL_STENCIL_BITS is not 4") &&
+                conf_check(&t, GL_HAS(StencilFunc) && GL_HAS(StencilOp) &&
+                               GL_HAS(StencilMask) && GL_HAS(ClearStencil),
+                           "the stencil entry points are missing"))
+                test_stencil4_pixels(&t);
+            conf_buf_str(&t.note, "four bits; masked clear, replace and all three test outcomes read back");
+        }
+        if (gl)
+            aar_gl_unbind();
+        gl = aar_gl_bind(surf.id);
+        if (conf_check(&t, gl != NULL, "ordinary bind failed after the stencil4 request")) {
+            bits = -1;
+            glGetIntegerv(GL_STENCIL_BITS, &bits);
+            if (gl_step(&t, "ordinary GL_STENCIL_BITS"))
+                conf_check(&t, bits == 0, "ordinary ZZ9000 bind unexpectedly has stencil");
+            aar_gl_unbind();
+        }
+        gl = NULL;
+        (void)aar_display_close(surf.id);
+    }
+    conf_end(&t);
+    return conf_finish("ZZ9000-STENCIL4");
+}
+
 int aar_main(int argc, char **argv)
 {
     const char *variant = conf_arg(argc, argv, "conf:variant");
+
+    if (variant && cmio_streq(variant, "stencil4"))
+        return run_stencil4(1);
+    if (variant && cmio_streq(variant, "stencil4-unsupported"))
+        return run_stencil4(0);
 
     if (variant && cmio_streq(variant, "present")) {
         test_tracked_swap();
