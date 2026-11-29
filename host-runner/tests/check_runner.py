@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -55,11 +56,10 @@ def checkerboard():
     return bytes(out)
 
 
-def tone(frames):
+def tone(frames, rate):
     out = bytearray()
     for i in range(frames):
-        phase = i % 50
-        value = 12000 if phase < 25 else -12000
+        value = 12000 if (i * 440) % rate < rate // 2 else -12000
         out += struct.pack("<hh", value, value)
     return bytes(out)
 
@@ -658,26 +658,22 @@ def check_pixels(exe):
 def check_tone(exe):
     with tempfile.TemporaryDirectory() as root:
         path = os.path.join(root, "tone.pcm")
-        proc = run(
-            exe,
-            [
-                "--headless",
-                "--audio-null",
-                "--audio-frames",
-                "256",
-                "--audio-dump",
-                path,
-            ],
-        )
-        expect_ok(proc)
-        err = proc.stderr.decode("utf-8", "replace")
-        if "audio_frames=256" not in err:
-            show(proc)
-            raise SystemExit("tone frame count")
-        with open(path, "rb") as fh:
-            got = fh.read()
-        if got != tone(256):
-            raise SystemExit("tone samples")
+        for rate in (22050, 44100, 48000):
+            args = ["--headless", "--audio-null", "--audio-frames", "256", "--audio-dump", path]
+            if rate != 22050:
+                args.append(str(rate))
+            proc = run(exe, args)
+            expect_ok(proc)
+            if not re.search(rb"Granted %d Hz stereo, [1-9][0-9]* frames\r?\n" % rate, proc.stdout):
+                show(proc)
+                raise SystemExit(f"{rate} Hz tone grant")
+            if b"audio_frames=256" not in proc.stderr:
+                show(proc)
+                raise SystemExit(f"{rate} Hz tone frame count")
+            with open(path, "rb") as fh:
+                got = fh.read()
+            if got != tone(256, rate):
+                raise SystemExit(f"{rate} Hz tone samples")
 
 
 def check_keys(exe):

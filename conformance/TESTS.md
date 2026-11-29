@@ -24,8 +24,8 @@ Rules of section 11.1 that the runner applies: a platform conforms when every
 `MUST` test of every declared group and of `core` passes; a `SKIP` is allowed
 only for a test of an undeclared group or a `SHOULD` test, and has a reason.
 One more skip is allowed: a `MUST` row whose check text says `SKIP no PLATFORM route`
-(C-AUDIO.1 to C-AUDIO.9) may skip with a reason that starts with those words, because
-the route is optional (spec 8.4).
+(C-AUDIO.1 to C-AUDIO.9 and C-AUDIO.16 to C-AUDIO.18) may skip with a reason
+that starts with those words because the route is optional (spec 8.4).
 A `SKIP` whose reason starts with `host:` is allowed only in a run on the host
 runner or another environment that is not a platform (it never counts toward a
 platform's verdict, because a platform's run has a client and a full table).
@@ -592,11 +592,12 @@ runner's display table. Run it separately with
 
 ## C-AUDIO: audio group (sections 8.4, 9.6)
 
-Rows C-AUDIO.1 to C-AUDIO.9 run on the route `PLATFORM`, which is optional (spec 8.4). When
-`aar_audio_open` for it returns `AAR_E_NOSYS`, each of them ends in `SKIP` with a reason that
-starts with `no PLATFORM route`; the runner and `tools/check_results.py` accept that reason for
-these rows although they are MUST rows (and for no other row). C-AUDIO.10 and C-AUDIO.11 run on
-the route `AHI`, which a platform with the audio group provides.
+Rows C-AUDIO.1 to C-AUDIO.9 and C-AUDIO.16 to C-AUDIO.18 run on the optional
+`PLATFORM` route (spec 8.4). When `aar_audio_open` for it returns `AAR_E_NOSYS`,
+each of those rows skips with a reason starting with `no PLATFORM route`.
+The runner and `tools/check_results.py` accept that reason only for those
+rows. C-AUDIO.10 and C-AUDIO.11 run on `AHI`, which a platform with the audio
+group provides.
 
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
@@ -615,6 +616,9 @@ the route `AHI`, which a platform with the audio group provides.
 | C-AUDIO.13 | 9.6 | MUST | audio | any | none | todo | not tested: a failed `AUDIO_CLOSE` retains the ring while a consumer can access it; needs failure injection |
 | C-AUDIO.14 | 8.4 | MUST | audio | any | none | todo | not tested: each ring index has its own cache line and one writer, indices are free-running `uint32_t` counters that wrap (a wrap needs 2^32 frames, about 54 hours) |
 | C-AUDIO.15 | 8.4 | MUST | audio | any | none | todo | not tested: the ring is little-endian and the library swaps the words it reads; the effect is C-AUDIO.11 |
+| C-AUDIO.16 | 8.4 | MUST | audio | any | payload | yes | `audio_open(44100, 2)` reports 44100 Hz stereo, a power-of-two `frames` count and 44100 in the ring header's rate word; on `PLATFORM`, `read_frame` advances at the granted rate within 25 percent over one second, as in C-AUDIO.5. `AAR_E_INVAL` passes with a note that the optional rate was refused; `SKIP no PLATFORM route` as for C-AUDIO.1 |
+| C-AUDIO.17 | 8.4 | MUST | audio | any | payload | yes | `audio_open(48000, 2)` reports 48000 Hz stereo, a power-of-two `frames` count and 48000 in the ring header's rate word; on `PLATFORM`, `read_frame` advances at the granted rate within 25 percent over one second, as in C-AUDIO.5. `AAR_E_INVAL` passes with a note that the optional rate was refused; `SKIP no PLATFORM route` as for C-AUDIO.1 |
+| C-AUDIO.18 | 8.4 | MUST | audio | any | payload | yes | close the stream opened by `audio_open(22050, 2)`, then reopen at a different rate that C-AUDIO.16 or C-AUDIO.17 got; the new grant and ring header report that rate and the new `frames` count is a power of two. If no different rate was granted, pass with a note; `SKIP no PLATFORM route` as for C-AUDIO.1 |
 
 ## C-GL: GL group (section 8.5)
 

@@ -46,7 +46,7 @@ area_ids = [t.id for t in tests if t.area == "C-TIME" and t.judge == "payload"
 expect("C-TIME has implemented payload ids", len(area_ids) >= 5)
 
 
-def good(ids, skip=None):
+def good(ids, skip=None, area="C-TIME"):
     out = []
     for i in ids:
         if i == skip:
@@ -54,12 +54,12 @@ def good(ids, skip=None):
         else:
             out.append("AAR-CONF %s PASS fine" % i)
     n_skip = 1 if skip else 0
-    out.append("AAR-CONF-END C-TIME pass=%d fail=0 skip=%d" % (len(ids) - n_skip, n_skip))
+    out.append("AAR-CONF-END %s pass=%d fail=0 skip=%d" % (area, len(ids) - n_skip, n_skip))
     return out
 
 
-def payload(lines):
-    return check("payload", "--area", "C-TIME", "--profile", "a32", "--",
+def payload(lines, area="C-TIME", profile="a32"):
+    return check("payload", "--area", area, "--profile", profile, "--",
                  *fake_payload(lines))
 
 
@@ -82,6 +82,13 @@ expect("wrong end counts fail", payload(
 expect("a nonzero exit fails", check(
     "payload", "--area", "C-TIME", "--profile", "a32", "--", sys.executable, "-c",
     "import sys; sys.stdout.write(%r); sys.exit(3)" % "\n".join(good(area_ids))) != 0)
+
+audio_ids = [t.id for t in tests if t.area == "C-AUDIO" and t.judge == "payload"
+             and t.impl == "yes" and t.profile == "any"]
+expect("a payload for a non-core area passes",
+       payload(good(audio_ids, area="C-AUDIO"), area="C-AUDIO", profile="host") == 0)
+expect("a missing payload id in a non-core area fails",
+       payload(good(audio_ids[:-1], area="C-AUDIO"), area="C-AUDIO", profile="host") != 0)
 
 # ---- reports ------------------------------------------------------------------------
 
@@ -166,8 +173,9 @@ expect("... and is accepted with --require-conforms",
        check_report(conf_text, "--require-conforms") == 0)
 
 # A MUST row may skip for the optional PLATFORM audio route, with that reason and no other.
-route_skip = {"C-AUDIO.%d" % i: ("SKIP", "no PLATFORM route: audio_open returned AAR_E_NOSYS")
-              for i in range(1, 9)}
+platform_rows = {"C-AUDIO.%d" % i for i in (*range(1, 10), 16, 17, 18)}
+route_skip = {id_: ("SKIP", "no PLATFORM route: audio_open returned AAR_E_NOSYS")
+              for id_ in platform_rows}
 expect("a skip for the missing PLATFORM route conforms",
        check_report(report(override=route_skip), "--require-conforms") == 0)
 expect("... and the verdict says so", "verdict=CONFORMS" in report(override=route_skip))
@@ -175,11 +183,9 @@ other_skip = {"C-AUDIO.1": ("SKIP", "host: no mixer")}
 expect("a MUST skip with another reason does not conform",
        check_report(report(override=other_skip), "--require-conforms") != 0)
 expect("... and the verdict says so", "verdict=DOES-NOT-CONFORM" in report(override=other_skip))
-# ... but only for the rows the catalogue marks (C-AUDIO.1 to C-AUDIO.9): any other MUST row
-# skipped with that reason fails the verdict, and a report that says CONFORMS is wrong.
-marked = sorted(t.id for t in tests if getattr(t, "route_skip", False))
-expect("exactly C-AUDIO.1 to C-AUDIO.9 allow the route skip",
-       marked == ["C-AUDIO.%d" % i for i in range(1, 10)])
+# Any other MUST row skipped with that reason fails the verdict.
+marked = {t.id for t in tests if getattr(t, "route_skip", False)}
+expect("exactly the PLATFORM audio rows allow the route skip", marked == platform_rows)
 any_row = {"C-TIME.1": ("SKIP", "no PLATFORM route: not an audio row")}
 expect("the route skip of another MUST row does not conform",
        check_report(report(override=any_row), "--require-conforms") != 0)

@@ -4,8 +4,9 @@
 #   check_results.py payload --area C-TIME --profile host|a32|a64 [--timeout S]
 #                            -- command...
 #       Runs one payload (the host executable, or qemu and a loader) and checks
-#       its lines: every id the catalogue says the payload prints is there once,
-#       nothing else is, each is PASS (or SKIP with a "host:" reason, which only
+#       its lines: each implemented core id (or every implemented payload id
+#       for an area without core rows) is there once. Each result that appears
+#       belongs to the payload and is PASS (or SKIP with a "host:" reason, which only
 #       a run outside a platform may have), the end line counts match and the
 #       command exits 0.
 #
@@ -64,10 +65,12 @@ def run_payload(args):
     allowed = {t.id for t in tests
                if t.area == args.area and t.judge == "payload"
                and t.impl == "yes" and applies(t, args.profile)}
-    if not expected:
-        print("%s: the catalogue has no implemented core payload test for"
+    if not allowed:
+        print("%s: the catalogue has no implemented payload test for"
               " profile %s" % (args.area, args.profile), file=sys.stderr)
         return 1
+    if not expected:
+        expected = allowed
     env = dict(os.environ)
     env.setdefault("SDL_VIDEODRIVER", "dummy")
     env.setdefault("SDL_AUDIODRIVER", "dummy")

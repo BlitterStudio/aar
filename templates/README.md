@@ -160,8 +160,10 @@ instruction set.
   writes the 32-byte digest to its output path. Invoke it as `filter input
   output`.
 - `tone.c`: opens the normal stereo S16LE `aar_audio` ring and produces a
-  440 Hz square wave. It is route-agnostic: it asks for 22050 Hz and derives
-  the period from the rate it was granted.
+  440 Hz square wave. Run `aar-run tone.elf` to request 22050 Hz, or pass
+  `44100` or `48000` after the ELF name. The app prints the granted rate and
+  ring capacity in frames and uses the granted rate to generate the tone on
+  either audio route.
 - `echo.c`: echoes each fixed 32-byte client message. It parks in
   `aar_msg_wait` between messages and replies with `aar_msg_send`; use a client
   that drains messages (see [aar_serve](../docs/aar-serve-api.md)).

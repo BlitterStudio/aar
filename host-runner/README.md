@@ -429,8 +429,9 @@ specification fixes to match.
 Stereo S16LE with an 8192-frame ring at 22050, 44100 or 48000 Hz;
 the granted rate is the requested one. `aar_audio_get_stats` counts an
 underrun when the SDL callback finds the ring short of a buffer; with
-`--audio-null` nothing underruns. The ring is plain host memory shared with
-the SDL callback.
+`--audio-null` nothing underruns. The ring uses the header and sample layout
+in [spec section 8.4](../spec/aar.md#84-audio-aar_group_audio). It is plain host
+memory shared with the SDL callback.
 
 ### Shared buffers
 

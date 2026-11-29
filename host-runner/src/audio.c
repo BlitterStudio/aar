@@ -1,8 +1,8 @@
 /*
  * Stereo S16LE ring of 8192 frames at 22050, 44100 or 48000 Hz; the granted
  * rate is the requested one. Other rates and channel counts are
- * AAR_E_INVAL. The ring is plain host memory shared with the SDL callback,
- * not with a client, as the standard describes.
+ * AAR_E_INVAL. The ring uses the standard header in host memory shared with
+ * the SDL callback.
  *
  * Without --audio-null the SDL callback advances read_frame and counts an
  * underrun whenever the ring cannot fill a buffer. With --audio-null, yield
@@ -16,6 +16,7 @@
 #define SDL_MAIN_HANDLED
 #endif
 #include "host_internal.h"
+#include "aar/transport.h"
 
 #include <SDL.h>
 
@@ -28,11 +29,10 @@ struct host_audio {
     int16_t *samples;
     volatile uint32_t *read_frame;
     volatile uint32_t *write_frame;
-    void *block;
+    volatile uint32_t *underruns;
+    uint8_t *block;
     FILE *dump;
     uint32_t consumed;
-    uint32_t rate;
-    volatile uint32_t underruns;
     SDL_AudioDeviceID dev;
 };
 
@@ -45,14 +45,14 @@ static void consume(uint32_t frames, int dump)
 
     if (!frames || !audio.read_frame)
         return;
-    read = *audio.read_frame;
+    read = __atomic_load_n(audio.read_frame, __ATOMIC_RELAXED);
     if (dump && audio.dump) {
         for (i = 0; i < frames; i++) {
             uint32_t slot = (read + i) & (HOST_AUDIO_FRAMES - 1u);
             fwrite(audio.samples + slot * 2u, sizeof(int16_t), 2, audio.dump);
         }
     }
-    *audio.read_frame = read + frames;
+    __atomic_store_n(audio.read_frame, read + frames, __ATOMIC_RELEASE);
     audio.consumed += frames;
     if (host_options()->audio_frames &&
         audio.consumed >= host_options()->audio_frames)
@@ -74,13 +74,16 @@ static void audio_cb(void *userdata, Uint8 *stream, int len)
     if (!audio.open || !audio.read_frame || !audio.write_frame)
         return;
     frames = (uint32_t)len / 4u;
-    read = *audio.read_frame;
-    write = *audio.write_frame;
+    read = __atomic_load_n(audio.read_frame, __ATOMIC_RELAXED);
+    write = __atomic_load_n(audio.write_frame, __ATOMIC_ACQUIRE);
     avail = write - read;
     if (avail > HOST_AUDIO_FRAMES)
         avail = 0;
-    if (avail < frames)
-        audio.underruns++;
+    if (avail < frames) {
+        uint32_t underruns = __atomic_load_n(audio.underruns, __ATOMIC_RELAXED);
+
+        __atomic_store_n(audio.underruns, underruns + 1u, __ATOMIC_RELAXED);
+    }
     if (avail > frames)
         avail = frames;
     for (i = 0; i < avail; i++) {
@@ -106,15 +109,17 @@ static int api_audio_open(uint32_t rate, uint32_t channels, aar_audio *out)
         return AAR_E_INVAL;
     if (audio.open)
         return AAR_E_BUSY;
-    bytes = sizeof(uint32_t) * 2u + HOST_AUDIO_FRAMES * 2u * sizeof(int16_t);
+    bytes = AAR_AUDIO_RING_HDR_BYTES + HOST_AUDIO_FRAMES * 2u * sizeof(int16_t);
     audio.block = calloc(1, bytes);
     if (!audio.block)
         return AAR_E_NOMEM;
-    audio.read_frame = (volatile uint32_t *)audio.block;
-    audio.write_frame = audio.read_frame + 1;
-    audio.samples = (int16_t *)(audio.read_frame + 2);
-    audio.rate = rate;
-    audio.underruns = 0;
+    audio.write_frame = (uint32_t *)(audio.block + AAR_AUDIO_RING_WRITE_FRAME);
+    audio.read_frame = (uint32_t *)(audio.block + AAR_AUDIO_RING_READ_FRAME);
+    audio.underruns = (uint32_t *)(audio.block + AAR_AUDIO_RING_UNDERRUNS);
+    audio.samples = (int16_t *)(audio.block + AAR_AUDIO_RING_HDR_BYTES);
+    *(uint32_t *)(audio.block + AAR_AUDIO_RING_RATE) = rate;
+    *(uint32_t *)(audio.block + AAR_AUDIO_RING_CHANNELS) = channels;
+    *(uint32_t *)(audio.block + AAR_AUDIO_RING_FORMAT) = AAR_AUDIO_FORMAT_S16LE;
     if (!opt->audio_null) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
             free(audio.block);
@@ -133,9 +138,10 @@ static int api_audio_open(uint32_t rate, uint32_t channels, aar_audio *out)
             audio.block = 0;
             return AAR_E_IO;
         }
-        SDL_PauseAudioDevice(audio.dev, 0);
     }
     audio.open = 1;
+    if (audio.dev)
+        SDL_PauseAudioDevice(audio.dev, 0);
     memset(out, 0, sizeof *out);
     out->samples = audio.samples;
     out->frames = HOST_AUDIO_FRAMES;
@@ -165,6 +171,7 @@ static int api_audio_close(void)
     audio.samples = 0;
     audio.read_frame = 0;
     audio.write_frame = 0;
+    audio.underruns = 0;
     return AAR_OK;
 }
 
@@ -181,7 +188,7 @@ static int api_audio_stats(aar_audio_stats *out)
         return AAR_E_INVAL;
     memset(&stats, 0, sizeof stats);
     stats.size = size;
-    stats.underruns = audio.underruns;
+    stats.underruns = __atomic_load_n(audio.underruns, __ATOMIC_RELAXED);
     memcpy(out, &stats, size < sizeof stats ? size : sizeof stats);
     if (size > sizeof stats)
         memset((uint8_t *)out + sizeof stats, 0, size - sizeof stats);
@@ -197,8 +204,8 @@ void host_audio_pump(void)
 
     if (!audio.open || !opt->audio_null || !audio.read_frame)
         return;
-    read = *audio.read_frame;
-    write = *audio.write_frame;
+    read = __atomic_load_n(audio.read_frame, __ATOMIC_RELAXED);
+    write = __atomic_load_n(audio.write_frame, __ATOMIC_ACQUIRE);
     avail = write - read;
     if (avail > HOST_AUDIO_FRAMES)
         return;
