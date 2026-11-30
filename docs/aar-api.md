@@ -3253,10 +3253,13 @@ The `gl*` and `glu*` wrappers forward to the table that `aar_gl_bind` returned.
 Do not define them in the app. A wrapper whose field is past `gl->size`, or is
 NULL, is a no-op, or returns 0. Each GL entry point below follows the GL 1.1
 meaning of the name; only what differs is noted. Minimum minor: 5 for the
-entries up to `glUnlockArrays`, and 6 for the 51 entries after them. The ten
-from `glVertexPointer` through `glUnlockArrays` are `AAR_GL_VERSION_ARRAYS`, the
-51 after them are `AAR_GL_VERSION_11`, and both need the `AAR_GL_COVERS` test. A
-platform whose renderer lacks a feature leaves its field NULL.
+entries up to `glUnlockArrays`, and 6 for `glClearDepth` through `glPopAttrib`.
+The ten entries from `glVertexPointer` through `glUnlockArrays` are
+`AAR_GL_VERSION_ARRAYS`; the 51 entries through `glPopAttrib` are
+`AAR_GL_VERSION_11`. Both need the `AAR_GL_COVERS` test. The four optional
+entries after `PopAttrib` are also detected by size and non-NULL pointer,
+not by a new version. A platform whose renderer lacks a feature leaves its
+field NULL.
 
 The portable bind does not promise a stencil buffer. `glGetIntegerv(GL_STENCIL_BITS)`
 reports its depth, 0 for none, and without one the stencil calls have no effect.
@@ -3274,11 +3277,14 @@ platform-specific request. The group stays a GL 1.1 subset through the 0.x versi
 ### AAR_GL_VERSION_11
 
 `2u`. `aar_gl.version`: adds the GL 1.1 completion fields, `ClearDepth` through
-`PopAttrib`. Minimum minor: 6.
+`PopAttrib`. Minimum minor: 6. The optional `RasterPos2i`, `Bitmap`,
+`DrawPixels` and `IsList` tail does not change this version. Test each slot's
+size and pointer, not the version alone.
 
 ### AAR_GL_SLOT_COUNT
 
-`123u`. The number of pointer fields in `aar_gl`. The layout test checks it.
+`127u`. The number of pointer fields in the full `aar_gl`. The layout test
+checks it. A runtime's `size` can be smaller.
 
 ### aar_gl
 
@@ -3286,12 +3292,12 @@ platform-specific request. The group stays a GL 1.1 subset through the 0.x versi
 typedef struct aar_gl {
     uint32_t size;
     uint32_t version;
-    /* 123 function pointers: Begin ... PopAttrib */
+    /* Up to 127 function pointers: Begin ... IsList */
 } aar_gl;
 ```
 
 The field names are the GL names without the `gl` prefix: `Begin`, `End`,
-`Vertex2f`, and so on to `PopAttrib`; `gluPerspective` is the field
+`Vertex2f`, and so on to `IsList`; `gluPerspective` is the field
 `Perspective` and `gluBuild2DMipmaps` is `Build2DMipmaps`. The full declaration
 is in `include/aar/gl.h`.
 
@@ -4320,6 +4326,55 @@ void glPopAttrib(void);
 
 Pops the attribute groups that `glPushAttrib` pushed. `AAR_GL_VERSION_11`.
 Minimum minor: 6.
+
+### glRasterPos2i
+
+```c
+void glRasterPos2i(int32_t x, int32_t y);
+```
+
+Transforms `(x, y, 0, 1)` through the current matrices and viewport. A clipped
+point invalidates the raster position; a valid position captures the raster
+colour used by bitmap drawing. Optional version 2 tail.
+
+### glBitmap
+
+```c
+void glBitmap(int32_t width, int32_t height, float xorig, float yorig,
+              float xmove, float ymove, const uint8_t *bitmap);
+```
+
+Draws the set bits at the current valid raster position minus the origin,
+using the raster colour and current bitmap unpack state. Then advances the
+position by `(xmove, ymove)`. With zero width or height, a NULL bitmap is
+valid: the call only advances the position. A clipped raster position does
+neither. A display list captures the bitmap and its unpack interpretation at
+the call, not at playback. Optional version 2 tail.
+
+### glDrawPixels
+
+```c
+void glDrawPixels(int32_t width, int32_t height, uint32_t format,
+                  uint32_t type, const void *pixels);
+```
+
+Draws a rectangle at the current valid raster position with the current
+pixel unpack state. Supported pairs are `GL_RGBA`/`GL_UNSIGNED_BYTE`,
+`GL_LUMINANCE`/`GL_UNSIGNED_BYTE` (grey with alpha 1), and
+`GL_DEPTH_COMPONENT`/`GL_UNSIGNED_SHORT`. Use depth testing with `GL_ALWAYS`,
+depth writes enabled and colour writes masked off for a depth-only upload.
+See [spec §8.5](../spec/aar.md#85-gl-aar_group_gl) for platform-specific
+fixed-function restrictions. Optional version 2 tail.
+
+### glIsList
+
+```c
+uint8_t glIsList(uint32_t list);
+```
+
+Returns `1` for a defined display list and `0` otherwise, including a name
+only reserved by `glGenLists` and a deleted list. A list is defined when
+`glEndList` completes. Optional version 2 tail.
 
 ## The ZZ9000 extension table
 

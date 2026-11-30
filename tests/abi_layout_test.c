@@ -112,7 +112,8 @@ static unsigned long failures;
     X(TexCoord2i) X(Rectf) X(GetTexLevelParameteriv) X(IsTexture)        \
     X(CopyTexImage2D) X(CopyTexSubImage2D) X(ClipPlane) X(GenLists)      \
     X(NewList) X(EndList) X(CallList) X(CallLists) X(DeleteLists)        \
-    X(ListBase) X(TexEnvfv) X(PushAttrib) X(PopAttrib)
+    X(ListBase) X(TexEnvfv) X(PushAttrib) X(PopAttrib)                  \
+    X(RasterPos2i) X(Bitmap) X(DrawPixels) X(IsList)
 
 static void test_table(void)
 {
@@ -211,6 +212,23 @@ static void test_gl(void)
     CHECK_EQ(offsetof(aar_gl, UnlockArrays), 8 + 71 * P);
     CHECK_EQ(offsetof(aar_gl, ClearDepth), 8 + 72 * P);
     CHECK_EQ(offsetof(aar_gl, PopAttrib), 8 + 122 * P);
+    CHECK_EQ(offsetof(aar_gl, RasterPos2i), 8 + 123 * P);
+    CHECK_EQ(offsetof(aar_gl, Bitmap), 8 + 124 * P);
+    CHECK_EQ(offsetof(aar_gl, DrawPixels), 8 + 125 * P);
+    CHECK_EQ(offsetof(aar_gl, IsList), 8 + 126 * P);
+    _Static_assert(_Generic(((aar_gl *)0)->RasterPos2i,
+                           void (*)(int32_t, int32_t): 1, default: 0),
+                   "RasterPos2i uses GLint coordinates");
+    _Static_assert(_Generic(((aar_gl *)0)->Bitmap,
+                           void (*)(int32_t, int32_t, float, float, float, float,
+                                    const uint8_t *): 1, default: 0),
+                   "Bitmap uses signed GLsizei and GLubyte data");
+    _Static_assert(_Generic(((aar_gl *)0)->DrawPixels,
+                           void (*)(int32_t, int32_t, uint32_t, uint32_t, const void *): 1,
+                           default: 0), "DrawPixels uses signed GLsizei");
+    _Static_assert(_Generic(((aar_gl *)0)->IsList,
+                           uint8_t (*)(uint32_t): 1, default: 0),
+                   "IsList returns GLboolean");
     {
         aar_gl g = {0};
 
@@ -219,6 +237,21 @@ static void test_gl(void)
         CHECK(AAR_GL_COVERS(&g, Build2DMipmaps));
         CHECK(!AAR_GL_COVERS(&g, VertexPointer));
         CHECK(!AAR_GL_COVERS((const aar_gl *)0, Begin));
+
+        g.size = (uint32_t)offsetof(aar_gl, RasterPos2i);
+        CHECK(AAR_GL_COVERS(&g, PopAttrib));
+        CHECK(!AAR_GL_COVERS(&g, RasterPos2i));
+        g.size = (uint32_t)offsetof(aar_gl, Bitmap);
+        CHECK(AAR_GL_COVERS(&g, RasterPos2i));
+        CHECK(!AAR_GL_COVERS(&g, Bitmap));
+        g.size = (uint32_t)offsetof(aar_gl, DrawPixels);
+        CHECK(AAR_GL_COVERS(&g, Bitmap));
+        CHECK(!AAR_GL_COVERS(&g, DrawPixels));
+        g.size = (uint32_t)offsetof(aar_gl, IsList);
+        CHECK(AAR_GL_COVERS(&g, DrawPixels));
+        CHECK(!AAR_GL_COVERS(&g, IsList));
+        g.size = sizeof g;
+        CHECK(AAR_GL_COVERS(&g, IsList));
     }
     CHECK_EQ(AAR_GL_VERSION_V0, 0);
     CHECK_EQ(AAR_GL_VERSION_ARRAYS, 1);
@@ -400,14 +433,14 @@ static void test_structures(void)
         CHECK_EQ(sizeof(aar_image_params), 32);
         CHECK_EQ(sizeof(aar_pointer), 32);
         CHECK_EQ(sizeof(aar_api), 16 + 85 * 8);
-        CHECK_EQ(sizeof(aar_gl), 8 + 123 * 8);
+        CHECK_EQ(sizeof(aar_gl), 8 + 127 * 8);
     } else {
         CHECK_EQ(sizeof(aar_surface), 40);
         CHECK_EQ(sizeof(aar_audio), 28);
         CHECK_EQ(sizeof(aar_image_params), 28);
         CHECK_EQ(sizeof(aar_pointer), 28);
         CHECK_EQ(sizeof(aar_api), 16 + 85 * 4);
-        CHECK_EQ(sizeof(aar_gl), 8 + 123 * 4);
+        CHECK_EQ(sizeof(aar_gl), 8 + 127 * 4);
 #if defined(__arm__)
         CHECK_EQ(sizeof(aar_shared), 24);
 #else

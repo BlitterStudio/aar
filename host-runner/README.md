@@ -55,10 +55,12 @@ CTest runs the native template tests, marked conformance payloads, contract
 and queue/display fixtures, GL tests, source-level unit tests and libaar's
 freestanding tests. `host-runner/CMakeLists.txt` lists the cases; the Python
 drivers use SDL's dummy video and audio drivers, except for the GL tests, which
-need a context. `gl` and `glconf` run `--headless` on SDL's offscreen driver
-(EGL, Mesa llvmpipe is enough). `glwindow` runs in a window, on the display of
-the machine or under `xvfb-run`. A GL test exits 77, which CTest reports as
-skipped, when the host gives no GL group; set `AAR_TEST_REQUIRE_GL=1` to make
+need a context. `gl`, `glconf` and `glpixels` run `--headless` on SDL's
+offscreen driver (EGL, Mesa llvmpipe is enough). `glpixels` runs the strict
+raster and display-list conformance fixture. `glwindow` runs in a window, on
+the display of the machine or under `xvfb-run`. A GL test exits 77, which
+CTest reports as skipped, when the host gives no GL group; set
+`AAR_TEST_REQUIRE_GL=1` to make
 that a failure.
 
 ## Run
@@ -423,6 +425,12 @@ differs (the colour that an alpha texture gives, the alpha of an RGB or
 luminance texture under `GL_REPLACE`, `GL_DECAL` on a format that has no
 defined result) and exits 1. `glconf` requires the cases that the GL 1.1
 specification fixes to match.
+
+The host also exposes differences in the other direction. Mesa's `glGenLists`
+reserves names with dummy display lists that its `glIsList` counts as
+defined. The runner forwards the native result. C-GL.23 starts with a deleted
+name so it can check the undefined, defined, and deleted states independently
+of the driver's reservation behavior.
 
 ### Audio
 

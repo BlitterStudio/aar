@@ -519,6 +519,17 @@ def check_glconf(exe):
                 raise SystemExit(f"mgl-conformance: {env}/{fmt}/{draw} did not pass on the host GL: {got}")
 
 
+def check_glpixels(exe):
+    proc = run(exe, ["--headless", "--", "conf:variant=pixels"])
+    if proc.returncode == 2:
+        gl_missing(proc, "glpixels")
+    expect_ok(proc)
+    out = proc.stdout.decode("utf-8", "replace").splitlines()
+    if "AAR-CONF-END C-GL pass=6 fail=0 skip=0" not in out:
+        show(proc)
+        raise SystemExit("glpixels: the strict raster/list fixture did not pass all six rows")
+
+
 def check_constop(exe):
     if os.name != "posix":
         return
@@ -1088,6 +1099,7 @@ CHECKS = {
     "glwindow": check_glwindow,
     "glresize": check_glresize,
     "glconf": check_glconf,
+    "glpixels": check_glpixels,
     "constop": check_constop,
     "pixelsstop": check_pixelsstop,
     "msgwaitstop": check_msgwaitstop,

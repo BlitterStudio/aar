@@ -1020,3 +1020,38 @@ void glPopAttrib(void)
     if (AAR_GL_COVERS(gl, PopAttrib) && gl->PopAttrib)
         gl->PopAttrib();
 }
+
+void glRasterPos2i(int32_t x, int32_t y)
+{
+    const aar_gl *gl = aar_gl_bound();
+
+    if (AAR_GL_COVERS(gl, RasterPos2i) && gl->RasterPos2i)
+        gl->RasterPos2i(x, y);
+}
+
+void glBitmap(int32_t width, int32_t height, float xorig, float yorig,
+              float xmove, float ymove, const uint8_t *bitmap)
+{
+    const aar_gl *gl = aar_gl_bound();
+
+    if (AAR_GL_COVERS(gl, Bitmap) && gl->Bitmap)
+        gl->Bitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+}
+
+void glDrawPixels(int32_t width, int32_t height, uint32_t format,
+                  uint32_t type, const void *pixels)
+{
+    const aar_gl *gl = aar_gl_bound();
+
+    if (AAR_GL_COVERS(gl, DrawPixels) && gl->DrawPixels)
+        gl->DrawPixels(width, height, format, type, pixels);
+}
+
+uint8_t glIsList(uint32_t list)
+{
+    const aar_gl *gl = aar_gl_bound();
+
+    if (AAR_GL_COVERS(gl, IsList) && gl->IsList)
+        return gl->IsList(list);
+    return 0;
+}

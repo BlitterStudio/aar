@@ -625,6 +625,10 @@ group provides.
 The payload is `templates/mgl_conformance.c` adapted to print these ids; its
 matrix cases map onto C-GL.6.
 
+For C-GL.18 to C-GL.23, an unavailable slot passes the conditional check with
+the detail `optional GL slots not available`. The `conf:variant=pixels`
+fixture instead requires all the slots for these six rows.
+
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
 | C-GL.1 | 8.5 | MUST | gl | any | payload | yes | `aar_gl_bind` of an open surface returns a table with `size` and `version` set, `version` `AAR_GL_VERSION_V0`, `AAR_GL_VERSION_ARRAYS` or `AAR_GL_VERSION_11` |
@@ -638,12 +642,18 @@ matrix cases map onto C-GL.6.
 | C-GL.9 | 8.5 | MUST | gl | any | none | todo | not tested: integer parameters are `int32_t` and `uint32_t`; the matrix and header checks cover the widths |
 | C-GL.10 | 8.5 | MUST | gl | any | none | todo | not tested: debug bind flags are not part of the standard (ZZ9000 extension, 8.8); tested only through C-TABLE.23 |
 | C-GL.11 | 8.5 | MUST | gl | any | none | todo | not tested: the `gl*` wrappers forward to the table that `aar_gl_bind` returned (libaar, 3.8) |
-| C-GL.12 | 8.5 | MUST | gl | any | payload | yes | the table's `version` is at most `AAR_GL_VERSION_11`; from `AAR_GL_VERSION_ARRAYS` on `size` covers `UnlockArrays`; with `AAR_GL_VERSION_11` it covers `PopAttrib` and is at least `sizeof(aar_gl)` (123 slots), and with a lower version it does not cover `ClearDepth` |
+| C-GL.12 | 8.5 | MUST | gl | any | payload | yes | the table's `version` is at most `AAR_GL_VERSION_11`; from `AAR_GL_VERSION_ARRAYS` on `size` covers `UnlockArrays`; with `AAR_GL_VERSION_11` it covers `PopAttrib` (123 slots), and with a lower version it does not cover `ClearDepth`. The four following slots are append-only and optional |
 | C-GL.13 | 8.5 | MUST | gl | any | payload | yes | valid calls through the `AAR_GL_VERSION_11` wrappers leave `glGetError` at `GL_NO_ERROR`. Independent calls exercise the wrapper even if the slot is absent. List allocation requires deletion support; list creation requires a generated name and both `NewList` and `EndList`; list execution requires successful creation and `CallLists` also requires a known list base. Attribute stacks are tested only with both `PushAttrib` and `PopAttrib`, and a pop follows only a successful push. Unavailable combinations are omitted. Copy-to-texture calls are not exercised |
 | C-GL.14 | 8.5 | MUST | gl | any | payload | yes | `glGetIntegerv(GL_STENCIL_BITS)` returns 0 to 32 with no GL error, and the stencil calls with no stencil buffer (0 bits) leave no error (spec 8.5: the stencil buffer is not promised) |
 | C-GL.15 | 8.5 | MUST | gl | any | payload | yes | where the relevant slots are present: `glClearDepth(0.25)` reads back through `glGetDoublev(GL_DEPTH_CLEAR_VALUE)`, `glColorMask(1,0,1,0)` through `glGetBooleanv(GL_COLOR_WRITEMASK)`, `glLineWidth(2)` and `glPointSize(3)` through `glGetFloatv`, and `glIsTexture` is true for a bound name and false after `glDeleteTextures`. With `GenLists` and `DeleteLists`, `glGenLists(2)` returns a non-zero first name |
-| C-GL.16 | 8.5 | MUST | gl | any | none | todo | not tested: what the lighting, fog, display-list, clip-plane, stencil and copy-texture entries draw depends on the renderer, which keeps the group a GL 1.1 subset (spec 8.5); C-GL.13 to C-GL.15 judge the calls, not the pixels |
+| C-GL.16 | 8.5 | MUST | gl | any | none | todo | not tested: renderer-dependent pixels from lighting, fog, clip planes, stencil, copy-to-texture and general display lists beyond the bitmap fixture in C-GL.22 |
 | C-GL.17 | 8.2 | MUST | gl | any | payload | yes | a tracked GL swap returns one acknowledgement with its ID and a timestamp within the submission-to-collection interval; an unsupported tracked swap returns `AAR_E_NOSYS` and no ID |
+| C-GL.18 | 8.5 | MUST | gl | any | payload | yes | with `RasterPos2i` and `Bitmap`, a transformed raster position captures colour, an empty bitmap advances it before a one-bit draw, and a clipped raster position neither advances nor draws |
+| C-GL.19 | 8.5 | MUST | gl | any | payload | yes | with `RasterPos2i` and `DrawPixels`, an RGBA/U8 patch honours unpack row length and lands at the raster position; alpha testing rejects its transparent pixel |
+| C-GL.20 | 8.5 | MUST | gl | any | payload | yes | with `RasterPos2i` and `DrawPixels`, a LUMINANCE/U8 patch honours unpack alignment, expands to grey and passes alpha testing with the expanded alpha of 1 |
+| C-GL.21 | 8.5 | MUST | gl | any | payload | yes | with `RasterPos2i`, `DrawPixels` and `ColorMask`, a DEPTH_COMPONENT/U16 patch honours unpack row length and byte swapping and does not write colour with colour writes off; a later depth-tested draw is occluded at the uploaded near depths only |
+| C-GL.22 | 8.5 | MUST | gl | any | payload | yes | with bitmap and list support, `GL_COMPILE` does not draw the glyph; `CallLists` draws the copied bits with the compile-time unpack layout, replay-time raster colour, and the expected origin and advance |
+| C-GL.23 | 8.5 | MUST | gl | any | payload | yes | with `IsList` and the list definition and deletion slots, a name freed by `DeleteLists` returns false before definition, true after `EndList`, and false again after deletion |
 
 ## C-SERVICES: services group (section 8.6)
 

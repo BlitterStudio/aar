@@ -132,6 +132,8 @@ aar_host_executable(api06 SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tests/api06.c)
 # here. There is no list to edit: a payload builds for the host when the file
 # conformance/payloads/conf_<area>.host exists.
 set(AAR_CONF_DIR ${AAR_ROOT}/conformance)
+# Unlike the .host payloads, this test uses SDL's offscreen GL context.
+aar_host_executable(conf_gl SOURCES ${AAR_CONF_DIR}/payloads/conf_gl.c)
 file(GLOB AAR_CONF_HOST_MARKERS CONFIGURE_DEPENDS
   ${AAR_CONF_DIR}/payloads/conf_*.host)
 set(AAR_CONF_HOST_PAYLOADS "")
@@ -248,7 +250,8 @@ if(BUILD_TESTING)
   aar_host_test(glwindow EXE gltest)
   aar_host_test(glconf EXE mgl-conformance)
   aar_host_test(glresize EXE gltest)
-  set_tests_properties(gl glpump glpresent glwindow glconf glresize PROPERTIES SKIP_RETURN_CODE 77)
+  aar_host_test(glpixels EXE conf_gl)
+  set_tests_properties(gl glpump glpresent glwindow glconf glresize glpixels PROPERTIES SKIP_RETURN_CODE 77)
   set_tests_properties(glconf PROPERTIES TIMEOUT 180)
   aar_host_test(keys EXE hello ENV "AAR_HOST_SELFTEST=1")
   aar_host_test(contract)

@@ -704,12 +704,10 @@ static void test_v11_table(void)
     conf_check(&t, gl->version <= AAR_GL_VERSION_11, "the table version is above AAR_GL_VERSION_11");
     if (gl->version >= AAR_GL_VERSION_ARRAYS)
         conf_check(&t, AAR_GL_COVERS(gl, UnlockArrays), "AAR_GL_VERSION_ARRAYS or later but the size does not cover UnlockArrays");
-    if (gl->version >= AAR_GL_VERSION_11) {
+    if (gl->version >= AAR_GL_VERSION_11)
         conf_check(&t, AAR_GL_COVERS(gl, PopAttrib), "AAR_GL_VERSION_11 but the size does not cover PopAttrib");
-        conf_check(&t, gl->size >= (uint32_t)sizeof(aar_gl), "AAR_GL_VERSION_11 but the size is below sizeof(aar_gl)");
-    } else {
+    else
         conf_check(&t, !AAR_GL_COVERS(gl, ClearDepth), "a version below AAR_GL_VERSION_11 covers the fields of 11");
-    }
     conf_buf_str(&t.note, "version ");
     conf_buf_u64(&t.note, gl->version);
     conf_buf_str(&t.note, ", size ");
@@ -932,6 +930,243 @@ static void test_v11_state(void)
     conf_end(&t);
 }
 
+/* ---- C-GL.18 to C-GL.23: the optional raster and list tail ------------------ */
+
+#define GL_DEPTH_COMPONENT 0x1902u
+#define GL_UNPACK_SWAP_BYTES 0x0cf0u
+#define GL_UNPACK_ROW_LENGTH 0x0cf2u
+#define GL_UNPACK_ALIGNMENT 0x0cf5u
+
+static void pixel_view(int32_t unpack_alignment, int32_t unpack_row_length)
+{
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glDepthMask(1);
+    reset_view();
+    glMatrixMode(GL_PROJECTION);
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, unpack_alignment);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, unpack_row_length);
+}
+
+static void check_raster_pixel(struct conf_test *t, int32_t x, int32_t y, uint32_t rgb)
+{
+    mgl_probe_rgba p = pixel_at(x, y);
+
+    if (gl_step(t, "pixel readback") &&
+        !is_colour(p, (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb) &&
+        conf_fail_first(t)) {
+        conf_buf_str(&t->why, "pixel (");
+        conf_buf_i64(&t->why, x);
+        conf_buf_chr(&t->why, ',');
+        conf_buf_i64(&t->why, y);
+        conf_buf_str(&t->why, "): got RGBA ");
+        conf_buf_hex(&t->why, pack(p));
+        conf_buf_str(&t->why, ", expected RGB ");
+        conf_buf_hex(&t->why, rgb);
+    }
+}
+
+static void test_raster_move(struct conf_test *t)
+{
+    static const uint8_t dot = 0x80;
+
+    pixel_view(1, 0);
+    glTranslatef(2, 3, 0);
+    glColor3f(0, 1, 0);
+    glRasterPos2i(6, 7); /* window (8, 10), with green raster colour */
+    glColor3f(1, 0, 0);
+    glBitmap(0, 0, 0, 0, 2, -1, NULL);
+    glBitmap(1, 1, 0, 0, 0, 0, &dot);
+
+    glRasterPos2i(-3, 7); /* clipped at window (-1, 10); a move cannot make it valid */
+    glBitmap(0, 0, 0, 0, 15, 0, NULL);
+    glBitmap(1, 1, 0, 0, 0, 0, &dot);
+    if (!gl_step(t, "raster position and bitmap draws"))
+        return;
+    check_raster_pixel(t, 10, 9, 0x00ff00u);
+    check_raster_pixel(t, 8, 10, 0);
+    check_raster_pixel(t, 10, 10, 0);
+    check_raster_pixel(t, 14, 10, 0);
+}
+
+static void test_rgba_pixels(struct conf_test *t)
+{
+    static const uint8_t rgba[][4] = {
+        { 255, 0, 0, 255 }, { 0, 255, 0, 0 }, { 255, 0, 255, 255 },
+        { 0, 0, 255, 255 }, { 255, 255, 0, 255 }
+    };
+
+    pixel_view(4, 3);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glRasterPos2i(8, 10);
+    glDrawPixels(2, 2, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (!gl_step(t, "glDrawPixels(RGBA/U8)"))
+        return;
+    check_raster_pixel(t, 8, 10, 0xff0000u);
+    check_raster_pixel(t, 9, 10, 0);
+    check_raster_pixel(t, 8, 11, 0x0000ffu);
+    check_raster_pixel(t, 9, 11, 0xffff00u);
+    check_raster_pixel(t, 10, 11, 0);
+}
+
+static void test_luminance_pixels(struct conf_test *t)
+{
+    static const uint8_t luminance[] = { 24, 80, 255, 0, 136, 224 };
+
+    pixel_view(4, 0); /* packed 2-byte rows with 4-byte alignment */
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glRasterPos2i(8, 10);
+    glDrawPixels(2, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, luminance);
+    if (!gl_step(t, "glDrawPixels(LUMINANCE/U8)"))
+        return;
+    check_raster_pixel(t, 8, 10, 0x181818u); /* dark luminance still has alpha 1 */
+    check_raster_pixel(t, 9, 10, 0x505050u);
+    check_raster_pixel(t, 8, 11, 0x888888u);
+    check_raster_pixel(t, 9, 11, 0xe0e0e0u);
+    check_raster_pixel(t, 10, 11, 0);
+}
+
+static void test_depth_pixels(struct conf_test *t)
+{
+    /* Byte-swapped 0x2000 (near) and 0xe000 (far), with a padded first row. */
+    static const uint16_t depths[] = { 0x0020, 0x00e0, 0x0020, 0x00e0,
+                                       0x00e0, 0x0020, 0x00e0 };
+
+    pixel_view(2, 4);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glColorMask(0, 0, 0, 0);
+    glColor3f(1, 1, 0);
+    glRasterPos2i(8, 10);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    glDrawPixels(3, 2, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, depths);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
+    glColorMask(1, 1, 1, 1);
+    if (!gl_step(t, "glDrawPixels(DEPTH_COMPONENT/U16)"))
+        return;
+    check_raster_pixel(t, 8, 10, 0x0000ffu);
+    check_raster_pixel(t, 8, 11, 0x0000ffu);
+
+    glDepthFunc(GL_LESS);
+    rect(6, 8, 13, 14, 0, 1, 0, 0); /* depth 0.5, between the two uploaded values */
+    if (!gl_step(t, "probe draw against uploaded depth"))
+        return;
+    check_raster_pixel(t, 7, 10, 0xff0000u);
+    check_raster_pixel(t, 8, 10, 0x0000ffu);
+    check_raster_pixel(t, 9, 10, 0xff0000u);
+    check_raster_pixel(t, 10, 10, 0x0000ffu);
+    check_raster_pixel(t, 8, 11, 0xff0000u);
+    check_raster_pixel(t, 9, 11, 0x0000ffu);
+    check_raster_pixel(t, 10, 11, 0xff0000u);
+    check_raster_pixel(t, 11, 11, 0xff0000u);
+}
+
+static void test_bitmap_list(struct conf_test *t)
+{
+    uint8_t glyph[] = { 0x80, 0x20, 0x01 };
+    static const uint8_t text[] = { 1, 1 };
+    uint32_t base;
+
+    pixel_view(1, 0);
+    base = glGenLists(2);
+    if (!conf_check(t, base != 0, "glGenLists could not reserve glyph names"))
+        return;
+
+    glColor3f(1, 0, 0);
+    glRasterPos2i(8, 10);
+    glNewList(base + 1u, GL_COMPILE);
+    glBitmap(8, 3, 1, 1, 10, 0, glyph);
+    glyph[0] = glyph[1] = glyph[2] = 0;
+    glEndList();
+    if (gl_step(t, "compiling a list containing glBitmap")) {
+        check_raster_pixel(t, 7, 9, 0); /* GL_COMPILE must not draw */
+
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glColor3f(0, 1, 1);
+        glRasterPos2i(8, 10);
+        glListBase(base);
+        glCallLists(2, GL_UNSIGNED_BYTE, text);
+        if (gl_step(t, "replaying the copied bitmap with glCallLists")) {
+            check_raster_pixel(t, 7, 9, 0x00ffffu);
+            check_raster_pixel(t, 9, 10, 0x00ffffu);
+            check_raster_pixel(t, 14, 11, 0x00ffffu);
+            check_raster_pixel(t, 7, 10, 0);
+            check_raster_pixel(t, 17, 9, 0x00ffffu);
+            check_raster_pixel(t, 24, 11, 0x00ffffu);
+        }
+    }
+    glDeleteLists(base, 2);
+    gl_step(t, "deleting the glyph lists");
+}
+
+static void test_list_lifetime(struct conf_test *t)
+{
+    uint32_t base = glGenLists(1);
+
+    if (!conf_check(t, base != 0, "glGenLists could not reserve list names"))
+        return;
+    conf_check(t, glIsList(0) == 0, "the reserved name zero is a list");
+    /* Start with a known undefined name, not the native driver's reservation. */
+    glDeleteLists(base, 1);
+    conf_check(t, glIsList(base) == 0, "glIsList is true before defining the deleted name");
+    glNewList(base, GL_COMPILE);
+    glEndList();
+    conf_check(t, glIsList(base) == 1, "glIsList is not GL_TRUE after glEndList");
+    glDeleteLists(base, 1);
+    conf_check(t, glIsList(base) == 0, "glIsList is true after glDeleteLists");
+    gl_step(t, "list lifetime");
+}
+
+static void test_pixel_rows(int required)
+{
+    static const struct {
+        const char *id;
+        void (*run)(struct conf_test *);
+    } rows[] = {
+        { "C-GL.18", test_raster_move },
+        { "C-GL.19", test_rgba_pixels },
+        { "C-GL.20", test_luminance_pixels },
+        { "C-GL.21", test_depth_pixels },
+        { "C-GL.22", test_bitmap_list },
+        { "C-GL.23", test_list_lifetime },
+    };
+    struct conf_test t;
+    size_t i;
+
+    conf_begin(&t, rows[0].id);
+    if (!bind_display(&t)) {
+        conf_end(&t);
+        for (i = 1; i < sizeof rows / sizeof rows[0]; i++)
+            conf_fail(rows[i].id, "no bound GL context");
+        return;
+    }
+    const int lists = GL_HAS(GenLists) && GL_HAS(NewList) && GL_HAS(EndList) && GL_HAS(DeleteLists);
+    const int bitmap = GL_HAS(RasterPos2i) && GL_HAS(Bitmap);
+    const int pixels = GL_HAS(RasterPos2i) && GL_HAS(DrawPixels);
+    const int available[] = { bitmap, pixels, pixels, pixels && GL_HAS(ColorMask),
+                              bitmap && lists && GL_HAS(ListBase) && GL_HAS(CallLists),
+                              lists && GL_HAS(IsList) };
+
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        if (!available[i]) {
+            if (required)
+                conf_fail(rows[i].id, "required GL slots not available");
+            else
+                conf_pass(rows[i].id, "optional GL slots not available");
+            continue;
+        }
+        conf_begin(&t, rows[i].id);
+        rows[i].run(&t);
+        conf_end(&t);
+    }
+    unbind_display();
+}
+
 static void check_stencil4_pixel(struct conf_test *t, int32_t x,
                                  uint8_t r, uint8_t g, uint8_t b, const char *stage)
 {
@@ -1058,6 +1293,15 @@ int aar_main(int argc, char **argv)
         test_tracked_swap();
         return conf_finish("C-GL");
     }
+    if (variant && cmio_streq(variant, "pixels")) {
+        aar_info info = { .size = sizeof info };
+
+        /* Like the host GL template, use exit 2 only when GL is not offered. */
+        if (aar_get_info(&info) == AAR_OK && !(info.groups & AAR_GROUP_GL))
+            return 2;
+        test_pixel_rows(1);
+        return conf_finish("C-GL");
+    }
     have_peer = conf_have_peer(argc, argv);
     test_table();
     test_bind_rules();
@@ -1070,5 +1314,6 @@ int aar_main(int argc, char **argv)
     test_v11_calls();
     test_stencil_bits();
     test_v11_state();
+    test_pixel_rows(0);
     return conf_finish("C-GL");
 }

@@ -98,6 +98,11 @@ static void fake_clear(uint32_t mask)
     clear_mask = mask;
 }
 
+static uint8_t fake_is_list(uint32_t list)
+{
+    return list == 7u;
+}
+
 static aar_gl fake_gl;
 
 static const aar_gl *fake_gl_bind(uint32_t surface_id)
@@ -287,11 +292,22 @@ static void test_gl_gate(void)
     assert(clear_calls == 1);
     assert(glGetError() == 0u);
 
+    /* Version 2 alone says nothing about IsList. Size wins even when the
+     * underlying test table has a populated pointer past its reported end. */
+    fake_gl.version = AAR_GL_VERSION_11;
+    assert(glIsList(7) == 0);
+    fake_gl.IsList = fake_is_list;
+    fake_gl.size = (uint32_t)offsetof(aar_gl, RasterPos2i);
+    assert(glIsList(7) == 0);
+    fake_gl.size = (uint32_t)sizeof fake_gl;
+    assert(glIsList(7) == 1);
+
     /* Unbinding drops the table. */
     fake_gl.Clear = fake_clear;
     aar_gl_unbind();
     glClear(1u);
     assert(clear_calls == 1);
+    assert(glIsList(7) == 0);
 }
 
 static aar_ext_zz9000 fake_ext;

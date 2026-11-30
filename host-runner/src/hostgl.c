@@ -272,7 +272,16 @@
       (uint32_t target, uint32_t pname, const float *params), \
       (target, pname, params)) \
     V(PushAttrib, glPushAttrib, (uint32_t mask), (mask)) \
-    V(PopAttrib, glPopAttrib, (void), ())
+    V(PopAttrib, glPopAttrib, (void), ()) \
+    V(RasterPos2i, glRasterPos2i, (int32_t x, int32_t y), (x, y)) \
+    V(Bitmap, glBitmap, \
+      (int32_t width, int32_t height, float xorig, float yorig, \
+       float xmove, float ymove, const uint8_t *bitmap), \
+      (width, height, xorig, yorig, xmove, ymove, bitmap)) \
+    V(DrawPixels, glDrawPixels, \
+      (int32_t width, int32_t height, uint32_t format, uint32_t type, \
+       const void *pixels), (width, height, format, type, pixels)) \
+    R(uint8_t, IsList, glIsList, (uint32_t list), (list))
 
 #define HOSTGL_ALL(V, R) HOSTGL_REQUIRED(V, R) HOSTGL_OPTIONAL(V, R)
 
