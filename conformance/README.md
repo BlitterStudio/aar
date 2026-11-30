@@ -255,6 +255,17 @@ an ordinary bind still works without stencil. Look for
 `AAR-CONF ZZ9000-STENCIL4 PASS` and a summary with `fail=0`;
 neither variant runs in the default suite.
 
+### Raster and display-list fixture
+
+Build `conf_gl.elf` as above and run `aar-run RAM:conf_gl.elf conf:variant=pixels`
+to qualify the optional raster and list tail. This runs only C-GL.18–C-GL.23:
+raster position and bitmap advance, RGBA and luminance colour, depth-only
+upload, bitmap data captured in a list, and list lifetime. Unlike the default
+suite, a missing slot fails the fixture. Expect
+`AAR-CONF-END C-GL pass=6 fail=0 skip=0`.
+
+The host runner uses the same fixture in the `glpixels` CTest.
+
 ## Reading the result
 
 The report is plain text, one fact per line. Lines that start with `#` are

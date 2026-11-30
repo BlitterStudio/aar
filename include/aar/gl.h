@@ -196,6 +196,14 @@ typedef struct aar_gl {
     void     (*TexEnvfv)(uint32_t target, uint32_t pname, const float *params);
     void     (*PushAttrib)(uint32_t mask);
     void     (*PopAttrib)(void);
+
+    /* Optional raster and list tail. Version 11 tables can end at PopAttrib. */
+    void     (*RasterPos2i)(int32_t x, int32_t y);
+    void     (*Bitmap)(int32_t width, int32_t height, float xorig, float yorig,
+                       float xmove, float ymove, const uint8_t *bitmap);
+    void     (*DrawPixels)(int32_t width, int32_t height, uint32_t format,
+                           uint32_t type, const void *pixels);
+    uint8_t  (*IsList)(uint32_t list);
 } aar_gl;
 
 /* True when size covers field. A NULL function pointer still means absent. */
@@ -204,7 +212,7 @@ typedef struct aar_gl {
         (uint32_t)(offsetof(aar_gl, field) + sizeof((gl)->field)))
 
 /* Number of pointer fields in the table (the layout test checks it). */
-#define AAR_GL_SLOT_COUNT 123u
+#define AAR_GL_SLOT_COUNT 127u
 
 #if defined(__cplusplus)
 static_assert(offsetof(aar_gl, Begin) == 8, "aar_gl first slot at offset 8");
@@ -366,6 +374,14 @@ void     glListBase(uint32_t base);
 void     glTexEnvfv(uint32_t target, uint32_t pname, const float *params);
 void     glPushAttrib(uint32_t mask);
 void     glPopAttrib(void);
+
+/* Optional tail: test size and the pointer, not the version alone. */
+void     glRasterPos2i(int32_t x, int32_t y);
+void     glBitmap(int32_t width, int32_t height, float xorig, float yorig,
+                  float xmove, float ymove, const uint8_t *bitmap);
+void     glDrawPixels(int32_t width, int32_t height, uint32_t format,
+                      uint32_t type, const void *pixels);
+uint8_t  glIsList(uint32_t list);
 
 #ifdef __cplusplus
 }
