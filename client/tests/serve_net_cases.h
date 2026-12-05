@@ -286,6 +286,16 @@ static void test_network_datagram_wire(void)
     CHECK(aar_get_be32(buf(off) + 8) == 0xcb007101u && aar_get_be32(buf(off) + 12) == 0);
     CHECK(memcmp((const void *)buf(off + AAR_NET_ADDR_REC_BYTES), "ABC", 3) == 0);
     CHECK(net_call(AAR_OP_NET_RECV, 0, 3, 2, AAR_NETF_DONTWAIT, 0, off, 2, &c) && c.result == AAR_E_AGAIN);
+
+    /* WaitSelect can signal a queued UDP error that the native peek clears. */
+    hx_net_at(HX_NET_FD_BASE)->error = AAR_SERVE_BSD_ECONNREFUSED;
+    net_pollfd(off, 0, 3, AAR_POLL_IN);
+    CHECK(net_call(AAR_OP_NET_POLL, 0, 1, 0, 0, 0, off, 8, &c) &&
+          c.result == AAR_OK && net_revents(off, 0) == AAR_POLL_ERR);
+    CHECK(net_call(AAR_OP_NET_RECV, 0, 3, 2, AAR_NETF_DONTWAIT, 0, off, 2, &c) &&
+          c.result == AAR_E_CONNREFUSED);
+    CHECK(net_call(AAR_OP_NET_RECV, 0, 3, 2, AAR_NETF_DONTWAIT, 0, off, 2, &c) &&
+          c.result == AAR_E_AGAIN);
     finish();
 }
 

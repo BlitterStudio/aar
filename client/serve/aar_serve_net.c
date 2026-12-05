@@ -1048,6 +1048,13 @@ static int net_recv_try(struct aar_serve *s, const struct aar_serve_req *q,
     d->result = net_xfer_args(q, AAR_NETF_PEEK | AAR_NETF_DONTWAIT, &len, &flags, &data);
     if (d->result != AAR_OK)
         return AAR_SERVE_REQ_DONE;
+    /* A readiness peek can consume a native receive error. Connect failures
+     * instead belong to the separate SO_ERROR result of that attempt. */
+    if (k->err && !k->connect_report) {
+        d->result = k->err;
+        k->err = 0;
+        return AAR_SERVE_REQ_DONE;
+    }
     r = X_NET_RECV(s, k->native, data ? data : &spare, (LONG)len, (flags & AAR_NETF_PEEK) != 0,
                    addr && !k->stream ? &from : NULL);
     if (net_recv_would_block(s, k, r))
@@ -1183,7 +1190,7 @@ static uint32_t net_poll_eval(struct aar_serve *s, uint8_t *recs, uint32_t n)
             if (readable)
                 r |= AAR_POLL_IN;
         } else if (!k->connecting) {
-            if (readable) {
+            if (readable && !k->err) {
                 uint8_t byte;
                 LONG p = X_NET_RECV(s, k->native, &byte, 1, 1, NULL);
 

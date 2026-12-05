@@ -1099,13 +1099,13 @@ static uint16_t revents_of(struct host_sock *sk, unsigned got,
     if (sk->type == AAR_SOCK_STREAM && sk->connected) {
         if (got & NW_HUP)
             r |= AAR_POLL_HUP;
-        if ((got & NW_IN) && !(got & (NW_HUP | NW_ERR))) {
+        if ((got & NW_IN) && !(got & (NW_HUP | NW_ERR)) && !sk->pending) {
             char byte;
             int n = (int)recv(sk->fd, &byte, 1, MSG_PEEK);
 
             if (n == 0) {
                 r |= AAR_POLL_HUP;
-            } else if (n < 0 && !sk->pending) {
+            } else if (n < 0) {
                 /* The peek can consume a native error. Keep it until the
                  * app reads SO_ERROR or tries to receive. */
                 int e = last_err();
