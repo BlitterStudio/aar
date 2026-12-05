@@ -1024,6 +1024,18 @@ static int net_xfer_args(const struct aar_serve_req *q, uint32_t allowed, uint32
     return AAR_OK;
 }
 
+static int net_recv_would_block(struct aar_serve *s, const struct aar_serve_net_sock *k,
+                                LONG result)
+{
+    struct aar_serve_net_addr local;
+
+    if (net_would_block(result))
+        return 1;
+    /* Roadshow returns EDESTADDRREQ before a UDP socket has a local port. */
+    return result == -AAR_SERVE_BSD_EDESTADDRREQ && !k->stream &&
+           X_NET_NAME(s, k->native, 0, &local) == 0 && !local.port;
+}
+
 static int net_recv_try(struct aar_serve *s, const struct aar_serve_req *q,
                         struct aar_serve_net_sock *k, struct aar_serve_done *d)
 {
@@ -1038,11 +1050,7 @@ static int net_recv_try(struct aar_serve *s, const struct aar_serve_req *q,
         return AAR_SERVE_REQ_DONE;
     r = X_NET_RECV(s, k->native, data ? data : &spare, (LONG)len, (flags & AAR_NETF_PEEK) != 0,
                    addr && !k->stream ? &from : NULL);
-    /* Roadshow reports ENOTCONN instead of no data before a UDP socket is bound. */
-    if (r == -AAR_SERVE_BSD_ENOTCONN && !k->stream &&
-        X_NET_NAME(s, k->native, 0, &from) == 0 && !from.port)
-        return NET_BLOCK;
-    if (net_would_block(r))
+    if (net_recv_would_block(s, k, r))
         return NET_BLOCK;
     if (r < 0) {
         d->result = aar_serve_net_errno(-r);
@@ -1185,7 +1193,7 @@ static uint32_t net_poll_eval(struct aar_serve *s, uint8_t *recs, uint32_t n)
                     if (k->stream && !k->read_shutdown)
                         k->peer_eof = 1;
                     r |= AAR_POLL_IN;
-                } else if (!net_would_block(p) && p != -AAR_SERVE_BSD_ENOTCONN) {
+                } else if (p != -AAR_SERVE_BSD_ENOTCONN && !net_recv_would_block(s, k, p)) {
                     k->err = aar_serve_net_errno(-p);
                     if (k->stream && k->err == AAR_E_CONNRESET)
                         k->peer_eof = 1;

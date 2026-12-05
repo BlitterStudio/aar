@@ -194,7 +194,7 @@ static LONG net_sys_recv(struct aar_serve *s, LONG n, void *buf, LONG len, int p
     if (k->stream && !k->connected)
         return -AAR_SERVE_BSD_ENOTCONN;
     if (!k->stream && !k->local.port && !k->connected && !k->queued)
-        return -AAR_SERVE_BSD_ENOTCONN;
+        return -AAR_SERVE_BSD_EDESTADDRREQ;
     if (!k->queued)
         return k->eof ? 0 : -AAR_SERVE_BSD_EWOULDBLOCK;
     if (take > k->len)
