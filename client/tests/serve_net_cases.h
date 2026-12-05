@@ -189,7 +189,10 @@ static void test_network_connect_accept_poll(void)
     net_address(off, 2468);
     CHECK(net_call(AAR_OP_NET_CONNECT, 0, 3, 0, 0, 0, off, 24, &c) && c.result == AAR_E_INPROGRESS);
     CHECK(net_call(AAR_OP_NET_CONNECT, 0, 3, 0, 0, 0, off, 24, &c) && c.result == AAR_E_ALREADY);
-    dial->error = AAR_SERVE_BSD_ECONNREFUSED;
+    /* The connect fails just after WaitSelect found no ready descriptor. */
+    dial->error_after_select = AAR_SERVE_BSD_ECONNREFUSED;
+    CHECK(net_call(AAR_OP_NET_GET_OPTION, 0, 3, AAR_SO_ERROR, 0, 0, 0, 0, &c) &&
+          c.result == AAR_OK && c.out[AAR_R_NET_VALUE] == 0);
     net_pollfd(off, 0, 3, AAR_POLL_OUT);
     net_pollfd(off, 1, 123, 0);
     net_pollfd(off, 2, -1, AAR_POLL_IN);
@@ -231,8 +234,10 @@ static void test_network_connect_accept_poll(void)
     CHECK(net_call(AAR_OP_NET_RECV, AAR_NET_ENTRY_ADDR, 6, 5, 0, 0, off, 29, &c) &&
           c.result == AAR_OK && c.out[AAR_R_NET_COUNT] == 0);
     CHECK(aar_get_be16(buf(off) + 2) == 34567 && aar_get_be32(buf(off) + 8) == 0xcb007101u);
-    CHECK(net_call(AAR_OP_NET_SEND, 0, 6, 1, 0, 0, off, 1, &c) && c.result == AAR_E_CONNRESET);
+    CHECK(net_call(AAR_OP_NET_SEND, 0, 6, 1, 0, 0, off, 1, &c) &&
+          c.result == AAR_OK && c.out[AAR_R_NET_COUNT] == 1);
     CHECK(net_call(AAR_OP_NET_SHUTDOWN, 0, 6, AAR_SHUT_WR, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    CHECK(net_call(AAR_OP_NET_SEND, 0, 6, 1, 0, 0, off, 1, &c) && c.result == AAR_E_CONNRESET);
     /* Empty poll is a timer, with no mapped buffer. */
     CHECK(post(AAR_OP_NET_POLL, 101, 0, 300, 0, 0, 0, 0) == AAR_OK);
     CHECK(tick() == AAR_SERVE_CONTINUE && !next_comp(&c));

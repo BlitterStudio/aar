@@ -290,13 +290,18 @@ static void test_connect_nonblock(struct conf_test *t)
     int listener = endpoint(t, AAR_SOCK_STREAM, 0, &local);
     int client = open_socket(t, AAR_SOCK_STREAM, AAR_SOCKF_NONBLOCK);
 
-    if (client >= 0 && listener >= 0 && EXPECT(aar_net_connect(client, &local), AAR_E_INPROGRESS)) {
+    if (client >= 0 && listener >= 0) {
         int rc = aar_net_connect(client, &local);
 
-        CHECK(rc == AAR_E_ALREADY || rc == AAR_E_ISCONN);
-        CHECK(poll_one(t, client, AAR_POLL_OUT, WATCHDOG_MS * 1000u) & AAR_POLL_OUT);
-        get_option(t, client, AAR_SO_ERROR, 0);
-        EXPECT(aar_net_connect(client, &local), AAR_E_ISCONN);
+        if (rc == AAR_E_INPROGRESS || expect(t, rc, AAR_OK, "aar_net_connect")) {
+            if (rc == AAR_E_INPROGRESS) {
+                rc = aar_net_connect(client, &local);
+                CHECK(rc == AAR_E_ALREADY || rc == AAR_E_ISCONN);
+            }
+            CHECK(poll_one(t, client, AAR_POLL_OUT, WATCHDOG_MS * 1000u) & AAR_POLL_OUT);
+            get_option(t, client, AAR_SO_ERROR, 0);
+            EXPECT(aar_net_connect(client, &local), AAR_E_ISCONN);
+        }
     }
     close_socket(client);
     close_socket(listener);
@@ -535,10 +540,15 @@ static void test_options(struct conf_test *t)
 
     if (s >= 0) {
         for (i = 0; i < sizeof bools / sizeof bools[0]; i++) {
+            int rc;
+
             OK(aar_net_set_option(s, bools[i], 1));
             get_option(t, s, bools[i], 1);
-            OK(aar_net_set_option(s, bools[i], 0));
-            get_option(t, s, bools[i], 0);
+            rc = aar_net_set_option(s, bools[i], 0);
+            if (bools[i] == AAR_TCP_NODELAY && rc == AAR_E_NOSYS)
+                get_option(t, s, AAR_TCP_NODELAY, 1);
+            else if (expect(t, rc, AAR_OK, "aar_net_set_option"))
+                get_option(t, s, bools[i], 0);
         }
         for (i = 0; i < sizeof timeouts / sizeof timeouts[0]; i++) {
             get_option(t, s, timeouts[i], 0);

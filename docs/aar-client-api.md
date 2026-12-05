@@ -958,7 +958,7 @@ Network replies have these additional app-side codes:
 | Code | Meaning |
 |---|---|
 | `AAR_E_AGAIN` | the call would block, or the timeout of a send, receive or accept expired |
-| `AAR_E_INPROGRESS` | a non-blocking connect started |
+| `AAR_E_INPROGRESS` | a non-blocking connect is pending |
 | `AAR_E_ALREADY` | a connect is already in progress |
 | `AAR_E_ISCONN` | the socket is already connected |
 | `AAR_E_NOTCONN` | the socket has no connection |

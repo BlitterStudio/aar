@@ -6,6 +6,7 @@
 struct hx_net_socket {
     int used, nonblock, stream, listening, connecting, connected;
     int error, eof, queued, incoming, send_blocked, send_closed;
+    int error_after_select;
     LONG options[AAR_SERVE_NET_OPT_NODELAY + 1];
     struct aar_serve_net_addr local, peer, sender;
     uint8_t bytes[64];
@@ -192,6 +193,8 @@ static LONG net_sys_recv(struct aar_serve *s, LONG n, void *buf, LONG len, int p
     }
     if (k->stream && !k->connected)
         return -AAR_SERVE_BSD_ENOTCONN;
+    if (!k->stream && !k->local.port && !k->connected && !k->queued)
+        return -AAR_SERVE_BSD_ENOTCONN;
     if (!k->queued)
         return k->eof ? 0 : -AAR_SERVE_BSD_EWOULDBLOCK;
     if (take > k->len)
@@ -283,6 +286,10 @@ static LONG net_sys_select(struct aar_serve *s, struct aar_serve_net_sel *sel)
             ready |= AAR_SERVE_NET_WANT_WRITE;
         sel->got[i] = (uint8_t)(sel->want[i] & ready);
         count += sel->got[i] != 0;
+        if (k->error_after_select) {
+            k->error = k->error_after_select;
+            k->error_after_select = 0;
+        }
     }
     return count;
 }

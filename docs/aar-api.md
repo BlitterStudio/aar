@@ -234,7 +234,7 @@ Returned by probe and load, not by app table calls. An unknown note format
 
 ### AAR_E_INPROGRESS
 
-`-20`. A connect that does not park has started. Read the result with `AAR_SO_ERROR` once `aar_net_poll` reports `AAR_POLL_OUT`. Minimum minor: 6.
+`-20`. A non-blocking connect is pending. Read the result with `AAR_SO_ERROR` once `aar_net_poll` reports `AAR_POLL_OUT`. Minimum minor: 6.
 
 ### AAR_E_ALREADY
 
@@ -3324,9 +3324,9 @@ in [spec 8.9](../spec/aar.md#89-network-aar_group_net).
   `aar_net_socket` as "no network".
 - A call that would wait parks the app, unless the socket has
   `AAR_SO_NONBLOCK` set or the call passes `AAR_NETF_DONTWAIT` (send and
-  receive). Then it returns `AAR_E_AGAIN`, and a connect returns
-  `AAR_E_INPROGRESS`. A parked call ends when the socket is ready, when the
-  timeout of the socket expires (`AAR_SO_RCVTIMEO_MS` for receive and accept,
+  receive). It then returns `AAR_E_AGAIN`, or `AAR_E_INPROGRESS` for a
+  pending connect. A parked call ends when the socket is ready, when the
+  socket's timeout expires (`AAR_SO_RCVTIMEO_MS` for receive and accept,
   `AAR_SO_SNDTIMEO_MS` for send and connect), or on stop with `AAR_E_IO`.
   The runtime adds no timeout of its own, unlike the 30 seconds of a file
   call, and the client goes on serving the display, input and audio while
@@ -3415,13 +3415,14 @@ int aar_net_connect(int s, const aar_sockaddr *to);
 ```
 
 Connects a stream socket to `to`, or sets the default peer of a datagram
-socket, which never parks. A stream connect that parks returns `AAR_OK` when
-the connection is made, or the error of the attempt: `AAR_E_CONNREFUSED`,
-`AAR_E_UNREACH`, or `AAR_E_TIMEDOUT` when `AAR_SO_SNDTIMEO_MS` expires. A
-connect that does not park returns `AAR_E_INPROGRESS`. The socket then
-reports `AAR_POLL_OUT` when the attempt has ended, and `aar_net_get_option`
-with `AAR_SO_ERROR` gives the result, 0 or an `AAR_E_*` code, and clears
-it. A connect while one is in progress is `AAR_E_ALREADY`, and a connect on a
+socket, which never parks. A stream connect returns `AAR_OK` when the
+connection is made, or the error of the attempt: `AAR_E_CONNREFUSED`,
+`AAR_E_UNREACH`, or `AAR_E_TIMEDOUT` when `AAR_SO_SNDTIMEO_MS` expires.
+A non-blocking connect can return `AAR_OK` immediately. If the attempt is
+pending, it returns `AAR_E_INPROGRESS`. The socket then reports
+`AAR_POLL_OUT` when the attempt has ended, and `aar_net_get_option` with
+`AAR_SO_ERROR` gives the result, 0 or an `AAR_E_*` code, and clears it.
+A connect while one is in progress is `AAR_E_ALREADY`, and a connect on a
 connected socket `AAR_E_ISCONN`. Gate: `AAR_GROUP_NET` and
 `AAR_API_COVERS(api, net_connect)`. Missing slot: `AAR_E_NOSYS`. Minimum
 minor: 6.
@@ -3536,7 +3537,9 @@ int aar_net_set_option(int s, uint32_t option, uint32_t value);
 Sets a socket option. The options are the `AAR_SO_*` codes and
 `AAR_TCP_NODELAY`; values are `uint32_t` and a boolean is 0 or 1. An unknown
 option, or an attempt to set `AAR_SO_ERROR` or `AAR_SO_NREAD`, is
-`AAR_E_INVAL`. A platform may round a buffer size. Gate: `AAR_GROUP_NET` and
+`AAR_E_INVAL`. If the native stack does not support setting the option to
+a valid value, the call returns `AAR_E_NOSYS` and leaves the option
+unchanged. A platform may round a buffer size. Gate: `AAR_GROUP_NET` and
 `AAR_API_COVERS(api, net_set_option)`. Missing slot: `AAR_E_NOSYS`. Minimum
 minor: 6.
 
@@ -3694,7 +3697,9 @@ Minimum minor: 6.
 
 ### AAR_TCP_NODELAY
 
-`11u`. Boolean. Send small segments without delay. Minimum minor: 6.
+`11u`. Boolean. Send small segments without delay. On Roadshow 4.11,
+`aar_net_set_option` can enable this option but returns `AAR_E_NOSYS` if
+asked to disable it. Minimum minor: 6.
 
 ### AAR_POLL_IN
 

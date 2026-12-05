@@ -268,7 +268,7 @@ static void test_tcp_blocking(void)
 
 static void test_tcp_nonblocking_connect(void)
 {
-    int l, c, s;
+    int l, c, s, rc;
     uint16_t port;
     aar_sockaddr a;
     aar_pollfd pf;
@@ -287,7 +287,8 @@ static void test_tcp_nonblocking_connect(void)
     c = api.net_socket(AAR_AF_INET, AAR_SOCK_STREAM, AAR_SOCKF_NONBLOCK);
     CHECK(c >= HOST_SOCK_BASE);
     make_addr4(&a, port);
-    CHECK_RC(api.net_connect(c, &a), AAR_E_INPROGRESS);
+    rc = api.net_connect(c, &a);
+    CHECK(rc == AAR_OK || rc == AAR_E_INPROGRESS);
     pf.id = c;
     pf.events = AAR_POLL_OUT;
     pf.revents = 0;

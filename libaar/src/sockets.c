@@ -17,11 +17,11 @@
  * both. A result that does not fit the caller's buffer is cut and *len says
  * how long it would have been.
  *
- * Waiting. Whether a call waits is decided by the socket: a new socket
- * waits, and O_NONBLOCK (socket type SOCK_NONBLOCK, fcntl F_SETFL, ioctl
- * FIONBIO) makes it return EAGAIN (connect: EINPROGRESS) instead. MSG_DONTWAIT
- * does the same for one call. SO_RCVTIMEO and SO_SNDTIMEO are the longest a
- * wait lasts.
+ * Waiting. Sockets are blocking by default. With O_NONBLOCK (socket type
+ * SOCK_NONBLOCK, fcntl F_SETFL, ioctl FIONBIO), a call that would wait
+ * fails with EAGAIN or, for a pending connect, EINPROGRESS. A connect
+ * that succeeds immediately can return 0. MSG_DONTWAIT disables waiting
+ * for one send or receive. SO_RCVTIMEO and SO_SNDTIMEO limit wait times.
  *
  * poll and select. A socket is waited on with aar_net_poll, at most
  * AAR_NET_POLL_MAX of them in one call (more: EINVAL). A descriptor that is

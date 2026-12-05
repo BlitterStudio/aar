@@ -895,8 +895,9 @@ static int32_t net_so_error(struct aar_serve *s, struct aar_serve_net_sock *k)
     LONG err = 0, r;
     int32_t e;
 
-    if (k->connecting)
-        net_connect_look(s, k);
+    /* Only the readiness path may consume a pending connect's error. */
+    if (k->connecting && !net_connect_look(s, k))
+        return 0;
     if (k->err) {
         e = k->err;
         k->err = 0;
@@ -947,7 +948,11 @@ static void net_set_option(struct aar_serve *s, const struct aar_serve_req *q,
         else if (value > 0x7FFFFFFFu)
             value = 0x7FFFFFFFu;
         r = X_NET_SETOPT(s, k->native, native, (LONG)value);
-        if (r < 0)
+        /* Roadshow accepts TCP_NODELAY=1 but rejects clearing it with EINVAL. */
+        if (opt == AAR_TCP_NODELAY && k->stream && value == 0 &&
+            r == -AAR_SERVE_BSD_EINVAL)
+            d->result = AAR_E_NOSYS;
+        else if (r < 0)
             d->result = aar_serve_net_errno(-r);
     } else if (opt == AAR_SO_NONBLOCK) {
         k->nonblock = value != 0;
@@ -1033,6 +1038,10 @@ static int net_recv_try(struct aar_serve *s, const struct aar_serve_req *q,
         return AAR_SERVE_REQ_DONE;
     r = X_NET_RECV(s, k->native, data ? data : &spare, (LONG)len, (flags & AAR_NETF_PEEK) != 0,
                    addr && !k->stream ? &from : NULL);
+    /* Roadshow reports ENOTCONN instead of no data before a UDP socket is bound. */
+    if (r == -AAR_SERVE_BSD_ENOTCONN && !k->stream &&
+        X_NET_NAME(s, k->native, 0, &from) == 0 && !from.port)
+        return NET_BLOCK;
     if (net_would_block(r))
         return NET_BLOCK;
     if (r < 0) {
@@ -1075,10 +1084,6 @@ static int net_send_try(struct aar_serve *s, const struct aar_serve_req *q,
     d->result = net_xfer_args(q, AAR_NETF_DONTWAIT, &len, &flags, &data);
     if (d->result != AAR_OK)
         return AAR_SERVE_REQ_DONE;
-    if (k->peer_eof) {
-        d->result = AAR_E_CONNRESET;
-        return AAR_SERVE_REQ_DONE;
-    }
     r = X_NET_SEND(s, k->native, data ? data : &spare, (LONG)len, to);
     if (net_would_block(r) || r == -AAR_SERVE_BSD_ENOBUFS)
         return NET_BLOCK;

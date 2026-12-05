@@ -95,7 +95,7 @@ extern "C" {
  * free id or native socket), AAR_E_NOSYS (family or type not served),
  * AAR_E_TIMEDOUT (a socket timeout or a connection timeout). */
 #define AAR_E_AGAIN       -19  /* the call would park and the socket or call does not park */
-#define AAR_E_INPROGRESS  -20  /* a connect that does not park has started */
+#define AAR_E_INPROGRESS  -20  /* a non-blocking connect is pending */
 #define AAR_E_ALREADY     -21  /* a connect is already in progress on the socket */
 #define AAR_E_ISCONN      -22  /* the socket is already connected */
 #define AAR_E_NOTCONN     -23  /* the socket is not connected */
@@ -1116,8 +1116,9 @@ int      aar_audio_decode_close(uint32_t session);
 
 /* Network (AAR_GROUP_NET). net_socket returns a socket id or AAR_E_*. A call
  * that would wait parks the app unless AAR_SO_NONBLOCK is set or the call
- * passes AAR_NETF_DONTWAIT; it then returns AAR_E_AGAIN (connect:
- * AAR_E_INPROGRESS). A parked call ends on readiness, on the socket's timeout
+ * passes AAR_NETF_DONTWAIT; it then returns AAR_E_AGAIN (AAR_E_INPROGRESS
+ * for a pending connect). A non-blocking connect can succeed immediately
+ * with AAR_OK. A parked call ends on readiness, on the socket's timeout
  * option, or on stop (AAR_E_IO). net_send and net_recv may move fewer bytes
  * than asked; net_recv on a stream returns AAR_OK with *out_n 0 when the
  * peer has closed. net_poll returns the number of records with nonzero

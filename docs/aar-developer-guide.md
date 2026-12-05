@@ -601,18 +601,19 @@ Choose one of three ways to keep the loop alive:
 
 - Make the socket non-blocking, with `AAR_SOCKF_NONBLOCK` in `aar_net_socket`,
   `AAR_SO_NONBLOCK` or `fcntl`. A call that would wait returns `AAR_E_AGAIN`
-  (`EAGAIN`) at once.
+  (`EAGAIN`) at once, or `AAR_E_INPROGRESS` (`EINPROGRESS`) for a pending
+  connect.
 - Pass `AAR_NETF_DONTWAIT` (`MSG_DONTWAIT`) to one send or receive.
 - Set a timeout, `AAR_SO_RCVTIMEO_MS` or `AAR_SO_SNDTIMEO_MS` (`SO_RCVTIMEO`,
   `SO_SNDTIMEO`). The call then ends with `AAR_E_AGAIN`, and a connect with
   `AAR_E_TIMEDOUT`.
 
-A non-blocking connect returns `AAR_E_INPROGRESS`. Test the socket with
-`aar_net_poll` and a timeout of 0 once per frame; when it reports
-`AAR_POLL_OUT`, read `AAR_SO_ERROR` with `aar_net_get_option`: 0 means
-connected, anything else is the error. A listening socket reports
-`AAR_POLL_IN` when a connection is pending, so `aar_net_accept` then returns
-at once.
+A non-blocking connect can return `AAR_OK` immediately. If it returns
+`AAR_E_INPROGRESS`, test the socket with `aar_net_poll` and a timeout of 0
+once per frame. When poll reports `AAR_POLL_OUT`, read `AAR_SO_ERROR` with
+`aar_net_get_option`: 0 means connected, anything else is the error. A
+listening socket reports `AAR_POLL_IN` when a connection is pending, so
+`aar_net_accept` then returns at once.
 
 ```c
 aar_pollfd pfd = { sock, AAR_POLL_IN | AAR_POLL_OUT, 0 };

@@ -642,16 +642,17 @@ the runtime). `AAR_OP_NET_RESOLVE` overwrites the host name with up to
 
 **Waiting.** The runtime sets no timeout of its own for a network request,
 unlike the 30 second deadline of file requests. The client keeps every
-native socket non-blocking. It replies at once when the socket's
-`AAR_SO_NONBLOCK` option is set or, for a send or receive, when the request
-has `AAR_NETF_DONTWAIT` in `AAR_A_NET_FLAGS`; the reply is `AAR_E_AGAIN`
-where the call would wait (`AAR_E_INPROGRESS` for a connect that started).
-Otherwise it leaves the request waiting and replies when the socket is ready,
-when the socket's timeout option expires (`AAR_SO_RCVTIMEO_MS` for receive
-and accept, `AAR_SO_SNDTIMEO_MS` for send and connect), or with `AAR_E_IO`
-when the app is stopped. While requests wait the client keeps serving the
-display, input, audio and every other request. A poll replies when a record
-is ready or its timeout passes, whatever the sockets' `AAR_SO_NONBLOCK`
+native socket non-blocking. For a call that would wait, the client replies
+at once if the socket has `AAR_SO_NONBLOCK` set or, for a send or receive,
+if the request has `AAR_NETF_DONTWAIT` in `AAR_A_NET_FLAGS`. The reply is
+`AAR_E_AGAIN`, or `AAR_E_INPROGRESS` for a pending connect. A connect that
+succeeds immediately can return `AAR_OK`. When a call waits, the client
+replies when the socket is ready, when its timeout option expires
+(`AAR_SO_RCVTIMEO_MS` for receive and accept, `AAR_SO_SNDTIMEO_MS` for send
+and connect), or with `AAR_E_IO` when the app is stopped. While requests
+wait the client keeps serving the display, input, audio and every other
+request. A poll replies when a record is ready or its timeout passes,
+whatever the sockets' `AAR_SO_NONBLOCK`
 options say, and a resolve when the lookup ends. A stop ends the app's wait,
 and the client completes every waiting network request with `AAR_E_IO`
 without delay, because the request still borrows its buffers until the
