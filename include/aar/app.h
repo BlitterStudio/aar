@@ -90,6 +90,21 @@ extern "C" {
 #define AAR_E_STALE    -16  /* a handle generation or async ticket is no longer current */
 #define AAR_E_OWNER    -17  /* handle used by a task that does not own it */
 #define AAR_E_VERSION  -18  /* image requires an unsupported AAR API major or minor */
+/* Network (minor 6, spec 8.9). A socket call may also return the codes above:
+ * AAR_E_ACCES (client policy), AAR_E_BADF (not a socket id), AAR_E_NOMEM (no
+ * free id or native socket), AAR_E_NOSYS (family or type not served),
+ * AAR_E_TIMEDOUT (a socket timeout or a connection timeout). */
+#define AAR_E_AGAIN       -19  /* the call would park and the socket or call does not park */
+#define AAR_E_INPROGRESS  -20  /* a connect that does not park has started */
+#define AAR_E_ALREADY     -21  /* a connect is already in progress on the socket */
+#define AAR_E_ISCONN      -22  /* the socket is already connected */
+#define AAR_E_NOTCONN     -23  /* the socket is not connected */
+#define AAR_E_CONNREFUSED -24  /* the peer refused the connection */
+#define AAR_E_CONNRESET   -25  /* the connection was reset or aborted, or written after the peer closed it */
+#define AAR_E_ADDRINUSE   -26  /* the local address is in use */
+#define AAR_E_ADDRNOTAVAIL -27 /* the address is not available on this host */
+#define AAR_E_UNREACH     -28  /* the network or the host is unreachable, or the network is down */
+#define AAR_E_NOHOST      -29  /* name resolution found no such host */
 
 /* Admission refusal reasons (spec 5.6), reported with AAR_E_NORESOURCE. */
 #define AAR_REASON_NONE     0u
@@ -161,8 +176,9 @@ extern "C" {
 #define AAR_GROUP_AUDIO    (1u << 2)
 #define AAR_GROUP_GL       (1u << 3)
 #define AAR_GROUP_SERVICES (1u << 4)
-#define AAR_GROUPS_DEFINED 0x0000001Fu
-/* Bits 5 to 27 are reserved for later versions of the standard: a platform
+#define AAR_GROUP_NET      (1u << 5)
+#define AAR_GROUPS_DEFINED 0x0000003Fu
+/* Bits 6 to 27 are reserved for later versions of the standard: a platform
  * must not set them. Bits 28 to 31 are for experiments of a platform. */
 #define AAR_GROUPS_EXPERIMENTAL 0xF0000000u
 
@@ -226,7 +242,8 @@ typedef struct aar_info {
     uint64_t shared_limit;    /* bytes of shared buffers this app may hold */
     uint64_t shared_used;     /* includes the runtime's service buffers */
     uint32_t max_files;       /* open files, and separately lists, at least 16 */
-    uint32_t reserved[5];
+    uint32_t max_sockets;     /* open sockets with AAR_GROUP_NET, at least 16; 0 without it */
+    uint32_t reserved[4];
 } aar_info;
 
 typedef struct aar_heap_info {
@@ -617,6 +634,73 @@ typedef struct aar_audio_decode_result {
     uint32_t channels;
 } aar_audio_decode_result;
 
+/* ---- Network (spec 8.9, AAR_GROUP_NET) ----------------------------------------------- */
+
+#define AAR_AF_INET  2u
+#define AAR_AF_INET6 10u
+#define AAR_SOCK_STREAM 1u
+#define AAR_SOCK_DGRAM  2u
+
+/* net_socket flags. */
+#define AAR_SOCKF_NONBLOCK (1u << 0)  /* start with AAR_SO_NONBLOCK set */
+
+/* net_send and net_recv flags. */
+#define AAR_NETF_PEEK     (1u << 0)   /* recv: leave the bytes queued */
+#define AAR_NETF_DONTWAIT (1u << 1)   /* this call does not park, whatever AAR_SO_NONBLOCK says */
+
+/* net_shutdown how. */
+#define AAR_SHUT_RD   0u
+#define AAR_SHUT_WR   1u
+#define AAR_SHUT_RDWR 2u
+
+/* net_name which. */
+#define AAR_NAME_LOCAL 0u
+#define AAR_NAME_PEER  1u
+
+/* net_set_option and net_get_option. Values are uint32_t; a boolean is 0 or 1. */
+#define AAR_SO_NONBLOCK    1u  /* calls on the socket do not park; 0 for a new or accepted socket unless AAR_SOCKF_NONBLOCK */
+#define AAR_SO_REUSEADDR   2u
+#define AAR_SO_KEEPALIVE   3u
+#define AAR_SO_BROADCAST   4u
+#define AAR_SO_RCVBUF      5u  /* bytes */
+#define AAR_SO_SNDBUF      6u  /* bytes */
+#define AAR_SO_RCVTIMEO_MS 7u  /* longest park of recv and accept; 0: no limit */
+#define AAR_SO_SNDTIMEO_MS 8u  /* longest park of send and connect; 0: no limit */
+#define AAR_SO_ERROR       9u  /* get only: the pending error as an int32 AAR_E_* code, 0 for none; reading clears it */
+#define AAR_SO_NREAD      10u  /* get only: bytes that recv returns without parking */
+#define AAR_TCP_NODELAY   11u
+
+/* net_poll events and revents. ERR, HUP and NVAL are reported whether or not
+ * they were asked for. */
+#define AAR_POLL_IN   0x0001u
+#define AAR_POLL_OUT  0x0004u
+#define AAR_POLL_ERR  0x0008u
+#define AAR_POLL_HUP  0x0010u
+#define AAR_POLL_NVAL 0x0020u
+
+#define AAR_MIN_SOCKETS       16u          /* open sockets per app, at least, with AAR_GROUP_NET */
+#define AAR_NET_POLL_MAX      64u          /* records per net_poll */
+#define AAR_NET_HOST_MAX      255u         /* net_resolve host name bytes, excluding the NUL */
+#define AAR_NET_RESOLVE_MAX   16u          /* addresses per net_resolve */
+#define AAR_NET_WAIT_FOREVER  0xFFFFFFFFu  /* net_poll timeout: no limit */
+
+/* 24 bytes on both profiles. port is in host byte order; addr is in network
+ * byte order: AAR_AF_INET uses addr[0..3] and leaves the rest zero.
+ * scope_id is for link-local AAR_AF_INET6 addresses and is 0 otherwise. */
+typedef struct aar_sockaddr {
+    uint16_t family;          /* AAR_AF_* */
+    uint16_t port;
+    uint32_t scope_id;
+    uint8_t  addr[16];
+} aar_sockaddr;
+
+/* 8 bytes. A negative id is skipped and its revents set to 0. */
+typedef struct aar_pollfd {
+    int32_t  id;              /* socket id */
+    uint16_t events;          /* AAR_POLL_IN, AAR_POLL_OUT */
+    uint16_t revents;         /* written by net_poll */
+} aar_pollfd;
+
 /* ---- The table (spec 3.3) ----------------------------------------------------------------------------- */
 
 /*
@@ -626,8 +710,8 @@ typedef struct aar_audio_decode_result {
  *      runtime. A call that the client serves may still return AAR_E_NOSYS
  *      when the client does not serve it.
  *   3. Optional: ext, map_file, unmap_file.
- *   4. Groups, in this order: display, audio, gl, services. (Input has no
- *      slots.) When a group's bit is set in `groups`, all of its slots that
+ *   4. Groups, in this order: display, audio, gl, services, net. (Input has
+ *      no slots.) When a group's bit is set in `groups`, all of its slots that
  *      the table's size covers are non-NULL, except where a slot is marked
  *      optional below.
  *   5. Optional asynchronous file slots.
@@ -635,8 +719,9 @@ typedef struct aar_audio_decode_result {
  * A slot exists if `size` covers it (AAR_API_COVERS). A slot that exists and is
  * NULL means "not implemented".
  *
- * Calls park on synchronous files, console, display flip and msg_wait, and return when the
- * work completes, on stop (AAR_E_IO), or on their own timeout. A sleep is also
+ * Calls park on synchronous files, console, display flip, msg_wait and the
+ * network calls that wait, and return when the work completes, on stop
+ * (AAR_E_IO), or on their own timeout. A sleep is also
  * ended by a stop and has no return value. No call is reentrant: an app has one
  * thread. No call takes variable arguments.
  */
@@ -768,6 +853,27 @@ typedef struct aar_api {
                              int16_t *pcm, uint32_t pcm_frames,
                              aar_audio_decode_result *out);
     int      (*audio_decode_close)(uint32_t session);
+
+    /* -- group AAR_GROUP_NET (spec 8.9). Socket ids come from the id space of
+     *    open files: an id never names a file and a socket at once. -- */
+    int      (*net_socket)(uint32_t family, uint32_t type, uint32_t flags);
+    int      (*net_close)(int s);
+    int      (*net_connect)(int s, const aar_sockaddr *to);
+    int      (*net_bind)(int s, const aar_sockaddr *addr);
+    int      (*net_listen)(int s, uint32_t backlog);
+    int      (*net_accept)(int s, aar_sockaddr *peer);   /* peer may be NULL */
+    int      (*net_send)(int s, const void *buf, uint32_t len, uint32_t flags,
+                         const aar_sockaddr *to, uint32_t *out_n); /* to may be NULL */
+    int      (*net_recv)(int s, void *buf, uint32_t len, uint32_t flags,
+                         aar_sockaddr *from, uint32_t *out_n);     /* from may be NULL */
+    int      (*net_shutdown)(int s, uint32_t how);       /* AAR_SHUT_* */
+    int      (*net_name)(int s, uint32_t which, aar_sockaddr *out); /* AAR_NAME_* */
+    int      (*net_set_option)(int s, uint32_t option, uint32_t value); /* AAR_SO_*, AAR_TCP_* */
+    int      (*net_get_option)(int s, uint32_t option, uint32_t *value);
+    int      (*net_poll)(aar_pollfd *fds, uint32_t n, uint32_t timeout_us,
+                         uint32_t *out_n);
+    int      (*net_resolve)(const char *host, uint32_t family, aar_sockaddr *out,
+                            uint32_t max, uint32_t *out_n);
 
     /* -- optional: async files (spec 7.1) -- */
     int      (*file_read_async)(int fd, void *buf, uint32_t len, uint32_t *ticket);
@@ -1008,6 +1114,35 @@ int      aar_audio_decode(uint32_t session, const void *src, uint32_t src_bytes,
                           aar_audio_decode_result *out);
 int      aar_audio_decode_close(uint32_t session);
 
+/* Network (AAR_GROUP_NET). net_socket returns a socket id or AAR_E_*. A call
+ * that would wait parks the app unless AAR_SO_NONBLOCK is set or the call
+ * passes AAR_NETF_DONTWAIT; it then returns AAR_E_AGAIN (connect:
+ * AAR_E_INPROGRESS). A parked call ends on readiness, on the socket's timeout
+ * option, or on stop (AAR_E_IO). net_send and net_recv may move fewer bytes
+ * than asked; net_recv on a stream returns AAR_OK with *out_n 0 when the
+ * peer has closed. net_poll returns the number of records with nonzero
+ * revents in *out_n; timeout_us 0 only tests, AAR_NET_WAIT_FOREVER has no
+ * limit. net_resolve takes a name or a numeric address; family 0 asks for
+ * any family; the ports of the results are 0. */
+int      aar_net_socket(uint32_t family, uint32_t type, uint32_t flags);
+int      aar_net_close(int s);
+int      aar_net_connect(int s, const aar_sockaddr *to);
+int      aar_net_bind(int s, const aar_sockaddr *addr);
+int      aar_net_listen(int s, uint32_t backlog);
+int      aar_net_accept(int s, aar_sockaddr *peer);
+int      aar_net_send(int s, const void *buf, uint32_t len, uint32_t flags,
+                      const aar_sockaddr *to, uint32_t *out_n);
+int      aar_net_recv(int s, void *buf, uint32_t len, uint32_t flags,
+                      aar_sockaddr *from, uint32_t *out_n);
+int      aar_net_shutdown(int s, uint32_t how);
+int      aar_net_name(int s, uint32_t which, aar_sockaddr *out);
+int      aar_net_set_option(int s, uint32_t option, uint32_t value);
+int      aar_net_get_option(int s, uint32_t option, uint32_t *value);
+int      aar_net_poll(aar_pollfd *fds, uint32_t n, uint32_t timeout_us,
+                      uint32_t *out_n);
+int      aar_net_resolve(const char *host, uint32_t family, aar_sockaddr *out,
+                         uint32_t max, uint32_t *out_n);
+
 #ifndef AAR_FREESTANDING
 /* Private allocator, libc flavor only (layer 2 of libaar). Shared memory is
  * aar_shared_alloc. A freestanding build (AAR_FREESTANDING) has no malloc and
@@ -1033,14 +1168,15 @@ void     aar_free(void *p);
       AAR_ALIGNOF(type) - 1u) & ~(AAR_ALIGNOF(type) - 1u))
 
 /* Number of pointer slots in the table after the 16-byte header. */
-#define AAR_API_SLOT_COUNT 85u
+#define AAR_API_SLOT_COUNT 99u
 #define AAR_API_CORE_SLOT_COUNT 42u
 
 AAR_STATIC_ASSERT(sizeof(aar_info) == 88, "aar_info size");
+AAR_STATIC_ASSERT(offsetof(aar_info, max_sockets) == 68, "aar_info.max_sockets");
 AAR_STATIC_ASSERT(offsetof(aar_info, shared_limit) == 48, "aar_info.shared_limit");
 AAR_STATIC_ASSERT(offsetof(aar_info, shared_used) == 56, "aar_info.shared_used");
 AAR_STATIC_ASSERT(offsetof(aar_info, max_files) == 64, "aar_info.max_files");
-AAR_STATIC_ASSERT(offsetof(aar_info, reserved) == 68, "aar_info.reserved");
+AAR_STATIC_ASSERT(offsetof(aar_info, reserved) == 72, "aar_info.reserved");
 
 AAR_STATIC_ASSERT(sizeof(aar_heap_info) == 24, "aar_heap_info size");
 AAR_STATIC_ASSERT(offsetof(aar_heap_info, limit) == 8, "aar_heap_info.limit");
@@ -1125,6 +1261,13 @@ AAR_STATIC_ASSERT(offsetof(aar_image_params, tile) == 24, "aar_image_params.tile
 AAR_STATIC_ASSERT(sizeof(aar_image_params) == AAR_ABI_SIZE(aar_image_params, 24, 1), "aar_image_params size");
 AAR_STATIC_ASSERT(sizeof(aar_image_result) == 20, "aar_image_result size");
 AAR_STATIC_ASSERT(sizeof(aar_audio_decode_result) == 16, "aar_audio_decode_result size");
+AAR_STATIC_ASSERT(sizeof(aar_sockaddr) == 24, "aar_sockaddr size");
+AAR_STATIC_ASSERT(offsetof(aar_sockaddr, port) == 2, "aar_sockaddr.port");
+AAR_STATIC_ASSERT(offsetof(aar_sockaddr, scope_id) == 4, "aar_sockaddr.scope_id");
+AAR_STATIC_ASSERT(offsetof(aar_sockaddr, addr) == 8, "aar_sockaddr.addr");
+AAR_STATIC_ASSERT(sizeof(aar_pollfd) == 8, "aar_pollfd size");
+AAR_STATIC_ASSERT(offsetof(aar_pollfd, events) == 4, "aar_pollfd.events");
+AAR_STATIC_ASSERT(offsetof(aar_pollfd, revents) == 6, "aar_pollfd.revents");
 
 AAR_STATIC_ASSERT(offsetof(aar_api, platform_id) == 12, "aar_api header is 16 bytes");
 AAR_STATIC_ASSERT(offsetof(aar_api, exit) == 16, "aar_api first slot at offset 16");
@@ -1143,9 +1286,12 @@ AAR_STATIC_ASSERT(offsetof(aar_api, display_info) ==
 AAR_STATIC_ASSERT(offsetof(aar_api, audio_open) ==
                       offsetof(aar_api, display_present_poll) + sizeof(void *),
                   "aar_api audio group follows the display group");
-AAR_STATIC_ASSERT(offsetof(aar_api, file_read_async) ==
+AAR_STATIC_ASSERT(offsetof(aar_api, net_socket) ==
                       offsetof(aar_api, audio_decode_close) + sizeof(void *),
-                  "aar_api async files follow the service group");
+                  "aar_api net group follows the service group");
+AAR_STATIC_ASSERT(offsetof(aar_api, file_read_async) ==
+                      offsetof(aar_api, net_resolve) + sizeof(void *),
+                  "aar_api async files follow the net group");
 AAR_STATIC_ASSERT(offsetof(aar_api, requester) ==
                       offsetof(aar_api, file_request) + sizeof(void *),
                   "aar_api message requester follows the file requester");
