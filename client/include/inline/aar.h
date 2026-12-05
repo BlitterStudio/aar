@@ -409,6 +409,20 @@ static __inline LONG __AARReadProfileInline(AARHandle *handle, void *buf, ULONG 
 }
 #define AARReadProfile(handle, buf, max_samples, got, lost) __AARReadProfileInline((handle), (buf), (max_samples), (got), (lost))
 
+static __inline LONG __AARDebugInline(AARHandle *handle, struct AARDebugInfo *info)
+{
+  register LONG aar_d0 __asm("d0");
+  register struct Library *aar_a6 __asm("a6") = AARBase;
+  register AARHandle *aar_a0 __asm("a0") = handle;
+  register struct AARDebugInfo *aar_a1 __asm("a1") = info;
+  __asm volatile("jsr -192(a6)"
+                 : "=r"(aar_d0), "+r"(aar_a0), "+r"(aar_a1)
+                 : "r"(aar_a6)
+                 : "cc", "memory", "d1");
+  return aar_d0;
+}
+#define AARDebug(handle, info) __AARDebugInline((handle), (info))
+
 #ifdef __cplusplus
 }
 #endif

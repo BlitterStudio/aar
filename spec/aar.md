@@ -959,10 +959,15 @@ The control block is 4 KiB (`AAR_CB_BYTES`), zero-filled at admission, with layo
 | 0x340 stack snapshot | app address of the first byte (64-bit), size in bytes (written last, 0: none); the bytes themselves at 0x400, at most 512 | platform, with the fault record |
 | 0x380 profile | granted rate (written last, 0: no profile), token and size of the sample ring, ticks dropped | platform, at load begin |
 | 0x3C0 profile head | count of samples written, one word, modulo 2^32 | platform |
+| 0x600 to 0x87F live debugger (optional) | version, stop signal, reply sequence, result and data; command sequence and arguments in a separate line | platform for version, signal and reply; client for command |
 
 There is one shared-limit word: `AAR_CB_SHARED_MIB` limits all shared (host-visible) memory, including the runtime's own service buffers, and there is no separate host-visible limit word. The four queue counters have fixed writers: events dropped and CQ full are written by the client (its own tally of what it could not post, not of what the runtime later discards), SQ full and log dropped by the platform.
 
 The stack snapshot (`AAR_CB_STACK_*`) is written for `AAR_END_USER_FAULT` and `AAR_END_STALL` before the state and the end reason change; the fault record is written for both too (5.3). The profile words (`AAR_CB_PROFILE_*`) describe a ring of big-endian 64-bit app pcs in a shared buffer that the platform allocates when the load begins, if the client asked for a rate in `AAR_CB_PROFILE_HZ` and the platform has a profiler. Sample number `n` is at byte `(n mod count) * 8` of the buffer, `count` being the ring size in bytes over 8, a power of two. The head is one 32-bit word, the number of samples written modulo 2^32, stored after the sample with a release barrier; a reader works in modular arithmetic and treats a head more than 2^31 ahead of what it has taken as corrupt. The platform may already be writing the slot of the next sample, which holds the oldest one, so a reader trusts only the `count - 1` newest samples (those with index at least the head, read after the copy, minus `count - 1`); older ones it had not taken, or took while the head moved past them, are lost, and it counts them itself. The word at 0x380 is written last, so a reader that reads a rate other than 0 may use the token and the size. A platform without a profiler leaves them 0. [`docs/transport.md`](../docs/transport.md) lists every word.
+
+An optional A32 debugger uses [`aar/debug.h`](../include/aar/debug.h) and
+the [debug channel](../docs/transport.md#live-debugger-optional). It does not
+change the app ABI or the rules for terminal states.
 
 ### 10.4 Queue pair
 

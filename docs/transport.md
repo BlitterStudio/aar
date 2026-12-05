@@ -278,6 +278,28 @@ head moved past them, are lost, and it counts them itself.
 | `AAR_PROFILE_SAMPLE_BYTES` | 8 | Bytes of one sample. |
 | `AAR_PROFILE_RING_MIN_BYTES` | 64 | The smallest ring. |
 
+### Live debugger (optional)
+
+[`aar/debug.h`](../include/aar/debug.h) uses offsets 0x600 to 0x87F in the
+control block. The runtime writes its version, stop signal, reply sequence,
+result, size and up to 512 bytes of data. The client writes one command and
+its arguments, then publishes a nonzero sequence on its own cache line.
+The runtime writes the answer before publishing that sequence on the reply
+line. Each reader acquires before reading the other side's payload.
+
+Version 1 defines the A32 register snapshot in little-endian target order:
+`r0` through `r15`, CPSR, `d0` through `d31`, then FPSCR (328 bytes).
+The command and result words are big-endian. A zero version means the
+runtime does not support live debugging.
+
+The client uses the owner-checked [`AARDebug`](aar-client-api.md#aardebug)
+call. A zero stop signal means no debug stop. A nonzero signal means the
+runtime has a stable user context and has stopped scheduling that app.
+Register and memory reads require that stop. They fail if the requested
+range isn't readable in the app's own address space. The ordinary app stop,
+lease and release rules still apply. A command acknowledgement alone
+does not mean the requested debug stop has happened.
+
 ### Control block helpers
 
 | Symbol | Meaning |

@@ -11,7 +11,7 @@
  * AAR_GROUP_*, AAR_PROFILE_*, AAR_PLATFORM_*, AAR_INFOF_* and the version
  * macros come from <aar/app.h>. The AAR_OP_* codes, the AAR_A_* and AAR_R_*
  * argument and result word indexes, AAR_CBF_* and AAR_AUDIO_ROUTE_* come from
- * <aar/transport.h>. Both are included here.
+ * <aar/transport.h>. The debugger ops AAR_DBG_* come from <aar/debug.h>.
  *
  * Layout rules (spec 1.3): every structure uses the AmigaOS m68k layout,
  * big-endian, with LONG, ULONG, APTR, and (only inside struct Message and
@@ -38,6 +38,7 @@
 
 #include <aar/app.h>
 #include <aar/transport.h>
+#include <aar/debug.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,6 +57,10 @@ extern "C" {
  * (vectors 26 and 27). OpenLibrary checks the version only: a program that calls
  * them checks AARBase->lib_Revision against this after the open. */
 #define AAR_LIB_REVISION_READ 2UL
+
+/* The first revision with AARDebug (vector 28). Check lib_Revision before
+ * calling it. */
+#define AAR_LIB_REVISION_DEBUG 3UL
 
 /* ---- Profiles as masks ---------------------------------------------------- */
 
@@ -234,6 +239,19 @@ typedef struct AARServiceReq {
     ULONG reserved[2];        /* 88 0 */
 } AARServiceReq;
 
+/* The arguments and result of AARDebug. See <aar/debug.h> for AAR_DBG_*. */
+struct AARDebugInfo {
+    ULONG size;               /*  0 sizeof; set by the caller */
+    ULONG op;                 /*  4 AAR_DBG_* to submit, 0 to poll */
+    ULONG sequence;           /*  8 submit: 0 in, assigned sequence out; poll: sequence or 0 */
+    ULONG address;            /* 12 app virtual address, in */
+    ULONG arg;                /* 16 byte count or breakpoint kind, in */
+    ULONG signal;             /* 20 latest stop signal, out */
+    LONG  result;             /* 24 runtime result, out when collecting a reply */
+    ULONG bytes;              /* 28 collection buffer capacity in, byte count out */
+    APTR  data;               /* 32 collection buffer, in */
+};
+
 /* AARServiceReq.reply_flags for a DISPLAY_FLIP completion: the client has
  * submitted the pan or buffer change and relies on the platform's vertical
  * blank to show it. Without it the flip is complete when the completion
@@ -310,6 +328,7 @@ AAR_STATIC_ASSERT(sizeof(AARMessage) == 32, "AARMessage size");
 AAR_STATIC_ASSERT(sizeof(struct AARSharedMap) == 32, "AARSharedMap size");
 AAR_STATIC_ASSERT(sizeof(AARServiceReq) == 96, "AARServiceReq size");
 AAR_STATIC_ASSERT(offsetof(AARServiceReq, ptr) == 84, "AARServiceReq.ptr");
+AAR_STATIC_ASSERT(sizeof(struct AARDebugInfo) == 36, "AARDebugInfo size");
 
 #ifdef __cplusplus
 }

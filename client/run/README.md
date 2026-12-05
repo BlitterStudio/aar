@@ -342,10 +342,38 @@ aar-run RAM:swquake.elf POLL=20000 DISPLAY=PAN2
 aar-run <app.elf> [CRASHLOG=<path>] [PROFILE=<hz> PROFILEFILE=<path>]
 ```
 
-In a Shell the three words are recognized after the ELF, in any case, and are not
-passed to the app. A Workbench start takes them from the ToolTypes above. A bad value, or `PROFILE` without `PROFILEFILE` or the other way round,
-prints the usage and returns 10. A live debugger (a GDB stub with breakpoints and
-single step) is not part of aar-run; what follows is post-mortem and sampling.
+The crash and profile options are case-insensitive. A Shell recognizes them
+after the ELF and does not pass them to the app. A Workbench start takes them
+from the ToolTypes above. `PROFILE` and `PROFILEFILE` need each other. A bad
+value or a missing option prints the usage and returns 10.
+
+### Live GDB
+
+On an A32 runtime with the live debug channel, `GDB=<port>` starts the app
+stopped at its entry point. It needs `aar.library` revision 3 or later and
+a TCP/IP stack with `bsdsocket.library`. It does not enable app networking.
+`GDB` and `GDBPEER` are Shell-only options; a Workbench icon cannot enable the
+listener. A `POLL` value of 0 or over 10000 µs is replaced with 1000 µs while
+using GDB.
+
+By default the listener binds to `127.0.0.1`. To connect from a trusted
+development machine on a private network, pass its numeric IPv4 address:
+
+```text
+aar-run RAM:app.elf GDB=2159 GDBPEER=192.0.2.10
+```
+
+In that mode aar-run listens on the Amiga's IPv4 interfaces but accepts only
+the specified source address. GDB's protocol is neither encrypted nor
+authenticated; the address filter is not authentication. Use a protected
+tunnel or an isolated development network. Do not forward the port from a
+router or expose it to untrusted clients.
+
+The debugger can inspect the selected app's registers and readable memory
+while it is stopped. Other app instances are unaffected. `continue` lets it
+run; GDB's Ctrl-C interrupts it. Detach or a closed connection resumes the
+app and closes the listener. If the launcher cannot detach, it stops the app.
+The ZZ9000 port does not yet support breakpoints or single-step over GDB.
 
 ### Faults and stalls
 

@@ -1644,6 +1644,91 @@ int aar_core_read_profile(aar_core *c, AARHandle *h, void *buf, ULONG max_sample
     return rc;
 }
 
+static int debug_collect(AARHandle *h, volatile uint8_t *cb, struct AARDebugInfo *info)
+{
+    uint32_t bytes, expected = 0u;
+    int32_t result;
+
+    if (info->sequence != aar_get_be32(cb + AAR_CB_DBG_COMMAND))
+        return AAR_E_STALE;
+    if (info->sequence != aar_get_be32(cb + AAR_CB_DBG_REPLY))
+        return AAR_E_BUSY;
+    aar_barrier_run(ops_of(h)->barrier_acquire);
+    result = (int32_t)aar_get_be32(cb + AAR_CB_DBG_RESULT);
+    bytes = aar_get_be32(cb + AAR_CB_DBG_BYTES);
+    if (result > AAR_OK || result < AAR_E_VERSION || bytes > AAR_DBG_DATA_MAX)
+        return AAR_E_IO;
+    if (result == AAR_OK) {
+        uint32_t op = aar_get_be32(cb + AAR_CB_DBG_OP);
+
+        if (op == AAR_DBG_READ_REGS)
+            expected = AAR_DBG_A32_REG_BYTES;
+        else if (op == AAR_DBG_READ_MEM)
+            expected = aar_get_be32(cb + AAR_CB_DBG_ARG);
+    }
+    if (bytes != expected)
+        return AAR_E_IO;
+    if (bytes > info->bytes)
+        return AAR_E_NOSPC;
+    if (bytes != 0u) {
+        if (!info->data)
+            return AAR_E_INVAL;
+        copy_from_dev(PTR(info->data), cb + AAR_CB_DBG_DATA, bytes);
+    }
+    info->bytes = bytes;
+    info->result = result;
+    info->signal = aar_get_be32(cb + AAR_CB_DBG_STOP);
+    return AAR_OK;
+}
+
+static int debug_post(AARHandle *h, volatile uint8_t *cb, struct AARDebugInfo *info)
+{
+    uint32_t sequence;
+
+    if (info->sequence != 0u ||
+        (info->op == AAR_DBG_READ_MEM &&
+         (info->arg == 0u || info->arg > AAR_DBG_DATA_MAX)))
+        return AAR_E_INVAL;
+    sequence = aar_get_be32(cb + AAR_CB_DBG_COMMAND);
+    if (aar_get_be32(cb + AAR_CB_DBG_REPLY) != sequence)
+        return AAR_E_BUSY;
+    if (++sequence == 0u)
+        sequence = 1u;
+    aar_put_be32(cb + AAR_CB_DBG_OP, info->op);
+    aar_put_be32(cb + AAR_CB_DBG_ADDRESS, info->address);
+    aar_put_be32(cb + AAR_CB_DBG_ARG, info->arg);
+    aar_barrier_run(ops_of(h)->barrier_release);
+    aar_put_be32(cb + AAR_CB_DBG_COMMAND, sequence);
+    info->sequence = sequence;
+    kick(h, AAR_PLAT_KICK_CQ); /* the runtime also polls the control block */
+    return AAR_OK;
+}
+
+int aar_core_debug(aar_core *c, AARHandle *h, struct AARDebugInfo *info)
+{
+    volatile uint8_t *cb;
+    int rc = require_live(c, h);
+
+    if (rc != AAR_OK)
+        return rc;
+    cb = h->cb;
+    if (!info || info->size < sizeof(*info)) {
+        rc = AAR_E_INVAL;
+    } else if (aar_get_be32(cb + AAR_CB_DBG_VERSION) != AAR_DBG_VERSION_A32) {
+        rc = AAR_E_NOSYS;
+    } else {
+        aar_barrier_run(ops_of(h)->barrier_acquire);
+        if (info->op != 0u)
+            rc = debug_post(h, cb, info);
+        else if (info->sequence != 0u)
+            rc = debug_collect(h, cb, info);
+        else
+            info->signal = aar_get_be32(cb + AAR_CB_DBG_STOP);
+    }
+    leave(h);
+    return rc;
+}
+
 /* ---- Messages and the SQ ------------------------------------------------------------------------- */
 
 static void sq_pop(AARHandle *h)

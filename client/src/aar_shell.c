@@ -177,10 +177,10 @@ static LONG aar_x_file_size(BPTR f)
     return Seek(f, 0L, OFFSET_BEGINNING);
 }
 
-#define AAR_LIB_REVISION AAR_LIB_REVISION_READ
+#define AAR_LIB_REVISION AAR_LIB_REVISION_DEBUG
 /* A function address as a library vector or an object pointer. */
 #define AAR_VEC(f) ((APTR)(uintptr_t)(f))
-#define AAR_LIB_IDSTRING AAR_LIB_NAME " 0.2 (2026)\r\n"
+#define AAR_LIB_IDSTRING AAR_LIB_NAME " 0.3 (2026)\r\n"
 #endif /* AAR_SHELL_HOST */
 
 #define AAR_DISPATCH_PRIORITY 5
@@ -1054,6 +1054,11 @@ static LONG v_read_profile(AARHandle *h, void *buf, ULONG max_samples, ULONG *go
     return aar_core_read_profile(&g_base->core, h, buf, max_samples, got, lost);
 }
 
+static LONG v_debug(AARHandle *h, struct AARDebugInfo *info)
+{
+    return aar_core_debug(&g_base->core, h, info);
+}
+
 /* ====================================================================== */
 /* Amiga glue: the library skeleton, the interrupt, the dispatcher process */
 /* ====================================================================== */
@@ -1319,6 +1324,11 @@ static LONG f_read_profile(REG(a0, AARHandle *handle), REG(a1, void *buf),
     return v_read_profile(handle, buf, max_samples, got, lost);
 }
 
+static LONG f_debug(REG(a0, AARHandle *handle), REG(a1, struct AARDebugInfo *info))
+{
+    return v_debug(handle, info);
+}
+
 /* -6 to -24 are Open, Close, Expunge and the reserved slot, then -30 on in the
  * order of the .fd file. */
 static const APTR aar_lib_vectors[] = {
@@ -1353,6 +1363,7 @@ static const APTR aar_lib_vectors[] = {
     AAR_VEC(f_set_log_sink),
     AAR_VEC(f_read_stack),
     AAR_VEC(f_read_profile),
+    AAR_VEC(f_debug),
     (APTR)-1
 };
 

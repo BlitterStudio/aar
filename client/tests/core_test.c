@@ -2737,6 +2737,135 @@ static void test_stack(void)
     finish();
 }
 
+static void debug_reply(volatile uint8_t *cb, uint32_t seq, int32_t result, uint32_t bytes)
+{
+    aar_put_be32(cb + AAR_CB_DBG_RESULT, (uint32_t)result);
+    aar_put_be32(cb + AAR_CB_DBG_BYTES, bytes);
+    aar_put_be32(cb + AAR_CB_DBG_REPLY, seq);
+}
+
+static void test_debug(void)
+{
+    static uint8_t out[AAR_DBG_DATA_MAX + 2u];
+    static const uint8_t image[4] = { 1, 2, 3, 4 };
+    struct AARDebugInfo poll = { .size = sizeof(poll), .signal = 99u };
+    struct AARDebugInfo submit = { .size = sizeof(submit), .op = AAR_DBG_HALT };
+    struct AARDebugInfo reply = { .size = sizeof(reply), .result = 99, .signal = 99u };
+    volatile uint8_t *cb;
+    AARHandle *h;
+    int slot;
+
+    setup("debug");
+    h = open1(1);
+    slot = slot_of(h);
+    cb = refplat_cb(slot);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_NOSYS && poll.signal == 99u);
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_NOSYS && submit.sequence == 0u);
+    aar_put_be32(cb + AAR_CB_DBG_VERSION, AAR_DBG_VERSION_A32 + 1u);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_NOSYS);
+    aar_put_be32(cb + AAR_CB_DBG_VERSION, AAR_DBG_VERSION_A32);
+    cur = 1;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_OWNER && submit.sequence == 0u);
+    cur = 0;
+    CHECK(aar_get_be32(cb + AAR_CB_DBG_COMMAND) == 0u);
+    poll.size--;
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_INVAL && poll.signal == 99u);
+    poll.size++;
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 0u);
+
+    /* A loaded application can be halted before starting. A busy doorbell
+     * must not undo the command or make the owner wait. */
+    CHECK(aar_core_load_memory(&core, h, image, sizeof(image)) == AAR_OK);
+    refplat.kick_busy = 1;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_OK && submit.sequence == 1u);
+    CHECK(aar_get_be32(cb + AAR_CB_DBG_COMMAND) == 1u);
+    CHECK(aar_get_be32(cb + AAR_CB_DBG_OP) == AAR_DBG_HALT);
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_INVAL);
+    submit.sequence = 0u;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_BUSY && submit.sequence == 0u);
+    reply.sequence = 2u;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_STALE);
+    reply.sequence = 1u;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_BUSY);
+    CHECK(reply.result == 99 && reply.signal == 99u);
+
+    aar_put_be32(cb + AAR_CB_DBG_STOP, 5u);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 5u);
+    debug_reply(cb, reply.sequence, AAR_OK, 1u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    debug_reply(cb, reply.sequence, AAR_OK, 0u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_OK);
+    CHECK(reply.result == AAR_OK && reply.bytes == 0u && reply.signal == 5u);
+    CHECK(aar_core_start(&core, h, NULL, 0) == AAR_OK);
+
+    /* The current reply remains readable until a different command is posted. */
+    submit.op = AAR_DBG_READ_MEM;
+    submit.address = 0x12340000u;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_INVAL);
+    submit.arg = AAR_DBG_DATA_MAX + 1u;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_E_INVAL);
+    submit.arg = 3u;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_OK && submit.sequence == 2u);
+    CHECK(aar_get_be32(cb + AAR_CB_DBG_ADDRESS) == submit.address);
+    CHECK(aar_get_be32(cb + AAR_CB_DBG_ARG) == 3u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_STALE);
+
+    memset(out, 0xEE, sizeof(out));
+    reply.sequence = submit.sequence;
+    reply.data = (APTR)(uintptr_t)(out + 1);
+    reply.bytes = sizeof(out) - 1u;
+    reply.signal = 99u;
+    reply.result = 99;
+    debug_reply(cb, reply.sequence, AAR_OK, AAR_DBG_DATA_MAX + 1u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    debug_reply(cb, reply.sequence, AAR_OK, 2u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    debug_reply(cb, reply.sequence, 1, 0u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    debug_reply(cb, reply.sequence, AAR_E_VERSION - 1, 0u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    debug_reply(cb, reply.sequence, AAR_E_FAULT, 3u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    CHECK(reply.bytes == sizeof(out) - 1u && reply.result == 99 && reply.signal == 99u);
+    CHECK(out[1] == 0xEE && out[3] == 0xEE);
+    debug_reply(cb, reply.sequence, AAR_E_FAULT, 0u);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_OK);
+    CHECK(reply.result == AAR_E_FAULT && reply.bytes == 0u && out[1] == 0xEE);
+
+    submit.sequence = 0u;
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_OK && submit.sequence == 3u);
+    reply.sequence = submit.sequence;
+    cb[AAR_CB_DBG_DATA] = 0x12u;
+    cb[AAR_CB_DBG_DATA + 1u] = 0x34u;
+    cb[AAR_CB_DBG_DATA + 2u] = 0x56u;
+    debug_reply(cb, reply.sequence, AAR_OK, 3u);
+    reply.bytes = 2u;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_NOSPC);
+    CHECK(reply.bytes == 2u && out[1] == 0xEE && out[3] == 0xEE);
+    reply.bytes = 4u;
+    reply.data = (APTR)0;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_INVAL);
+    reply.data = (APTR)(uintptr_t)(out + 1);
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_OK);
+    CHECK(reply.result == AAR_OK && reply.bytes == 3u && reply.signal == 5u);
+    CHECK(out[0] == 0xEE && out[1] == 0x12 && out[2] == 0x34 && out[3] == 0x56 && out[4] == 0xEE);
+
+    aar_put_be32(cb + AAR_CB_DBG_COMMAND, UINT32_MAX);
+    debug_reply(cb, UINT32_MAX, AAR_OK, 0u);
+    submit = (struct AARDebugInfo){ .size = sizeof(submit), .op = AAR_DBG_CONTINUE };
+    CHECK(aar_core_debug(&core, h, &submit) == AAR_OK && submit.sequence == 1u);
+    reply.sequence = UINT32_MAX;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_STALE);
+    reply.sequence = 1u;
+    CHECK(aar_core_debug(&core, h, &reply) == AAR_E_BUSY);
+    refplat_revoke(slot);
+    CHECK(aar_core_stop(&core, h) == AAR_E_STALE);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_STALE);
+    CHECK(aar_core_close(&core, h) == AAR_OK);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_STALE);
+    finish();
+}
+
 /* The platform writes more samples while the client copies: from inside the
  * cache maintenance call, which runs between the client's first read of the
  * head and its copy. */
@@ -2999,6 +3128,7 @@ int main(void)
     test_open_failures();
     test_stack();
     test_profile();
+    test_debug();
     test_size_arithmetic();
     printf("core_test: %lu checks, %lu failures\n", checks, failures);
     return failures ? 1 : 0;
