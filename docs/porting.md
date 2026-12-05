@@ -49,6 +49,49 @@ The runtime has to do the following, in this order of dependence:
    audio) to the submission queue and take the client's completions, messages
    and events from the completion queue.
 
+### The network group (optional)
+
+A platform that wants apps to have sockets sets `AAR_GROUP_NET`. The rules are
+[spec section 8.9](../spec/aar.md#89-network-aar_group_net), the layouts are in
+[transport.md](transport.md#network-operations) and the app-side calls are in
+the [reference](aar-api.md#network-group). The runtime has to do this:
+
+- Fill all fourteen slots, `net_socket` through `net_resolve`, and report
+  `aar_info.max_sockets` of at least `AAR_MIN_SOCKETS` (16). Without the
+  group the bit is clear, the slots are NULL or absent, and `max_sockets` is 0.
+- Draw socket ids from the same id space as open files, from `AAR_FD_BASE`
+  up, so that an id never names a file and a socket at once. A file call on
+  a socket id and a network call on a file id return `AAR_E_BADF`. Choose the
+  id of an accepted socket before posting `AAR_OP_NET_ACCEPT`
+  (`AAR_A_NET_NEW_ID`). Free an id when `net_close` returns, whatever the
+  client replied, and free every id when the app ends.
+- Post one request for each call, ops `0x60` to `0x6D`. The runtime does not
+  track the state of a socket. Whether a call may wait is the client's
+  decision, from the socket's `AAR_SO_NONBLOCK` and the call's
+  `AAR_NETF_DONTWAIT`, so forward every option change and every call. A poll
+  of no records needs no request: it only waits for its timeout.
+- Park the app on a network request until the client completes it, however
+  long that takes. Apply no timeout of your own, because the 30 second file
+  deadline does not apply, and do not count the wait as a stall. A stop ends
+  the wait with `AAR_E_IO`, but the request stays published and keeps its
+  buffers borrowed until the completion arrives (spec 9.6); the client
+  completes waiting network requests with `AAR_E_IO` when the app is stopped.
+- Move data through staging storage of your own size. A send or receive may
+  return fewer bytes than asked, and an address record travels in front of
+  the data when the entry flag `AAR_NET_ENTRY_ADDR` is set. The staging has
+  to hold a poll of `AAR_NET_POLL_MAX` records of 8 bytes and a resolve
+  answer of `AAR_NET_RESOLVE_MAX` records of 24 bytes, which replaces the
+  host name.
+
+The client side comes with `aar_serve`. It serves the ops with
+`bsdsocket.library`, keeps every native socket non-blocking, runs name lookups
+in a worker process, closes the app's sockets when the app ends, and refuses
+every network op with `AAR_E_ACCES` unless its configuration has
+`AAR_SERVEF_NET` (`aar-run` sets that with its `NET` switch). A port of the
+library needs no change for it; see [aar-serve-api.md](aar-serve-api.md). A
+client that is not `aar_serve` serves the ops itself under the same rules, or
+completes them with `AAR_E_NOSYS` (spec 9.6).
+
 ### The host transport
 
 A platform supplies three things (see [transport.md](transport.md), "What a
@@ -104,7 +147,8 @@ shows how each operation is called, and the core's host tests run on it
 The library's calls are in [aar-client-api.md](aar-client-api.md). `aar-run`
 (`client/run/`) and the serving loop `aar_serve` (`client/serve/`) are built on
 the library and need no change for a new platform. They serve the app's files,
-console, display, input and audio through it.
+console, display, input and audio through it, and the network ops when the
+user allows it.
 
 ## The image rules and `loader/`
 
@@ -406,6 +450,7 @@ runs raised, and a new one belongs there.
 - [ ] The loader refuses every image of the corpus with an allowed code and loads the accepted ones.
 - [ ] The app is entered with the state of the entry contract; `conf_entry` passes.
 - [ ] The table has every core slot, and `aar_info` is complete.
+- [ ] A platform with `AAR_GROUP_NET` fills all fourteen network slots, reports `max_sockets` of at least 16, draws socket ids from the file id space and parks network requests with no timeout of its own.
 - [ ] The transport uses the layouts and barriers of `aar/transport.h`; the doorbell loses nothing when it is missed.
 - [ ] `aar.library` runs over the platform layer (`aar_plat.h`).
 - [ ] `aar-conf` ran for every declared profile, with the operator tests, and `check_results.py report --require-conforms` accepts the report.

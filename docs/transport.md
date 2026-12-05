@@ -528,6 +528,20 @@ at the app API; it never goes on the wire.
 | `AAR_OP_ENV_GET` | `0x52` | request | Name in `buf`, NUL-terminated; `buf_len` is the room for the value, which goes to `buf`; out `AAR_R_ENV_LEN`, the full length of the value. |
 | `AAR_OP_CLIP_READ` | `0x58` | request | Args `AAR_A_CLIP_UNIT`, `AAR_A_CLIP_TYPE`, `AAR_A_CLIP_OFFSET`. `buf` is the room; out `AAR_R_CLIP_READ_SIZE`, the full size of the clip, and `AAR_R_CLIP_READ_COUNT`, the bytes written. |
 | `AAR_OP_CLIP_WRITE` | `0x59` | request | Args `AAR_A_CLIP_UNIT`, `AAR_A_CLIP_TYPE`, `AAR_A_CLIP_OFFSET`, `AAR_A_CLIP_TOTAL`. The bytes are in `buf`; the entry flags carry `AAR_CLIPF_LAST` on the final chunk; out `AAR_R_CLIP_WRITE_COUNT`. |
+| `AAR_OP_NET_SOCKET` | `0x60` | request | Args `AAR_A_NET_ID` (chosen by the runtime from its file id space), `AAR_A_NET_FAMILY`, `AAR_A_NET_TYPE`, `AAR_A_NET_SOCK_FLAGS` (`AAR_SOCKF_*`). |
+| `AAR_OP_NET_CLOSE` | `0x61` | request | Arg `AAR_A_NET_ID`. The runtime frees the id whatever the result is. |
+| `AAR_OP_NET_CONNECT` | `0x62` | request | Arg `AAR_A_NET_ID`; an address record in `buf`. |
+| `AAR_OP_NET_BIND` | `0x63` | request | Arg `AAR_A_NET_ID`; an address record in `buf`. |
+| `AAR_OP_NET_LISTEN` | `0x64` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_BACKLOG`. |
+| `AAR_OP_NET_ACCEPT` | `0x65` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_NEW_ID` (the runtime's id for the accepted socket). The client writes the peer's address record to `buf`. |
+| `AAR_OP_NET_SEND` | `0x66` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_LEN`, `AAR_A_NET_FLAGS` (`AAR_NETF_*`). The bytes are in `buf`, after an address record when the entry flags carry `AAR_NET_ENTRY_ADDR`; out `AAR_R_NET_COUNT`. |
+| `AAR_OP_NET_RECV` | `0x67` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_LEN`, `AAR_A_NET_FLAGS` (`AAR_NETF_*`). The client writes the bytes to `buf`, after the sender's address record when the entry flags carry `AAR_NET_ENTRY_ADDR`; out `AAR_R_NET_COUNT`. |
+| `AAR_OP_NET_SHUTDOWN` | `0x68` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_HOW` (`AAR_SHUT_*`). |
+| `AAR_OP_NET_NAME` | `0x69` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_WHICH` (`AAR_NAME_*`). The client writes an address record to `buf`. |
+| `AAR_OP_NET_SET_OPTION` | `0x6A` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_OPTION`, `AAR_A_NET_VALUE`. |
+| `AAR_OP_NET_GET_OPTION` | `0x6B` | request | Args `AAR_A_NET_ID`, `AAR_A_NET_OPTION`; out `AAR_R_NET_VALUE`. |
+| `AAR_OP_NET_POLL` | `0x6C` | request | Args `AAR_A_NET_POLL_COUNT`, `AAR_A_NET_POLL_TIMEOUT_US`. Poll records in `buf`; the client writes `revents` back into them; out `AAR_R_NET_COUNT`, the records with a nonzero `revents`. |
+| `AAR_OP_NET_RESOLVE` | `0x6D` | request | Args `AAR_A_NET_RESOLVE_FAMILY`, `AAR_A_NET_RESOLVE_MAX`. The host name is in `buf`, NUL-terminated; the client writes address records to `buf` from offset 0; out `AAR_R_NET_COUNT`. |
 
 The chunking of a clip and the layout of the locale and volume replies are
 specified in section 9.6 of the specification.
@@ -585,6 +599,64 @@ File and list ids are chosen by the runtime and are small integers from
 `AAR_FD_BASE`. Paths and names are NUL-terminated bytes in the payload buffer.
 File payloads, paths, console bytes and palettes travel as shared buffers named
 by `buf`, `buf_off` and `buf_len`, never inline.
+
+### Network operations
+
+The ops `0x60` to `0x6D` serve the optional group `AAR_GROUP_NET`; the rules
+an app sees are in [section 8.9 of the specification](../spec/aar.md#89-network-aar_group_net).
+Socket ids are chosen by the runtime from the same small-integer space as
+file ids (`AAR_FD_BASE` up), so an id never names a file and a socket at
+once. A client that does not serve the group replies `AAR_E_NOSYS`; a client
+may refuse any of these ops with `AAR_E_ACCES`.
+
+An address travels as one record of `AAR_NET_ADDR_REC_BYTES` (24) bytes in
+`buf`, big-endian like the rest of the transport. A poll record is
+`AAR_NET_POLL_REC_BYTES` (8) bytes. The offsets are in the symbol table below
+and in the two tables here:
+
+| Address record | Offset | Contents |
+|---|---|---|
+| `AAR_NET_ADDR_REC_FAMILY` | 0 | `u16`, `AAR_AF_INET` or `AAR_AF_INET6` |
+| `AAR_NET_ADDR_REC_PORT` | 2 | `u16`, the port |
+| `AAR_NET_ADDR_REC_SCOPE` | 4 | `u32`, the scope id of a link-local IPv6 address, else 0 |
+| `AAR_NET_ADDR_REC_ADDR` | 8 | 16 bytes in network order; an IPv4 address is 4 bytes followed by 12 zero bytes |
+
+| Poll record | Offset | Contents |
+|---|---|---|
+| `AAR_NET_POLL_REC_ID` | 0 | `int32` socket id; a negative id is skipped |
+| `AAR_NET_POLL_REC_EVENTS` | 4 | `u16`, `AAR_POLL_IN` and `AAR_POLL_OUT` |
+| `AAR_NET_POLL_REC_REVENTS` | 6 | `u16`, written by the client |
+
+`AAR_OP_NET_SEND` and `AAR_OP_NET_RECV` carry an address only when the entry
+flags have `AAR_NET_ENTRY_ADDR`. Then `buf` starts with the address record
+and the data follows at offset 24. A send takes the record from the runtime;
+a receive has the client write the sender's record (the peer's, for a stream
+socket) before the data. `AAR_A_NET_LEN` counts only the data, not the
+record, and so does `AAR_R_NET_COUNT`. A send may take fewer bytes than
+`AAR_A_NET_LEN`. A receive of 0 bytes on a stream socket is the peer's
+close. The runtime may cap one request at the size of its staging buffer;
+the app sees a short count. An `AAR_OP_NET_POLL` carries 1 to
+`AAR_NET_POLL_MAX` records (a call with none only waits for its timeout, in
+the runtime). `AAR_OP_NET_RESOLVE` overwrites the host name with up to
+`AAR_A_NET_RESOLVE_MAX` address records, each with port 0.
+
+**Waiting.** The runtime sets no timeout of its own for a network request,
+unlike the 30 second deadline of file requests. The client keeps every
+native socket non-blocking. It replies at once when the socket's
+`AAR_SO_NONBLOCK` option is set or, for a send or receive, when the request
+has `AAR_NETF_DONTWAIT` in `AAR_A_NET_FLAGS`; the reply is `AAR_E_AGAIN`
+where the call would wait (`AAR_E_INPROGRESS` for a connect that started).
+Otherwise it leaves the request waiting and replies when the socket is ready,
+when the socket's timeout option expires (`AAR_SO_RCVTIMEO_MS` for receive
+and accept, `AAR_SO_SNDTIMEO_MS` for send and connect), or with `AAR_E_IO`
+when the app is stopped. While requests wait the client keeps serving the
+display, input, audio and every other request. A poll replies when a record
+is ready or its timeout passes, whatever the sockets' `AAR_SO_NONBLOCK`
+options say, and a resolve when the lookup ends. A stop ends the app's wait,
+and the client completes every waiting network request with `AAR_E_IO`
+without delay, because the request still borrows its buffers until the
+completion arrives (9.6 of the specification). When the app ends or the
+claim is released, the client closes every native socket of the app.
 
 ### Argument and result indices
 
@@ -654,6 +726,22 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_A_CLIP_TOTAL` | 3 | clip write |
 | `AAR_R_CLIP_READ_SIZE`, `AAR_R_CLIP_READ_COUNT` | 0, 1 | clip read |
 | `AAR_R_CLIP_WRITE_COUNT` | 0 | clip write |
+| `AAR_A_NET_ID` | 0 | every net op that names a socket |
+| `AAR_A_NET_FAMILY`, `AAR_A_NET_TYPE`, `AAR_A_NET_SOCK_FLAGS` | 1, 2, 3 | socket; `AAR_AF_*`, `AAR_SOCK_*`, `AAR_SOCKF_*` |
+| `AAR_A_NET_BACKLOG` | 1 | listen |
+| `AAR_A_NET_NEW_ID` | 1 | accept; the runtime's id for the accepted socket |
+| `AAR_A_NET_LEN` | 1 | send, recv; data bytes, excluding an address record |
+| `AAR_A_NET_FLAGS` | 2 | send, recv; `AAR_NETF_*` |
+| `AAR_A_NET_HOW` | 1 | shutdown; `AAR_SHUT_*` |
+| `AAR_A_NET_WHICH` | 1 | name; `AAR_NAME_*` |
+| `AAR_A_NET_OPTION` | 1 | set option, get option |
+| `AAR_A_NET_VALUE` | 2 | set option |
+| `AAR_A_NET_POLL_COUNT` | 0 | poll; records in `buf`, 1 to `AAR_NET_POLL_MAX` |
+| `AAR_A_NET_POLL_TIMEOUT_US` | 1 | poll; 0 tests, `AAR_NET_WAIT_FOREVER` waits without a limit |
+| `AAR_A_NET_RESOLVE_FAMILY` | 0 | resolve; `AAR_AF_*`, 0 for any |
+| `AAR_A_NET_RESOLVE_MAX` | 1 | resolve; room for records, 1 to `AAR_NET_RESOLVE_MAX` |
+| `AAR_R_NET_COUNT` | 0 | send, recv: data bytes; poll: records with a nonzero `revents`; resolve: records |
+| `AAR_R_NET_VALUE` | 0 | get option; `AAR_SO_ERROR` is an int32 `AAR_E_*` code |
 
 | Symbol | Value | Meaning |
 |---|---|---|
@@ -661,6 +749,9 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_AUDIO_ROUTE_PLATFORM` | 0 | The platform's own mixer or fabric. |
 | `AAR_AUDIO_ROUTE_AHI` | 1 | AHI through the client, which reads PCM with its audio read call. |
 | `AAR_CLIPF_LAST` | `1 << 0` | Entry flag of `AAR_OP_CLIP_WRITE`: the final chunk. |
+| `AAR_NET_ENTRY_ADDR` | `1 << 0` | Entry flag of `AAR_OP_NET_SEND` and `AAR_OP_NET_RECV`: `buf` starts with an address record. |
+| `AAR_NET_ADDR_REC_BYTES` | 24 | Size of an address record. Its fields are at `AAR_NET_ADDR_REC_FAMILY` 0, `AAR_NET_ADDR_REC_PORT` 2, `AAR_NET_ADDR_REC_SCOPE` 4 and `AAR_NET_ADDR_REC_ADDR` 8. |
+| `AAR_NET_POLL_REC_BYTES` | 8 | Size of a poll record. Its fields are at `AAR_NET_POLL_REC_ID` 0, `AAR_NET_POLL_REC_EVENTS` 4 and `AAR_NET_POLL_REC_REVENTS` 6. |
 | `AAR_DISPLAY_MODE_REC_BYTES` | 24 | Size of one `AAR_OP_DISPLAY_MODES` record. |
 | `AAR_MENU_REC_BYTES` | 6 | Size of the `AAR_OP_DISPLAY_MENU` record header, excluding its label. |
 | `AAR_LOCALE_REC_BYTES` | 64 | Size of the `AAR_OP_LOCALE_INFO` record. |

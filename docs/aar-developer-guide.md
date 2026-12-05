@@ -10,7 +10,8 @@ called an app, on hardware next to or under the Amiga. The Amiga side loads the
 ELF, the runtime on the ARM side checks it and passes it a function table, and
 the runtime reclaims every resource when the app stops or faults. The app sees
 a display, input, audio, files, a console, a message queue, a heap and shared
-buffers, and nothing else.
+buffers, and, where the platform has the group and the user allows it, network
+sockets. It sees nothing else.
 
 Apps are trusted programs. A runtime may isolate them from each other and from
 the platform (`AAR_INFOF_ISOLATED`), which protects against ordinary bugs. It
@@ -521,6 +522,134 @@ keyboard-fed app with Ctrl-C, and deliver end of input by redirecting a file
 the console cannot cancel the line read it has open, and aar-run prints
 `press Return to finish.`.
 
+## Networking
+
+The network group, `AAR_GROUP_NET`, gives an app TCP and UDP sockets over IPv4
+and IPv6 (the `aar_net_*` calls and, in the libc flavor, the BSD socket
+functions over them). It is optional. Require it in the note when the app is
+useless without a network, and list it as optional when the app has an
+offline mode:
+
+```c
+AAR_NOTE(0, 0, AAR_GROUP_DISPLAY | AAR_GROUP_INPUT, AAR_GROUP_NET)
+```
+
+At run time test `groups` for `AAR_GROUP_NET` before the first call, as for
+any group. `aar_info.max_sockets` is the number of sockets the app may keep
+open, at least 16.
+
+### Running with network access
+
+The client decides whether an app may use the network. `aar-run` gives it
+none unless the `NET` switch is on:
+
+```text
+aar-run RAM:app.elf NET
+```
+
+Without it every network call returns `AAR_E_ACCES`: `aar_net_socket` fails
+and `socket` returns -1 with `errno` set to `EACCES`. Treat that as "no
+network" and carry on offline. A client that does not serve the group at all
+answers `AAR_E_NOSYS`, and a program that embeds `aar_serve` grants access
+with `AAR_SERVEF_NET` and may refuse single connects, binds, addressed sends
+and name lookups with its `net_policy` hook (see the
+[aar-run manual](../client/run/README.md) and
+[aar-serve-api.md](aar-serve-api.md)). The [host runner](../host-runner/README.md)
+serves the group with the PC's own sockets when it is started with `--net`.
+When the app ends, or the user stops it, the client closes every socket it
+holds.
+
+### The POSIX layer
+
+The libc flavor of `libaar` brings the headers `<sys/socket.h>`,
+`<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<netdb.h>`, `<poll.h>`
+and `<sys/ioctl.h>`; `mk/aar.mk` and `cmake/aar.cmake` put them on the include
+path, and a freestanding build has no sockets but the `aar_net_*` calls.
+`socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`,
+`recvfrom`, `shutdown`, `getsockname`, `getpeername`, `setsockopt`,
+`getsockopt`, `poll`, `select`, `getaddrinfo` and `freeaddrinfo` work over the
+table, with `AF_INET` and `AF_INET6`, `SOCK_STREAM` and `SOCK_DGRAM`. A
+socket is a descriptor from the same space as files, so `read`, `write` and
+`close` work on it, and `fcntl` with `O_NONBLOCK` (also `SOCK_NONBLOCK` and
+the `FIONBIO` ioctl) switches it to non-blocking. `poll` and `select` wait for
+sockets; a file or console descriptor always counts as ready.
+
+`getaddrinfo` parses numeric addresses in the app and sends a name to
+`aar_net_resolve`, which the client resolves while the app waits. A service
+must be a port number, because there is no service database, and there is no
+reverse lookup: `getnameinfo` writes numeric text.
+
+A failed call sets `errno` from the AAR code: `AAR_E_AGAIN` is `EAGAIN`,
+`AAR_E_INPROGRESS` `EINPROGRESS`, `AAR_E_ALREADY` `EALREADY`,
+`AAR_E_ISCONN` `EISCONN`, `AAR_E_NOTCONN` `ENOTCONN`, `AAR_E_CONNREFUSED`
+`ECONNREFUSED`, `AAR_E_CONNRESET` `ECONNRESET`, `AAR_E_ADDRINUSE`
+`EADDRINUSE`, `AAR_E_ADDRNOTAVAIL` `EADDRNOTAVAIL`, `AAR_E_UNREACH`
+`EHOSTUNREACH`, `AAR_E_TIMEDOUT` `ETIMEDOUT`, `AAR_E_ACCES` `EACCES`,
+`AAR_E_NOSPC` `EMSGSIZE` and `AAR_E_IO` `EIO`. A bad socket id is `EBADF`
+(`ENOTSOCK` where the descriptor is a file). No memory is `ENOBUFS` from
+`socket` and `ENOMEM` elsewhere, and `AAR_E_NOSYS` is `EAFNOSUPPORT` from
+`socket` and `ENOSYS` elsewhere. `getaddrinfo` reports `AAR_E_NOHOST` as
+`EAI_NONAME`.
+
+### Waiting and the game loop
+
+A call that would wait parks the app, so a plain `recv` on a blocking socket
+holds the frame loop until data arrives. The runtime puts no time limit on
+it, so a peer that never answers parks the app until the user stops it. A
+stop ends every wait with `AAR_E_IO` (`EIO`); finish and exit when you see it.
+Choose one of three ways to keep the loop alive:
+
+- Make the socket non-blocking, with `AAR_SOCKF_NONBLOCK` in `aar_net_socket`,
+  `AAR_SO_NONBLOCK` or `fcntl`. A call that would wait returns `AAR_E_AGAIN`
+  (`EAGAIN`) at once.
+- Pass `AAR_NETF_DONTWAIT` (`MSG_DONTWAIT`) to one send or receive.
+- Set a timeout, `AAR_SO_RCVTIMEO_MS` or `AAR_SO_SNDTIMEO_MS` (`SO_RCVTIMEO`,
+  `SO_SNDTIMEO`). The call then ends with `AAR_E_AGAIN`, and a connect with
+  `AAR_E_TIMEDOUT`.
+
+A non-blocking connect returns `AAR_E_INPROGRESS`. Test the socket with
+`aar_net_poll` and a timeout of 0 once per frame; when it reports
+`AAR_POLL_OUT`, read `AAR_SO_ERROR` with `aar_net_get_option`: 0 means
+connected, anything else is the error. A listening socket reports
+`AAR_POLL_IN` when a connection is pending, so `aar_net_accept` then returns
+at once.
+
+```c
+aar_pollfd pfd = { sock, AAR_POLL_IN | AAR_POLL_OUT, 0 };
+uint32_t ready;
+
+/* once per frame, after aar_event_poll */
+if (aar_net_poll(&pfd, 1, 0, &ready) == AAR_OK && ready) {
+    if (pfd.revents & AAR_POLL_IN) {
+        uint32_t got;
+        int rc = aar_net_recv(sock, buf, sizeof buf, 0, NULL, &got);
+        if (rc == AAR_OK && got == 0)
+            connection_closed();        /* the peer closed the stream */
+        else if (rc == AAR_OK)
+            handle_bytes(buf, got);
+        else if (rc != AAR_E_AGAIN)
+            connection_failed(rc);
+    }
+    if (pfd.revents & (AAR_POLL_ERR | AAR_POLL_HUP))
+        connection_failed(0);
+}
+```
+
+A send or receive may move fewer bytes than asked, and one request may be
+capped at the platform's staging size, so loop until you have what you need.
+On a stream socket, a receive that returns success with zero bytes means the
+peer has closed. On a datagram socket one receive takes one datagram and
+throws away what does not fit `len`. Name lookups park however the socket is
+set, so resolve the host before the loop starts, or accept the wait.
+
+### IPv4 on Amiga stacks
+
+The Amiga stacks that the reference client uses can be IPv4 only (Roadshow is).
+Then `socket(AF_INET6, ...)` fails with `EAFNOSUPPORT`, and `aar_net_socket`
+with `AAR_AF_INET6` returns `AAR_E_NOSYS`. An app that has to run on such a
+stack asks for `AF_INET`, or tries each address `getaddrinfo` returns and
+skips a family that fails. The host runner and a stack with IPv6 serve both.
+
 ## Building
 
 ### The SDK image
@@ -738,6 +867,9 @@ program run:
   are never taken from `libc`, whatever the order of the archives. A link
   that does not use those two includes must pass the same two options, or
   `getenv` comes from newlib and reads an empty `environ`.
+- With `AAR_GROUP_NET`, the BSD socket functions: `socket` and the rest, over
+  `aar_net_*`. A socket is a descriptor, so `read`, `write` and `close` work
+  on it. See [Networking](#networking).
 - `exit` flushes stdio, runs the `atexit` handlers, and ends in `aar_exit`.
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
@@ -846,14 +978,15 @@ Shell:
 
 ```text
 Stack 32768
-aar-run RAM:app.elf [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [args]
+aar-run RAM:app.elf [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
 ```
 
 `argv[0]` is the ELF file name; further tokens are the app's arguments.
 aar-run checks the image and requested limits against `AARInfo` before
 taking a claim where possible. `MAXMEM` caps private memory, `HOSTMEM`
 sets the shared-buffer limit (the platform default when omitted), and
-`AUDIO=AHI` selects AHI instead of the platform audio path. See the
+`AUDIO=AHI` selects AHI instead of the platform audio path. `NET` allows the
+app to use the network (off by default; see [Networking](#networking)). See the
 [manual](../client/run/README.md) for Shell and Workbench use.
 
 ### The client library
@@ -1086,7 +1219,8 @@ default (`-ffp-contract=off`).
 5. Put data files under the root. Do not hard-code a volume unless the launcher
    allows absolute paths.
 6. Link as a PIE ELF with the note macro. Pass 0 for the groups of a tool that
-   has no display, audio or GL.
+   has no display, audio or GL. A tool that opens sockets requires
+   `AAR_GROUP_NET` and is run with `aar-run NET` (see [Networking](#networking)).
 
 A filter that hashes a file and writes 32 bytes is `templates/filter.c`.
 `templates/memhog.c` is an allocator-limit probe: it touches 1 MiB blocks until
