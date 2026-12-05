@@ -307,14 +307,14 @@ def corpus(p):
         "NOGROUP", "ok")
     add("group-experimental-31", img(p, note=note(req=1 << 31)), ["C-ELF.37"],
         "NOGROUP", "ok")
-    # Reserved bits 5 to 27 are for later versions of the standard, and no platform
+    # Reserved bits 6 to 27 are for later versions of the standard, and no platform
     # sets one: a required one is refused like any group the platform lacks. An
     # unknown bit of groups_optional is only a hint (spec 8.1).
-    add("group-reserved-5", img(p, note=note(req=1 << 5)), ["C-ELF.37"],
+    add("group-reserved-6", img(p, note=note(req=1 << 6)), ["C-ELF.37"],
         "NOGROUP", "ok")
     add("group-reserved-27", img(p, note=note(req=1 << 27)), ["C-ELF.37"],
         "NOGROUP", "ok")
-    add("group-optional-unknown", img(p, note=note(opt=(1 << 5) | (1 << 27) | (1 << 28))),
+    add("group-optional-unknown", img(p, note=note(opt=(1 << 6) | (1 << 27) | (1 << 28))),
         ["C-ELF.37"], "OK", "ok")
     add("note-namesz-8", img(p, note=note(owner=b"AAR\x00", namesz=8,
                                           name_pad=b"\x00" * 4)), ["C-ELF.38"])

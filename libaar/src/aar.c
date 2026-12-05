@@ -593,6 +593,136 @@ int aar_audio_decode_close(uint32_t session)
     return AAR_E_NOSYS;
 }
 
+int aar_net_socket(uint32_t family, uint32_t type, uint32_t flags)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_socket) && api->net_socket)
+        return api->net_socket(family, type, flags);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_close(int s)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_close) && api->net_close)
+        return api->net_close(s);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_connect(int s, const aar_sockaddr *to)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_connect) && api->net_connect)
+        return api->net_connect(s, to);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_bind(int s, const aar_sockaddr *addr)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_bind) && api->net_bind)
+        return api->net_bind(s, addr);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_listen(int s, uint32_t backlog)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_listen) && api->net_listen)
+        return api->net_listen(s, backlog);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_accept(int s, aar_sockaddr *peer)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_accept) && api->net_accept)
+        return api->net_accept(s, peer);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_send(int s, const void *buf, uint32_t len, uint32_t flags,
+                 const aar_sockaddr *to, uint32_t *out_n)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_send) && api->net_send)
+        return api->net_send(s, buf, len, flags, to, out_n);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_recv(int s, void *buf, uint32_t len, uint32_t flags,
+                 aar_sockaddr *from, uint32_t *out_n)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_recv) && api->net_recv)
+        return api->net_recv(s, buf, len, flags, from, out_n);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_shutdown(int s, uint32_t how)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_shutdown) && api->net_shutdown)
+        return api->net_shutdown(s, how);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_name(int s, uint32_t which, aar_sockaddr *out)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_name) && api->net_name)
+        return api->net_name(s, which, out);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_set_option(int s, uint32_t option, uint32_t value)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_set_option) && api->net_set_option)
+        return api->net_set_option(s, option, value);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_get_option(int s, uint32_t option, uint32_t *value)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_get_option) && api->net_get_option)
+        return api->net_get_option(s, option, value);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_poll(aar_pollfd *fds, uint32_t n, uint32_t timeout_us,
+                 uint32_t *out_n)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_poll) && api->net_poll)
+        return api->net_poll(fds, n, timeout_us, out_n);
+    return AAR_E_NOSYS;
+}
+
+int aar_net_resolve(const char *host, uint32_t family, aar_sockaddr *out,
+                    uint32_t max, uint32_t *out_n)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, net_resolve) && api->net_resolve)
+        return api->net_resolve(host, family, out, max, out_n);
+    return AAR_E_NOSYS;
+}
+
 int aar_file_delete(const char *path)
 {
     const aar_api *api = aar_api_ptr;

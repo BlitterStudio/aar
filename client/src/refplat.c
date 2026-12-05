@@ -23,6 +23,7 @@ static const struct aar_plat_info info_default = {
     sizeof(struct aar_plat_info),
     AAR_PLATFORM_ZZ9000,
     AAR_PROFILEF_A32 | AAR_PROFILEF_A64,
+    /* The fixture posts raw service requests for every group, including NET. */
     AAR_GROUPS_DEFINED,
     0u,                 /* flags */
     0u,                 /* max_apps: limited by resources */

@@ -20,7 +20,8 @@
  * The program supplies the library bases it already has: AARBase, and for a
  * display IntuitionBase and GfxBase (as any program that uses those protos
  * does). aar_serve opens timer.device, Picasso96API.library and ahi.device
- * itself and keeps those bases to itself.
+ * itself and keeps those bases to itself. It opens bsdsocket.library on
+ * demand for native sockets, and only with AAR_SERVEF_NET.
  *
  * The task calling aar_serve_create, aar_serve_step and aar_serve_run needs at
  * least AAR_SERVE_MIN_STACK bytes of stack: a palette update holds a 3 KiB
@@ -194,6 +195,9 @@ struct aar_serve_console_ops {
                                                   (AAR_E_ACCES) */
 #define AAR_SERVEF_NO_CLIPBOARD    (1UL << 5)  /* refuse the app's clipboard reads and writes
                                                   (AAR_E_ACCES) */
+#define AAR_SERVEF_NET             (1UL << 6)  /* serve the app's sockets through bsdsocket.library
+                                                  (AAR_GROUP_NET). Without it every network op
+                                                  completes with AAR_E_ACCES */
 
 /* aar_serve_config.display_strategy: the first strategy to try; the later ones
  * are the fallbacks. */
@@ -237,6 +241,13 @@ struct aar_serve_hooks {
      * replaceable (the loop feeds AHI). */
     const struct aar_serve_display_ops *display;
     const struct aar_serve_console_ops *console;
+    /* The app asks to connect, bind, send to an address or resolve a name, and
+     * AAR_SERVEF_NET is set. op is AAR_OP_NET_CONNECT, _BIND, _SEND or _RESOLVE.
+     * For the first three addr is the address (host is NULL); for _RESOLVE host
+     * is the name (addr is NULL). Both are valid for the call. Return AAR_OK to
+     * allow it; any other value refuses it with AAR_E_ACCES. Synchronous, in
+     * the task that runs the loop. Optional (NULL: allowed). */
+    LONG (*net_policy)(APTR user, ULONG op, const aar_sockaddr *addr, const char *host);
 };
 typedef struct aar_serve_hooks aar_serve_hooks;
 
@@ -267,7 +278,8 @@ typedef struct aar_serve_config {
                                        one the loop still wakes for what waits on time (a stop
                                        that was asked, a stop event that found the queue full: 10 ms;
                                        the joysticks of the input window: 20 ms; completions that
-                                       wait for room in the completion queue: 1 ms; a claim revoked
+                                       wait for room in the completion queue: 1 ms; a network
+                                       request that waits: 2 ms; a claim revoked
                                        without a signal: 250 ms). Default AAR_SERVE_DEFAULT_POLL_US */
     ULONG break_mask;               /* the task signals the loop consumes: CTRL_C stops the app,
                                        CTRL_D, CTRL_E and CTRL_F become AAR_EV_BREAK. A signal that

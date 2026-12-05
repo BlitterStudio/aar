@@ -18,6 +18,10 @@
 
 #include "aar_serve_priv.h"
 
+#ifdef AAR_SERVE_HOST
+#include "serve_net_host.h"
+#endif
+
 /* ---- The services every backend uses ----------------------------------------------------- */
 
 /* True while the claim is ours: it was opened and no call has reported it
@@ -110,6 +114,7 @@ static void request_stop(struct aar_serve *s)
         push_event(s, AAR_EV_STOP, 0, 0, 0, 0);
         s->stop_event_sent = 1;
     }
+    net_abort_waits(s);
     stop_owned(s);
 }
 
@@ -212,6 +217,7 @@ static uint32_t timed_wake_us(struct aar_serve *s)
     }
     if (s->requester && s->stop_asked && us > 10000UL)
         us = 10000UL;
+    us = net_wake_us(s, us);
     /* A DISPLAY_VBLANK that waits has its timeout to meet. */
     vb = aar_serve_display_vblank_wait_us(&s->core.display, now_ms(s));
     if (vb < us)
@@ -336,10 +342,13 @@ static int group_served(const struct aar_serve *s, uint16_t op)
         group = AAR_GROUP_DISPLAY;
     else if (op == AAR_OP_AUDIO_OPEN || op == AAR_OP_AUDIO_CLOSE)
         group = AAR_GROUP_AUDIO;
+    else if (net_is_op(op))
+        group = AAR_GROUP_NET;
     return s->cfg.groups == 0 || (s->cfg.groups & group) == group;
 }
 
 #include "aar_serve_requester.c"
+#include "aar_serve_net.c"
 
 /*
  * The app's messages. The library keeps 64 unread ones, and a message that the
@@ -400,7 +409,12 @@ static void service_requests(struct aar_serve *s)
         memset(&d, 0, sizeof(d));
         if (!group_served(s, q.op))
             d.result = AAR_E_NOSYS;
-        else if (file_transfer_busy(s, &q))
+        else if (net_is_op(q.op)) {
+            if (net_request(s, &q, &d) != AAR_SERVE_REQ_DONE)
+                continue;
+        } else if (q.op == AAR_OP_FILE_OPEN && net_slot(s, q.arg[AAR_A_FILE_OPEN_FD])) {
+            d.result = AAR_E_BADF;
+        } else if (file_transfer_busy(s, &q))
             d.result = AAR_E_BUSY;
         else if ((q.op == AAR_OP_REQUESTER ? message_requester_begin(s, &q, &d) :
                   q.op == AAR_OP_FILE_REQUEST ? file_requester_begin(s, &q, &d) :
@@ -553,7 +567,7 @@ static int config_valid(const aar_serve_config *cfg)
 {
     const ULONG known = AAR_SERVEF_ABS_PATHS | AAR_SERVEF_KEEP_MESSAGES |
                         AAR_SERVEF_NO_INPUT_WINDOW | AAR_SERVEF_USE_SIGNAL |
-                        AAR_SERVEF_NO_ENV | AAR_SERVEF_NO_CLIPBOARD;
+                        AAR_SERVEF_NO_ENV | AAR_SERVEF_NO_CLIPBOARD | AAR_SERVEF_NET;
 
     return cfg->size >= sizeof(aar_serve_config) &&
            (cfg->flags & ~known) == 0 &&
@@ -725,6 +739,7 @@ void aar_serve_destroy(aar_serve *s)
         return;
     timer_reap(s);
     s->closing = 1; /* the DOS waits below must not arm the timer again */
+    net_end(s);
     if (!s->stop_asked && claim_live(s)) {
         uint32_t leaving, leaving_end;
 
@@ -733,6 +748,7 @@ void aar_serve_destroy(aar_serve *s)
             stop_owned(s);
     }
     requester_destroy(s);
+    net_destroy(s);
     log_sink_remove(s);
     ahi_close(s);
     /* A pending console read cannot be cancelled. Close the app screen before
@@ -771,6 +787,8 @@ ULONG aar_serve_sigmask(const aar_serve *cs)
     if (s->dos.file.fh)
         mask |= 1UL << s->dos.file.port->mp_SigBit;
     mask |= requester_sigmask(s);
+    if (s->net.port)
+        mask |= 1UL << s->net.port->mp_SigBit;
     if (s->gfx.input_win && s->gfx.input_win->UserPort)
         mask |= 1UL << s->gfx.input_win->UserPort->mp_SigBit;
     /* The SafeMessage of a flip and the completion of an AHI buffer: with no
@@ -797,6 +815,7 @@ static LONG step_body(aar_serve *s, ULONG signals)
      * handle went stale is not served any more. */
     if (!claim_live(s)) {
         requester_pump(s, 1);
+        net_end(s);
         close_menu(s);
         s->ownership_lost = 1;
         timer_reap(s);
@@ -835,6 +854,7 @@ static LONG step_body(aar_serve *s, ULONG signals)
      * the claim is gone. */
     if (claim_state(s, &state, &end_reason) != AAR_OK) {
         requester_pump(s, 1);
+        net_end(s);
         close_menu(s);
         s->ownership_lost = 1;
         timer_reap(s);
@@ -845,6 +865,9 @@ static LONG step_body(aar_serve *s, ULONG signals)
                       end_reason != AAR_END_NONE);
     if (s->stop_asked || state != AAR_STATE_RUNNING || end_reason != AAR_END_NONE)
         close_menu(s);
+    if (state != AAR_STATE_RUNNING || end_reason != AAR_END_NONE)
+        net_end(s);
+    net_service(s);
     reply_flush(s);
     if (state == AAR_STATE_FAULTED)
         s->saw_fault = 1;

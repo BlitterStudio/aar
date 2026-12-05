@@ -106,6 +106,8 @@ void aar_serve_files_close_all(struct aar_serve_files *f)
             f->fh[i] = 0;
             f->fh_write[i] = 0;
         }
+    }
+    for (i = 0; i < AAR_MIN_FILES; i++) {
         if (f->list[i]) {
             f->dos->list_close(f->dos->ctx, f->list[i]);
             f->list[i] = 0;
@@ -120,6 +122,17 @@ static int slot_index(int32_t id, int32_t *err)
         return -1;
     }
     return (int)(id - AAR_FD_BASE);
+}
+
+static int list_index(int32_t id, int32_t *err)
+{
+    unsigned index = (uint32_t)id - AAR_FD_BASE;
+
+    if (index >= AAR_MIN_FILES) {
+        *err = AAR_E_BADF;
+        return -1;
+    }
+    return (int)index;
 }
 
 /* The path of a request: NUL terminated inside the payload. */
@@ -945,7 +958,7 @@ static int32_t serve_list_open(struct aar_serve_files *f,
     int transport_ok = 0;
     int32_t io = 0;
     int32_t err = AAR_OK;
-    int index = slot_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
+    int index = list_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
 
     if (index < 0)
         return err;
@@ -983,7 +996,7 @@ static int32_t serve_list_next(struct aar_serve_files *f,
 {
     const struct aar_serve_dos_ops *d = f->dos;
     int32_t err = AAR_OK;
-    int index = slot_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
+    int index = list_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
     struct aar_serve_info info;
     int transport_ok = 0;
     int32_t io = 0;
@@ -1012,7 +1025,7 @@ static int32_t serve_list_close(struct aar_serve_files *f,
                                 const struct aar_serve_req *req)
 {
     int32_t err = AAR_OK;
-    int index = slot_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
+    int index = list_index((int32_t)req->arg[AAR_A_LIST_ID], &err);
 
     if (index < 0 || !f->list[index])
         return AAR_E_BADF;
@@ -3553,4 +3566,241 @@ void aar_serve_dos_release_abandoned(const struct aar_serve_dos_release_ops *ops
 {
     if (acquired)
         aar_serve_dos_end_or_close(ops);
+}
+
+/* ---- Network: errno, numeric hosts, address records --------------------- */
+
+int32_t aar_serve_net_errno(int32_t e)
+{
+    switch (e) {
+    case AAR_SERVE_BSD_EWOULDBLOCK:
+    case AAR_SERVE_BSD_EINTR:
+        return AAR_E_AGAIN;
+    case AAR_SERVE_BSD_EINPROGRESS:
+        return AAR_E_INPROGRESS;
+    case AAR_SERVE_BSD_EALREADY:
+        return AAR_E_ALREADY;
+    case AAR_SERVE_BSD_EISCONN:
+        return AAR_E_ISCONN;
+    case AAR_SERVE_BSD_ENOTCONN:
+    case AAR_SERVE_BSD_EDESTADDRREQ:
+        return AAR_E_NOTCONN;
+    case AAR_SERVE_BSD_ECONNREFUSED:
+        return AAR_E_CONNREFUSED;
+    case AAR_SERVE_BSD_ECONNRESET:
+    case AAR_SERVE_BSD_ECONNABORTED:
+    case AAR_SERVE_BSD_EPIPE:
+    case AAR_SERVE_BSD_ESHUTDOWN:
+        return AAR_E_CONNRESET;
+    case AAR_SERVE_BSD_EADDRINUSE:
+        return AAR_E_ADDRINUSE;
+    case AAR_SERVE_BSD_EADDRNOTAVAIL:
+        return AAR_E_ADDRNOTAVAIL;
+    case AAR_SERVE_BSD_ENETDOWN:
+    case AAR_SERVE_BSD_ENETUNREACH:
+    case AAR_SERVE_BSD_ENETRESET:
+    case AAR_SERVE_BSD_EHOSTDOWN:
+    case AAR_SERVE_BSD_EHOSTUNREACH:
+        return AAR_E_UNREACH;
+    case AAR_SERVE_BSD_ETIMEDOUT:
+        return AAR_E_TIMEDOUT;
+    case AAR_SERVE_BSD_EPERM:
+    case AAR_SERVE_BSD_EACCES:
+        return AAR_E_ACCES;
+    case AAR_SERVE_BSD_EBADF:
+    case AAR_SERVE_BSD_ENOTSOCK:
+        return AAR_E_BADF;
+    case AAR_SERVE_BSD_ENOMEM:
+    case AAR_SERVE_BSD_ENOBUFS:
+    case AAR_SERVE_BSD_EMFILE:
+        return AAR_E_NOMEM;
+    case AAR_SERVE_BSD_EMSGSIZE:
+        return AAR_E_NOSPC;
+    case AAR_SERVE_BSD_EAFNOSUPPORT:
+    case AAR_SERVE_BSD_EPFNOSUPPORT:
+    case AAR_SERVE_BSD_EPROTONOSUPPORT:
+    case AAR_SERVE_BSD_ESOCKTNOSUPPORT:
+        return AAR_E_NOSYS;
+    case AAR_SERVE_BSD_EINVAL:
+    case AAR_SERVE_BSD_EFAULT:
+    case AAR_SERVE_BSD_EPROTOTYPE:
+    case AAR_SERVE_BSD_ENOPROTOOPT:
+    case AAR_SERVE_BSD_EOPNOTSUPP:
+        return AAR_E_INVAL;
+    default:
+        return AAR_E_IO;
+    }
+}
+
+/* a.b.c.d, each part 1 to 3 decimal digits, no leading zero, at most 255. */
+static int net_ipv4(const char *t, uint8_t out[4])
+{
+    unsigned part;
+
+    for (part = 0; part < 4u; part++) {
+        const char *start = t;
+        unsigned v = 0;
+
+        while (*t >= '0' && *t <= '9') {
+            v = v * 10u + (unsigned)(*t - '0');
+            if (t - start >= 3 || v > 255u)
+                return 0;
+            t++;
+        }
+        if (t == start || (t - start > 1 && *start == '0'))
+            return 0;
+        out[part] = (uint8_t)v;
+        if (part == 3u)
+            return *t == '\0';
+        if (*t != '.')
+            return 0;
+        t++;
+    }
+    return 0;
+}
+
+static int net_hex(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* An IPv6 address, "::" once at most, an IPv4 tail, and %<decimal> as a scope. */
+static int net_ipv6(const char *t, uint8_t out[16], uint32_t *scope)
+{
+    uint16_t words[8];
+    unsigned n = 0, i;
+    int gap = -1;
+    const char *p = t;
+
+    memset(words, 0, sizeof(words));
+    *scope = 0;
+    if (p[0] == ':') {
+        if (p[1] != ':')
+            return 0;
+        gap = 0;
+        p += 2;
+    }
+    while (*p != '\0' && *p != '%') {
+        const char *q = p;
+        unsigned v = 0, digits = 0;
+
+        while (net_hex(*q) >= 0) {
+            v = v * 16u + (unsigned)net_hex(*q);
+            if (++digits > 4u)
+                return 0;
+            q++;
+        }
+        if (digits == 0)
+            return 0;
+        if (*q == '.') {
+            uint8_t v4[4];
+            char tail[16];
+            size_t len = 0;
+
+            while (p[len] != '\0' && p[len] != '%')
+                len++;
+            if (len >= sizeof(tail) || n > 6u)
+                return 0;
+            memcpy(tail, p, len);
+            tail[len] = '\0';
+            if (!net_ipv4(tail, v4))
+                return 0;
+            words[n++] = (uint16_t)((v4[0] << 8) | v4[1]);
+            words[n++] = (uint16_t)((v4[2] << 8) | v4[3]);
+            p += len;
+            break;
+        }
+        if (n >= 8u)
+            return 0;
+        words[n++] = (uint16_t)v;
+        p = q;
+        if (*p == ':') {
+            p++;
+            if (*p == ':') {
+                if (gap >= 0)
+                    return 0;
+                gap = (int)n;
+                p++;
+            } else if (*p == '\0' || *p == '%') {
+                return 0;
+            }
+        } else if (*p != '\0' && *p != '%') {
+            return 0;
+        }
+    }
+    if (gap < 0 ? n != 8u : n > 7u)
+        return 0;
+    if (gap >= 0) {
+        unsigned tail = n - (unsigned)gap;
+
+        for (i = 0; i < tail; i++)
+            words[7u - i] = words[n - 1u - i];
+        for (i = (unsigned)gap; i < 8u - tail; i++)
+            words[i] = 0;
+    }
+    if (*p == '%') {
+        uint32_t id = 0;
+        unsigned digits = 0;
+
+        for (p++; *p >= '0' && *p <= '9'; p++) {
+            if (++digits > 9u)
+                return 0;
+            id = id * 10u + (uint32_t)(*p - '0');
+        }
+        if (digits == 0 || *p != '\0')
+            return 0;
+        *scope = id;
+    }
+    for (i = 0; i < 8u; i++) {
+        out[2u * i] = (uint8_t)(words[i] >> 8);
+        out[2u * i + 1u] = (uint8_t)words[i];
+    }
+    return 1;
+}
+
+int aar_serve_net_numeric(const char *text, aar_sockaddr *out)
+{
+    const char *c;
+    uint8_t ip[16];
+
+    memset(out, 0, sizeof(*out));
+    if (strchr(text, ':')) {
+        if (!net_ipv6(text, ip, &out->scope_id))
+            return -1;
+        out->family = AAR_AF_INET6;
+        memcpy(out->addr, ip, sizeof(ip));
+        return 1;
+    }
+    for (c = text; *c; c++)
+        if ((*c < '0' || *c > '9') && *c != '.')
+            return 0;
+    if (c == text)
+        return 0;
+    if (!net_ipv4(text, ip))
+        return -1;
+    out->family = AAR_AF_INET;
+    memcpy(out->addr, ip, 4);
+    return 1;
+}
+
+void aar_serve_net_addr_get(const uint8_t *rec, aar_sockaddr *out)
+{
+    out->family = aar_get_be16(rec + AAR_NET_ADDR_REC_FAMILY);
+    out->port = aar_get_be16(rec + AAR_NET_ADDR_REC_PORT);
+    out->scope_id = aar_get_be32(rec + AAR_NET_ADDR_REC_SCOPE);
+    memcpy(out->addr, rec + AAR_NET_ADDR_REC_ADDR, sizeof(out->addr));
+}
+
+void aar_serve_net_addr_put(uint8_t *rec, const aar_sockaddr *a)
+{
+    aar_put_be16(rec + AAR_NET_ADDR_REC_FAMILY, a->family);
+    aar_put_be16(rec + AAR_NET_ADDR_REC_PORT, a->port);
+    aar_put_be32(rec + AAR_NET_ADDR_REC_SCOPE, a->scope_id);
+    memcpy(rec + AAR_NET_ADDR_REC_ADDR, a->addr, sizeof(a->addr));
 }

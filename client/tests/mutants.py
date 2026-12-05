@@ -712,6 +712,18 @@ mutant("volume-read-only-not-reported", "volume_info", SC,
        ("vol.read_only ? AAR_VOLF_READONLY : 0u", "0u"))
 mutant("host-libraries-not-closed", "host_libs_close", "client/serve/aar_serve.c",
        ("    host_close_libs(s);\n", ""))
+SN = "client/serve/aar_serve_net.c"
+mutant("network-does-not-require-opt-in", "net_policy", SN,
+       ("if (!(s->cfg.flags & AAR_SERVEF_NET)) {", "if (0) {"),
+       loop_case="test_network_policy")
+mutant("network-waits-keep-the-watchdog-tick", "net_park_recv", SN,
+       ("            us > AAR_SERVE_NET_POLL_US)\n            us = AAR_SERVE_NET_POLL_US;",
+        "            us > AAR_SERVE_NET_POLL_US)\n            (void)us;"),
+       loop_case="test_network_park_recv_timeout_stop")
+mutant("network-closes-keep-the-id-on-error", "net_ids_end", SN,
+       ("    memset(k, 0, sizeof(*k));\n    return r < 0 ? aar_serve_net_errno(-r) : AAR_OK;",
+        "    if (r >= 0)\n        memset(k, 0, sizeof(*k));\n    return r < 0 ? aar_serve_net_errno(-r) : AAR_OK;"),
+       loop_case="test_network_socket_ids_and_end")
 mutant("descriptor-range-unchecked", "serve_core", SC,
        ("if (id < AAR_FD_BASE || id >= AAR_FD_BASE + (int32_t)AAR_SERVE_FD_COUNT) {", "if (id < AAR_FD_BASE) {"))
 mutant("exclusive-create-without-probe", "serve_core", SC,

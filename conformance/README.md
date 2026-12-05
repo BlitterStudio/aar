@@ -174,8 +174,8 @@ the pinned cross compiler and the payloads of both profiles, each checked by
 
 ```
 aar-conf
-a32/conf_<area>.elf       (17 payloads)
-a64/conf_<area>.elf       (17 payloads)
+a32/conf_<area>.elf       (18 payloads)
+a64/conf_<area>.elf       (18 payloads)
 negative/MANIFEST
 negative/a32/*.aarimg
 negative/a64/*.aarimg
@@ -235,6 +235,19 @@ aar-conf DIR=<directory that holds a32 and a64> PROFILE=a32 TO=RAM:conf-a32.txt
 
 The runner returns 0 when the verdict is `CONFORMS` and 10 otherwise. The payloads
 take a few minutes in all; the watchdog and timeout tests take most of it.
+
+### Network group
+
+Run `aar-conf ONLY=C-NET` to check the network group. On the Amiga, these
+tests need a running `bsdsocket.library` stack with IPv4 loopback and a
+`localhost` entry. The payload opens its own sockets on `127.0.0.1`; it does
+not need a second machine or server. The runner enables networking for the
+loopback tests and leaves it off for the policy test.
+
+If the platform does not declare `AAR_GROUP_NET`, the runner reports
+`SKIP group not declared`. A standalone `conf_net` payload also reports
+`SKIP` when the group is absent. To run it with the SDL host runner, use
+`conf_net --headless --net`.
 
 ### Optional ZZ9000 stencil fixture
 

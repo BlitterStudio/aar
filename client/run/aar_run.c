@@ -6,7 +6,7 @@
  * from AARQuery, and the image is checked against it with AARProbeFile before a
  * claim is taken.
  *
- *   aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [args]
+ *   aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
  *   aar-run STATUS
  *   aar-run RELEASE <handle>
  *
@@ -125,6 +125,7 @@ static struct aar_run_settings settings;
 static int doc_first = 1; /* the first WBArg that is a document */
 static BPTR root_lock;
 static int abs_paths;
+static int net;
 static int joy_port0;
 static uint32_t cd32_ports;      /* CD32=<ports>: the ports read as CD32 pads; 0: none */
 static int audio_ahi;
@@ -232,13 +233,13 @@ void __chkabort(void)
 
 static void usage(void)
 {
-    puts("aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [args]\n"
+    puts("aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]\n"
          "aar-run STATUS\n"
          "aar-run RELEASE <handle>\n"
          "Diagnostics: POLL=<us> DISPLAY=<BUFFERS|PAN3|PAN2|SINGLE>\n"
          "Debugging: CRASHLOG=<path> PROFILE=<hz> PROFILEFILE=<path>\n"
          "Run Stack 32768 in this Shell first.\n"
-         "Workbench ToolTypes: APP, ROOT, ABS, MODE, ARGS, JOYPORT0, CD32, AUDIO, MAXMEM, HOSTMEM, WEIGHT,\n"
+         "Workbench ToolTypes: APP, ROOT, ABS, NET, MODE, ARGS, JOYPORT0, CD32, AUDIO, MAXMEM, HOSTMEM, WEIGHT,\n"
          "CRASHLOG, PROFILE, PROFILEFILE.\n"
          "ROOT defaults to the current directory, or the icon directory.");
 }
@@ -373,6 +374,7 @@ static int load_tooltypes(void)
         ok = 0;
     } else {
         abs_paths = settings.abs_paths;
+        net = settings.net;
         joy_port0 = settings.joy_port0;
         cd32_ports = settings.cd32_ports;
         audio_ahi = settings.audio_ahi;
@@ -890,7 +892,13 @@ static int refuse_image(enum aar_run_probe_verdict v, const char *path)
  * and WEIGHT, matched without regard to case. AAR_RUN_ARG_OTHER: not one. */
 static int take_option(const char *arg)
 {
-    int r = aar_run_weight_arg(arg, &weight_value);
+    int r;
+
+    if (aar_run_net_arg(arg)) {
+        net = 1;
+        return AAR_RUN_ARG_TAKEN;
+    }
+    r = aar_run_weight_arg(arg, &weight_value);
 
     if (r != AAR_RUN_ARG_OTHER)
         return r;
@@ -1066,7 +1074,8 @@ static int begin_claim(int *rc)
     }
     claim_open = 1;
     aar_serve_config_default(&cfg);
-    cfg.flags = abs_paths ? AAR_SERVEF_ABS_PATHS : 0UL;
+    cfg.flags = (abs_paths ? AAR_SERVEF_ABS_PATHS : 0UL) |
+                (net ? AAR_SERVEF_NET : 0UL);
     cfg.root = root_lock;
     cfg.screen_mode = settings.have_mode ? settings.mode : 0;
     cfg.screen_title = (CONST_STRPTR)"aar-run";

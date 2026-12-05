@@ -80,6 +80,10 @@ static unsigned long failures;
     X(sha256) X(decompress) X(image_open) X(image_decode)                \
     X(image_close) X(audio_decode_open) X(audio_decode)                  \
     X(audio_decode_close)                                              \
+    X(net_socket) X(net_close) X(net_connect) X(net_bind)                \
+    X(net_listen) X(net_accept) X(net_send) X(net_recv)                  \
+    X(net_shutdown) X(net_name) X(net_set_option) X(net_get_option)     \
+    X(net_poll) X(net_resolve)                                           \
     X(file_read_async) X(file_write_async) X(file_collect)              \
     X(file_request) X(requester) X(display_set_menu)
 
@@ -125,7 +129,7 @@ static void test_table(void)
     API_SLOTS(X)
 #undef X
     CHECK_EQ(index, AAR_API_SLOT_COUNT);
-    CHECK_EQ(AAR_API_SLOT_COUNT, 85);
+    CHECK_EQ(AAR_API_SLOT_COUNT, 99);
     CHECK_EQ(sizeof(aar_api), 16 + AAR_API_SLOT_COUNT * P);
     CHECK_EQ(offsetof(aar_api, size), 0);
     CHECK_EQ(offsetof(aar_api, version), 4);
@@ -153,12 +157,14 @@ static void test_table(void)
     CHECK_EQ(offsetof(aar_api, gl_bind), 16 + 68 * P);
     CHECK_EQ(offsetof(aar_api, sha256), 16 + 71 * P);
     CHECK_EQ(offsetof(aar_api, audio_decode_close), 16 + 78 * P);
-    CHECK_EQ(offsetof(aar_api, file_read_async), 16 + 79 * P);
-    CHECK_EQ(offsetof(aar_api, file_write_async), 16 + 80 * P);
-    CHECK_EQ(offsetof(aar_api, file_collect), 16 + 81 * P);
-    CHECK_EQ(offsetof(aar_api, file_request), 16 + 82 * P);
-    CHECK_EQ(offsetof(aar_api, requester), 16 + 83 * P);
-    CHECK_EQ(offsetof(aar_api, display_set_menu), 16 + 84 * P);
+    CHECK_EQ(offsetof(aar_api, net_socket), 16 + 79 * P);
+    CHECK_EQ(offsetof(aar_api, net_resolve), 16 + 92 * P);
+    CHECK_EQ(offsetof(aar_api, file_read_async), 16 + 93 * P);
+    CHECK_EQ(offsetof(aar_api, file_write_async), 16 + 94 * P);
+    CHECK_EQ(offsetof(aar_api, file_collect), 16 + 95 * P);
+    CHECK_EQ(offsetof(aar_api, file_request), 16 + 96 * P);
+    CHECK_EQ(offsetof(aar_api, requester), 16 + 97 * P);
+    CHECK_EQ(offsetof(aar_api, display_set_menu), 16 + 98 * P);
 
     /* AAR_API_COVERS gates on size. */
     {
@@ -277,7 +283,8 @@ static void test_structures(void)
     CHECK_EQ(offsetof(aar_info, shared_limit), 48);
     CHECK_EQ(offsetof(aar_info, shared_used), 56);
     CHECK_EQ(offsetof(aar_info, max_files), 64);
-    CHECK_EQ(offsetof(aar_info, reserved), 68);
+    CHECK_EQ(offsetof(aar_info, max_sockets), 68);
+    CHECK_EQ(offsetof(aar_info, reserved), 72);
 
     CHECK_EQ(sizeof(aar_heap_info), 24);
     CHECK_EQ(offsetof(aar_heap_info, committed), 0);
@@ -405,6 +412,16 @@ static void test_structures(void)
     CHECK_EQ(offsetof(aar_audio_decode_result, rate), 8);
     CHECK_EQ(offsetof(aar_audio_decode_result, channels), 12);
 
+    CHECK_EQ(sizeof(aar_sockaddr), 24);
+    CHECK_EQ(offsetof(aar_sockaddr, family), 0);
+    CHECK_EQ(offsetof(aar_sockaddr, port), 2);
+    CHECK_EQ(offsetof(aar_sockaddr, scope_id), 4);
+    CHECK_EQ(offsetof(aar_sockaddr, addr), 8);
+    CHECK_EQ(sizeof(aar_pollfd), 8);
+    CHECK_EQ(offsetof(aar_pollfd, id), 0);
+    CHECK_EQ(offsetof(aar_pollfd, events), 4);
+    CHECK_EQ(offsetof(aar_pollfd, revents), 6);
+
     /* ZZ9000 extension table. */
     CHECK_EQ(offsetof(aar_ext_zz9000, size), 0);
     CHECK_EQ(offsetof(aar_ext_zz9000, reserved), 4);
@@ -432,14 +449,14 @@ static void test_structures(void)
         CHECK_EQ(sizeof(aar_audio), 40);
         CHECK_EQ(sizeof(aar_image_params), 32);
         CHECK_EQ(sizeof(aar_pointer), 32);
-        CHECK_EQ(sizeof(aar_api), 16 + 85 * 8);
+        CHECK_EQ(sizeof(aar_api), 16 + 99 * 8);
         CHECK_EQ(sizeof(aar_gl), 8 + 127 * 8);
     } else {
         CHECK_EQ(sizeof(aar_surface), 40);
         CHECK_EQ(sizeof(aar_audio), 28);
         CHECK_EQ(sizeof(aar_image_params), 28);
         CHECK_EQ(sizeof(aar_pointer), 28);
-        CHECK_EQ(sizeof(aar_api), 16 + 85 * 4);
+        CHECK_EQ(sizeof(aar_api), 16 + 99 * 4);
         CHECK_EQ(sizeof(aar_gl), 8 + 127 * 4);
 #if defined(__arm__)
         CHECK_EQ(sizeof(aar_shared), 24);
@@ -482,6 +499,17 @@ static void test_constants(void)
     CHECK_EQ(AAR_E_STALE, -16);
     CHECK_EQ(AAR_E_OWNER, -17);
     CHECK_EQ(AAR_E_VERSION, -18);
+    CHECK_EQ(AAR_E_AGAIN, -19);
+    CHECK_EQ(AAR_E_INPROGRESS, -20);
+    CHECK_EQ(AAR_E_ALREADY, -21);
+    CHECK_EQ(AAR_E_ISCONN, -22);
+    CHECK_EQ(AAR_E_NOTCONN, -23);
+    CHECK_EQ(AAR_E_CONNREFUSED, -24);
+    CHECK_EQ(AAR_E_CONNRESET, -25);
+    CHECK_EQ(AAR_E_ADDRINUSE, -26);
+    CHECK_EQ(AAR_E_ADDRNOTAVAIL, -27);
+    CHECK_EQ(AAR_E_UNREACH, -28);
+    CHECK_EQ(AAR_E_NOHOST, -29);
 
     CHECK_EQ(AAR_REASON_MEMORY, 1);
     CHECK_EQ(AAR_REASON_TABLES, 2);
@@ -522,6 +550,8 @@ static void test_constants(void)
     CHECK_EQ(AAR_GROUP_AUDIO, 4);
     CHECK_EQ(AAR_GROUP_GL, 8);
     CHECK_EQ(AAR_GROUP_SERVICES, 16);
+    CHECK_EQ(AAR_GROUP_NET, 32);
+    CHECK_EQ(AAR_GROUPS_DEFINED, 0x3Fu);
     CHECK_EQ(AAR_GROUPS_EXPERIMENTAL, 0xF0000000u);
 
     CHECK_EQ(AAR_EV_KEY_DOWN, 1);

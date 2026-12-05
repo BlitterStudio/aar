@@ -18,11 +18,14 @@
 #   AAR_SYSROOT_A64    build_pic_newlib.sh and build_pic_libstdcxx.sh; the one
 #                      for the profile is needed unless AAR_FREESTANDING=1
 #   AAR_FREESTANDING=1 build without newlib. crt0 calls aar_exit, libaar
-#                      leaves out syscalls.c and malloc, the link takes -lgcc
+#                      leaves out syscalls.c, sockets.c and malloc, the link takes -lgcc
 #                      but no -lc or -lm, and the build fails if the link map
 #                      holds an archive other than libaar.a and libgcc.a. No
 #                      sysroot is needed in that mode. C++ sources are refused:
 #                      the C++ runtime needs newlib.
+#                      A build with newlib also puts libaar/posix on the include
+#                      path: the POSIX socket headers (sys/socket.h, netinet/in.h,
+#                      arpa/inet.h, netdb.h, poll.h, sys/ioctl.h) that newlib lacks.
 #   AAR_CXX_EXCEPTIONS 1 (default) compiles C++ with -fexceptions and keeps the
 #                      unwind tables in the image, so throw and catch work. 0
 #                      compiles with -fno-exceptions and no unwind tables.
@@ -113,13 +116,17 @@ AAR_EXTRA_LDLIBS := $(LDLIBS)
 
 ifeq ($(AAR_FREESTANDING),1)
 AAR_MODE_DEFS := -DAAR_FREESTANDING=1
+else
+# The POSIX socket headers that newlib lacks; a freestanding build has no libc
+# and no sockets, and does not see them.
+AAR_POSIX_INC := -I$(AAR_SDK)/libaar/posix
 endif
 # -ffp-contract=off keeps a multiply and an add separate, so results do not
 # depend on whether the profile has a fused instruction (A64 always has).
 AAR_APP_CFLAGS := $(AAR_PROFILE_FLAGS) -fPIE -O2 -fno-strict-aliasing \
 	-ffunction-sections -fdata-sections -fno-exceptions \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffp-contract=off \
-	-Wall -Wextra -Werror -std=c11 -I$(AAR_SDK)/include \
+	-Wall -Wextra -Werror -std=c11 -I$(AAR_SDK)/include $(AAR_POSIX_INC) \
 	$(AAR_MODE_DEFS) $(AAR_EXTRA_CFLAGS)
 AAR_LIB_CFLAGS := $(AAR_APP_CFLAGS) -I$(AAR_SDK)/libaar/src
 # C++ gets the same profile and code-generation flags. Exceptions are on by
@@ -134,7 +141,7 @@ endif
 AAR_APP_CXXFLAGS := $(AAR_PROFILE_FLAGS) -fPIE -O2 -fno-strict-aliasing \
 	-ffunction-sections -fdata-sections $(AAR_CXX_EH_FLAGS) \
 	-ffp-contract=off -Wall -Wextra -Werror -std=c++17 \
-	-I$(AAR_SDK)/include $(AAR_MODE_DEFS) $(AAR_EXTRA_CXXFLAGS)
+	-I$(AAR_SDK)/include $(AAR_POSIX_INC) $(AAR_MODE_DEFS) $(AAR_EXTRA_CXXFLAGS)
 AAR_DEPFLAGS := -MMD -MP
 AAR_ELF := $(BUILD)/$(APP).elf
 AAR_MAP := $(BUILD)/$(APP).map
@@ -162,7 +169,8 @@ OBJ := $(BUILD)/obj/$(APP)/libc$(if $(filter 0,$(AAR_CXX_EXCEPTIONS)),-noexc)
 # the app, libstdc++ and newlib, to them, so newlib's getenv.o and getenv_r.o
 # are never extracted and archive order cannot pick the definition.
 AAR_LDFLAGS += -L$(AAR_SYSROOT_LIBDIR) -Wl,--wrap=getenv -Wl,--wrap=_getenv_r
-LIB_OBJS := $(OBJ)/libaar/aar.o $(OBJ)/libaar/gl.o $(OBJ)/libaar/syscalls.o
+LIB_OBJS := $(OBJ)/libaar/aar.o $(OBJ)/libaar/gl.o $(OBJ)/libaar/syscalls.o \
+	$(OBJ)/libaar/sockets.o
 ifneq ($(strip $(AAR_CXX_SRCS)),)
 # The C++ runtime comes before libc and libgcc, and libgcc_eh before libgcc. The
 # libaar support object is linked as an object so its constructor is always in.

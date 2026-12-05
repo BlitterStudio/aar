@@ -23,6 +23,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include "../../libaar/tests/net_fake.h"
 
 static int info_calls;
 static int publish_calls;
@@ -459,10 +460,49 @@ static void test_mem_routines(void)
     assert(aarfs_memcmp(a, b, 32) > 0);
 }
 
+static void test_net(void)
+{
+    aar_api api;
+    aar_sockaddr addr;
+    aar_pollfd fd = { .id = TEST_SOCKET, .events = AAR_POLL_IN };
+    uint32_t n;
+    char buf[4];
+
+    reset(&api);
+    assert(aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0) == AAR_E_NOSYS);
+    install_test_net(&api);
+    api.size = offsetof(aar_api, net_socket);
+    assert(aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0) == AAR_E_NOSYS);
+    api.size = sizeof api;
+    assert(aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0) == TEST_SOCKET);
+    assert(aar_net_connect(TEST_SOCKET, &test_v4) == AAR_OK);
+    assert(aar_net_bind(TEST_SOCKET, &test_v6) == AAR_OK);
+    assert(aar_net_listen(TEST_SOCKET, 7) == AAR_OK);
+    assert(aar_net_accept(TEST_SOCKET, &addr) == TEST_PEER && addr.port == 8080);
+    assert(aar_net_send(TEST_PEER, "abc", 3, AAR_NETF_DONTWAIT, &test_v4, &n) ==
+           AAR_OK && n == 2);
+    assert(aar_net_recv(TEST_PEER, buf, sizeof buf, AAR_NETF_PEEK, &addr, &n) ==
+           AAR_OK && n == 2 && memcmp(buf, "xy", 2) == 0 && addr.port == 8080);
+    assert(aar_net_shutdown(TEST_PEER, AAR_SHUT_WR) == AAR_OK);
+    assert(aar_net_name(TEST_PEER, AAR_NAME_LOCAL, &addr) == AAR_OK &&
+           addr.family == AAR_AF_INET6 && addr.scope_id == 5);
+    assert(aar_net_set_option(TEST_SOCKET, AAR_TCP_NODELAY, 1) == AAR_OK);
+    assert(aar_net_get_option(TEST_SOCKET, AAR_TCP_NODELAY, &n) == AAR_OK && n == 1);
+    assert(aar_net_poll(&fd, 1, 37, &n) == AAR_OK && n == 1 &&
+           fd.revents == AAR_POLL_IN && test_poll_timeout == 37);
+    api.size = offsetof(aar_api, net_resolve);
+    assert(aar_net_resolve("example.test", AAR_AF_INET, &addr, 1, &n) == AAR_E_NOSYS);
+    api.size = sizeof api;
+    assert(aar_net_resolve("example.test", AAR_AF_INET6, &addr, 1, &n) == AAR_OK &&
+           n == 1 && addr.family == AAR_AF_INET6 && addr.port == 0);
+    assert(aar_net_close(TEST_PEER) == AAR_OK && aar_net_close(TEST_SOCKET) == AAR_OK);
+}
+
 int main(void)
 {
     test_missing_slots();
     test_size_gate();
+    test_net();
     test_requester();
     test_display_set_menu();
     test_publish_and_acquire();

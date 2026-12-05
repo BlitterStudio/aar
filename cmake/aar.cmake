@@ -111,6 +111,7 @@ function(aar_add_executable name)
       "${AAR_SDK}/libaar/src/aar.c"
       "${AAR_SDK}/libaar/src/gl.c"
       "${AAR_SDK}/libaar/src/syscalls.c"
+      "${AAR_SDK}/libaar/src/sockets.c"
       ${cxx_support}
       ${AA_SOURCES})
     # syscalls.c defines getenv and _getenv_r as __wrap_getenv and
@@ -146,6 +147,11 @@ function(aar_add_executable name)
   target_include_directories(${name} PRIVATE
     "${AAR_SDK}/include"
     "${AAR_SDK}/libaar/src")
+  if(NOT freestanding)
+    # The POSIX socket headers that newlib lacks. A freestanding target has
+    # no libc and no sockets, and does not see them.
+    target_include_directories(${name} PRIVATE "${AAR_SDK}/libaar/posix")
+  endif()
   add_custom_command(TARGET ${name} POST_BUILD
     COMMAND ${PYTHON} "${AAR_SDK}/tools/aar-check" --profile ${AAR_PROFILE}
             "$<TARGET_FILE:${name}>"

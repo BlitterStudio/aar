@@ -729,6 +729,11 @@ def check_contract(exe):
             fh.write("key down 0x22 8\nbreak 4\nlowmem\n")
         proc = run(exe, ["--headless", "--input", script, "--", "input"])
         expect_ok(proc)
+        # Network policy and descriptor separation with the real runner.
+        proc = run(exe, ["--headless", "--no-gl", "--", "netoff"])
+        expect_ok(proc)
+        proc = run(exe, ["--headless", "--no-gl", "--net", "--root", root, "--", "net"])
+        expect_ok(proc)
     with tempfile.TemporaryDirectory() as cwd:
         with open(os.path.join(cwd, "vol:data"), "wb") as fh:
             fh.write(b"abs-ok")

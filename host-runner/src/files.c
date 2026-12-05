@@ -1443,12 +1443,12 @@ static int api_file_truncate(int fd, uint64_t size)
     int ix = slot_of(fd);
     int rc;
 
-    if (ix >= 0 && file_slot_busy(ix))
+    if (ix < 0 || !fds[ix].used)
+        return AAR_E_BADF;
+    if (file_slot_busy(ix))
         return AAR_E_BUSY;
     if (host_stop_requested())
         return AAR_E_ACCES;
-    if (ix < 0 || !fds[ix].used)
-        return AAR_E_BADF;
     if (!(fds[ix].access & AAR_FILE_WRITE))
         return AAR_E_BADF;
     if (size > (uint64_t)INT64_MAX)

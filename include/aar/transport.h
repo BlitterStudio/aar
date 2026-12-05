@@ -419,6 +419,29 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 #define AAR_OP_CLIP_READ       0x58u /* arg: UNIT, TYPE, OFFSET (byte offset into the clip); buf is the room; out: SIZE (full clip size), COUNT (bytes written) */
 #define AAR_OP_CLIP_WRITE      0x59u /* arg: UNIT, TYPE, OFFSET, TOTAL; bytes in buf; entry flags: AAR_CLIPF_LAST on the final chunk; out: COUNT taken */
 
+/* Network, AAR_GROUP_NET (spec 8.9). The runtime chooses socket ids from the
+ * id space of its open files. An address travels as one AAR_NET_ADDR_REC_BYTES
+ * record in buf. The client keeps every native socket non-blocking: it
+ * replies to a request that must wait (the socket's AAR_SO_NONBLOCK is clear
+ * and AAR_NETF_DONTWAIT is not in FLAGS) when the socket is ready, when the
+ * socket's timeout option expires, or with AAR_E_IO when the app is stopped,
+ * and keeps serving everything else meanwhile. The runtime parks these
+ * requests without a timeout of its own. */
+#define AAR_OP_NET_SOCKET      0x60u /* arg: ID, FAMILY, TYPE, SOCK_FLAGS (AAR_SOCKF_*) */
+#define AAR_OP_NET_CLOSE       0x61u /* arg: ID */
+#define AAR_OP_NET_CONNECT     0x62u /* arg: ID; address record in buf */
+#define AAR_OP_NET_BIND        0x63u /* arg: ID; address record in buf */
+#define AAR_OP_NET_LISTEN      0x64u /* arg: ID, BACKLOG */
+#define AAR_OP_NET_ACCEPT      0x65u /* arg: ID, NEW_ID (the runtime's id for the accepted socket); the peer's address record goes to buf */
+#define AAR_OP_NET_SEND        0x66u /* arg: ID, LEN, FLAGS (AAR_NETF_*); bytes in buf, after an address record with AAR_NET_ENTRY_ADDR; out: COUNT */
+#define AAR_OP_NET_RECV        0x67u /* arg: ID, LEN, FLAGS (AAR_NETF_*); bytes to buf, after the sender's address record with AAR_NET_ENTRY_ADDR; out: COUNT */
+#define AAR_OP_NET_SHUTDOWN    0x68u /* arg: ID, HOW (AAR_SHUT_*) */
+#define AAR_OP_NET_NAME        0x69u /* arg: ID, WHICH (AAR_NAME_*); address record to buf */
+#define AAR_OP_NET_SET_OPTION  0x6Au /* arg: ID, OPTION, VALUE */
+#define AAR_OP_NET_GET_OPTION  0x6Bu /* arg: ID, OPTION; out: VALUE */
+#define AAR_OP_NET_POLL        0x6Cu /* arg: COUNT, TIMEOUT_US; poll records in buf, revents written back; out: COUNT ready */
+#define AAR_OP_NET_RESOLVE     0x6Du /* arg: FAMILY (0: any), MAX; host name in buf, NUL-terminated; address records written to buf from offset 0; out: COUNT */
+
 /* Argument and result word indices (into arg[] and out[]). A_ is a request
  * argument, R_ is a completion result. 64-bit values are _HI then _LO. */
 #define AAR_A_FILE_OPEN_FD     0u
@@ -538,6 +561,40 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 #define AAR_R_CLIP_READ_COUNT  1u /* bytes written to buf */
 #define AAR_R_CLIP_WRITE_COUNT 0u /* bytes taken */
 #define AAR_CLIPF_LAST (1u << 0)  /* entry flags of CLIP_WRITE: the final chunk */
+
+/* Network. ID is AAR_A_NET_ID for every op that names a socket. */
+#define AAR_A_NET_ID           0u
+#define AAR_A_NET_FAMILY       1u /* SOCKET: AAR_AF_* */
+#define AAR_A_NET_TYPE         2u /* SOCKET: AAR_SOCK_* */
+#define AAR_A_NET_SOCK_FLAGS   3u /* SOCKET: AAR_SOCKF_* */
+#define AAR_A_NET_BACKLOG      1u /* LISTEN */
+#define AAR_A_NET_NEW_ID       1u /* ACCEPT */
+#define AAR_A_NET_LEN          1u /* SEND, RECV: data bytes, excluding an address record */
+#define AAR_A_NET_FLAGS        2u /* SEND, RECV: AAR_NETF_* */
+#define AAR_A_NET_HOW          1u /* SHUTDOWN */
+#define AAR_A_NET_WHICH        1u /* NAME */
+#define AAR_A_NET_OPTION       1u /* SET_OPTION, GET_OPTION */
+#define AAR_A_NET_VALUE        2u /* SET_OPTION */
+#define AAR_A_NET_POLL_COUNT   0u /* POLL: 0..AAR_NET_POLL_MAX records; no buffer when 0 */
+#define AAR_A_NET_POLL_TIMEOUT_US 1u /* POLL: 0 tests, AAR_NET_WAIT_FOREVER waits without a limit */
+#define AAR_A_NET_RESOLVE_FAMILY 0u /* RESOLVE: AAR_AF_*, 0 for any */
+#define AAR_A_NET_RESOLVE_MAX  1u /* RESOLVE: room for records, 1..AAR_NET_RESOLVE_MAX */
+#define AAR_R_NET_COUNT        0u /* SEND, RECV: data bytes; POLL: records with nonzero revents; RESOLVE: records */
+#define AAR_R_NET_VALUE        0u /* GET_OPTION; AAR_SO_ERROR is an int32 AAR_E_* code */
+#define AAR_NET_ENTRY_ADDR     (1u << 0) /* SEND, RECV entry flag: buf starts with an address record */
+
+/* An address record, big-endian: family (u16, AAR_AF_*), port (u16), scope
+ * id (u32), then 16 address bytes in network order (AAR_AF_INET: 4 bytes and
+ * 12 zero bytes). A poll record: id (int32), events (u16), revents (u16). */
+#define AAR_NET_ADDR_REC_BYTES    24u
+#define AAR_NET_ADDR_REC_FAMILY   0u
+#define AAR_NET_ADDR_REC_PORT     2u
+#define AAR_NET_ADDR_REC_SCOPE    4u
+#define AAR_NET_ADDR_REC_ADDR     8u
+#define AAR_NET_POLL_REC_BYTES    8u
+#define AAR_NET_POLL_REC_ID       0u
+#define AAR_NET_POLL_REC_EVENTS   4u
+#define AAR_NET_POLL_REC_REVENTS  6u
 
 /*
  * Chunking: the runtime moves a clip in as many requests as its staging buffer

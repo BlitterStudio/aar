@@ -51,10 +51,11 @@ calls `aar_main`.
   is absent or NULL.
 - An app has one thread. No call is reentrant and no call takes variable
   arguments. A call that parks (files, requesters, console, display flip,
-  `aar_msg_wait`) returns when the work completes, on stop (`AAR_E_IO`), or on
-  its own timeout if it has one. Native requesters have no timeout. A sleep
-  is also ended by a stop, but it has no return value. Nothing calls back
-  into the app.
+  `aar_msg_wait`, network calls that wait) returns when the work completes,
+  on stop (`AAR_E_IO`), or on its own timeout if it has one. Native
+  requesters have no timeout, and the runtime sets none for a network call
+  (a socket has timeout options of its own). A sleep is also ended by a
+  stop, but it has no return value. Nothing calls back into the app.
 - Structures are plain C structures with fixed-width integers. Where a
   structure has pointers, they come last, so every fixed-width field has
   the same offset on A32 and A64.
@@ -161,7 +162,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_NOMEM
 
-`-3`. Memory, a quota, a table or a session limit is exhausted: the private heap pool or cap, the shared limit, the open file or list table (`aar_info.max_files`), or the decode sessions of one kind (`AAR_MIN_DECODE_SESSIONS`). `aar_alloc` reports this as a NULL pointer, not as this code.
+`-3`. Memory, a quota, a table or a session limit is exhausted: the private heap pool or cap, the shared limit, the open file or list table (`aar_info.max_files`), the open sockets (`aar_info.max_sockets`) or the native sockets of the client, or the decode sessions of one kind (`AAR_MIN_DECODE_SESSIONS`). `aar_alloc` reports this as a NULL pointer, not as this code.
 
 ### AAR_E_BUSY
 
@@ -173,15 +174,15 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_ACCES
 
-`-6`. The client's path policy refused the call: a relative path that leaves the root, or a path with a volume or assign prefix when the client did not allow it.
+`-6`. The client's policy refused the call: a relative path that leaves the root, a path with a volume or assign prefix when the client did not allow it, or any network call when the client does not give the app network access.
 
 ### AAR_E_NOSYS
 
-`-7`. The slot is absent or NULL, the client does not serve the operation, the codec, algorithm or format is not implemented, or CLUT8 was requested and the display has no `AAR_DISPCAP_CLUT8`.
+`-7`. The slot is absent or NULL, the client does not serve the operation, the codec, algorithm or format is not implemented, CLUT8 was requested and the display has no `AAR_DISPCAP_CLUT8`, or the client's network stack cannot serve the socket family or type.
 
 ### AAR_E_TIMEDOUT
 
-`-8`. A file or directory call waited 30 seconds for the client (native requesters have no timeout). The runtime retires that request before returning, so a late reply cannot satisfy a later call, and the file or list id is not reused for the rest of the app's life. `aar_msg_wait` also returns it when its timeout passes with no message queued.
+`-8`. A file or directory call waited 30 seconds for the client (native requesters have no timeout). The runtime retires that request before returning, so a late reply cannot satisfy a later call, and the file or list id is not reused for the rest of the app's life. `aar_msg_wait` also returns it when its timeout passes with no message queued. A network call returns it when a connect reaches its send timeout (`AAR_SO_SNDTIMEO_MS`) or the connection attempt times out, and `aar_net_resolve` returns it for a temporary name service failure. The runtime sets no 30 second limit on network calls.
 
 ### AAR_E_FAULT
 
@@ -197,7 +198,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_BADF
 
-`-12`. The file or list id is not open or was never issued, or it was opened for a direction the call does not use: `aar_file_write` through an id opened without `AAR_FILE_WRITE`, or `aar_file_read` through an id opened without `AAR_FILE_READ`.
+`-12`. The file or list id is not open or was never issued, or it was opened for a direction the call does not use: `aar_file_write` through an id opened without `AAR_FILE_WRITE`, or `aar_file_read` through an id opened without `AAR_FILE_READ`. An `aar_file_*` call on a socket id, and an `aar_net_*` call on a file id or on an id that is not an open socket, return it too.
 
 ### AAR_E_PROFILE
 
@@ -226,6 +227,50 @@ ticket is not current. A request that names it changes nothing.
 minor outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
 Returned by probe and load, not by app table calls. An unknown note format
 (`note_version`) remains `AAR_E_INVAL`.
+
+### AAR_E_AGAIN
+
+`-19`. A network call would wait and the socket has `AAR_SO_NONBLOCK` set or the call passes `AAR_NETF_DONTWAIT`, or a receive, accept or send reached the timeout of its socket (`AAR_SO_RCVTIMEO_MS`, `AAR_SO_SNDTIMEO_MS`). Minimum minor: 6.
+
+### AAR_E_INPROGRESS
+
+`-20`. A non-blocking connect is pending. Read the result with `AAR_SO_ERROR` once `aar_net_poll` reports `AAR_POLL_OUT`. Minimum minor: 6.
+
+### AAR_E_ALREADY
+
+`-21`. A connect is already in progress on the socket. Minimum minor: 6.
+
+### AAR_E_ISCONN
+
+`-22`. The socket is already connected. Minimum minor: 6.
+
+### AAR_E_NOTCONN
+
+`-23`. The socket is not connected. Minimum minor: 6.
+
+### AAR_E_CONNREFUSED
+
+`-24`. The peer refused the connection. Minimum minor: 6.
+
+### AAR_E_CONNRESET
+
+`-25`. The connection was reset or aborted, or a stream socket was written to after the peer reset or closed it. Minimum minor: 6.
+
+### AAR_E_ADDRINUSE
+
+`-26`. The local address is in use. Minimum minor: 6.
+
+### AAR_E_ADDRNOTAVAIL
+
+`-27`. The address is not available on this host. Minimum minor: 6.
+
+### AAR_E_UNREACH
+
+`-28`. The network or the host is unreachable, or the network is down. Minimum minor: 6.
+
+### AAR_E_NOHOST
+
+`-29`. Name resolution found no such host. Minimum minor: 6.
 
 ### Admission refusal reasons
 
@@ -491,13 +536,17 @@ call that needs it.
 
 `(1u << 4)`. Hashing, decompression, and image and audio decode sessions.
 
+### AAR_GROUP_NET
+
+`(1u << 5)`. Stream and datagram sockets, polling and name resolution: the `aar_net_*` calls. Optional, and the client can still refuse the calls by policy. Minimum minor: 6.
+
 ### AAR_GROUPS_DEFINED
 
-`0x0000001Fu`. Every group bit this version defines.
+`0x0000003Fu`. Every group bit this version defines.
 
 ### AAR_GROUPS_EXPERIMENTAL
 
-`0xF0000000u`. Bits 28 to 31, for experiments of a platform. Bits 5 to 27 are reserved for later versions of the standard. A platform must not set them.
+`0xF0000000u`. Bits 28 to 31, for experiments of a platform. Bits 6 to 27 are reserved for later versions of the standard. A platform must not set them.
 
 ## Limits the standard fixes
 
@@ -589,7 +638,8 @@ typedef struct aar_info {
     uint64_t shared_limit;
     uint64_t shared_used;
     uint32_t max_files;
-    uint32_t reserved[5];
+    uint32_t max_sockets;
+    uint32_t reserved[4];
 } aar_info;
 ```
 
@@ -613,7 +663,7 @@ know stays 0. 88 bytes on both profiles.
 | `cpu_features` | `AAR_CPU_A32_*` or `AAR_CPU_A64_*` for the profile. |
 | `shared_limit` | Bytes of shared buffers this app may hold. |
 | `shared_used` | Bytes of shared buffers in use, including the runtime's service buffers. |
-| `max_files` | Open files, and separately lists, at least 16. |
+| `max_sockets` | Open sockets, at least 16 (`AAR_MIN_SOCKETS`) with `AAR_GROUP_NET`; 0 without it. |
 | `reserved` | Zero. |
 
 ### aar_heap_info
@@ -1019,6 +1069,38 @@ typedef struct aar_audio_decode_result {
 PCM buffer holds `frames_written * 2` samples. `rate` and `channels` stay 0
 until the codec has parsed a header. 16 bytes.
 
+### aar_sockaddr
+
+```c
+typedef struct aar_sockaddr {
+    uint16_t family;
+    uint16_t port;
+    uint32_t scope_id;
+    uint8_t  addr[16];
+} aar_sockaddr;
+```
+
+One socket address, 24 bytes on both profiles. `family` is `AAR_AF_INET` or
+`AAR_AF_INET6`. `port` is in host byte order. `addr` is in network byte order:
+`AAR_AF_INET` uses `addr[0]` to `addr[3]` and leaves the rest zero.
+`scope_id` names the interface of a link-local `AAR_AF_INET6` address and is 0
+otherwise. On the transport it is a 24-byte big-endian record
+([transport.md](transport.md)). Minimum minor: 6.
+
+### aar_pollfd
+
+```c
+typedef struct aar_pollfd {
+    int32_t  id;
+    uint16_t events;
+    uint16_t revents;
+} aar_pollfd;
+```
+
+One record of `aar_net_poll`, 8 bytes. `id` is a socket id; a negative id is
+skipped and its `revents` set to 0. `events` holds `AAR_POLL_IN`,
+`AAR_POLL_OUT` or both. `aar_net_poll` writes `revents`. Minimum minor: 6.
+
 ### aar_api
 
 The function table, described under [How an app reaches the
@@ -1045,12 +1127,15 @@ runtime](#how-an-app-reaches-the-runtime). The slot order is fixed until 1.0:
    `display_present_poll`), audio (`audio_open`,
    `audio_close`, `audio_stats`), GL (`gl_bind`, `gl_swap`, `gl_unbind`),
    services (`sha256`, `decompress`, `image_open`, `image_decode`,
-   `image_close`, `audio_decode_open`, `audio_decode`, `audio_decode_close`).
+   `image_close`, `audio_decode_open`, `audio_decode`, `audio_decode_close`),
+   net (`net_socket`, `net_close`, `net_connect`, `net_bind`, `net_listen`,
+   `net_accept`, `net_send`, `net_recv`, `net_shutdown`, `net_name`,
+   `net_set_option`, `net_get_option`, `net_poll`, `net_resolve`).
 5. Optional async files: `file_read_async`, `file_write_async`, `file_collect`.
 6. Optional native requesters: `file_request`, `requester`.
-7. Optional native menu: `display_set_menu` (zero-based slot 84).
+7. Optional native menu: `display_set_menu` (zero-based slot 98).
 
-The table has 85 pointer slots after the header. The table is const and apps
+The table has 99 pointer slots after the header. The table is const and apps
 must not write to it. A wrapper has the slot's name with an `aar_` prefix, except
 that a slot whose name is a type name gets a `get`: `aar_get_info`,
 `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`,
@@ -1076,7 +1161,7 @@ structures.
 
 ### AAR_API_SLOT_COUNT
 
-`85u`. The number of pointer slots in `aar_api` after the 16-byte header.
+`99u`. The number of pointer slots in `aar_api` after the 16-byte header.
 
 ### AAR_API_CORE_SLOT_COUNT
 
@@ -3216,6 +3301,451 @@ the codec has parsed a header.
 ### AAR_AUDIO_DECODE_DRAIN
 
 `(1u << 1)`. Emit buffered PCM without requiring more input. FLAC and Vorbis only; illegal on MP3. Combine with `AAR_AUDIO_DECODE_EOF` only if both are intended.
+
+## Network group
+
+Requires `AAR_GROUP_NET`. The calls give an app stream (TCP) and datagram
+(UDP) sockets over IPv4 and IPv6 through the network stack of the client.
+The group is optional: a runtime that sets the bit implements all fourteen
+slots and reports `aar_info.max_sockets` of at least `AAR_MIN_SOCKETS`;
+without the group `max_sockets` is 0. The rules that every call shares are
+in [spec 8.9](../spec/aar.md#89-network-aar_group_net).
+
+- A socket id comes from the same id space as the file ids, from
+  `AAR_FD_BASE` up, so an id never names a file and a socket at once. An
+  `aar_file_*` call on a socket id, and an `aar_net_*` call on a file id,
+  return `AAR_E_BADF`.
+- The client may refuse any network call with `AAR_E_ACCES`, and a client
+  that does not serve the group answers `AAR_E_NOSYS`. The reference client
+  refuses every network call unless it was started with network access
+  (`AAR_SERVEF_NET` in `aar_serve`, the `NET` switch of `aar-run`; see
+  [aar-serve-api.md](aar-serve-api.md) and the [aar-run
+  manual](../client/run/README.md)). An app treats `AAR_E_ACCES` from
+  `aar_net_socket` as "no network".
+- A call that would wait parks the app, unless the socket has
+  `AAR_SO_NONBLOCK` set or the call passes `AAR_NETF_DONTWAIT` (send and
+  receive). It then returns `AAR_E_AGAIN`, or `AAR_E_INPROGRESS` for a
+  pending connect. A parked call ends when the socket is ready, when the
+  socket's timeout expires (`AAR_SO_RCVTIMEO_MS` for receive and accept,
+  `AAR_SO_SNDTIMEO_MS` for send and connect), or on stop with `AAR_E_IO`.
+  The runtime adds no timeout of its own, unlike the 30 seconds of a file
+  call, and the client goes on serving the display, input and audio while
+  the call waits.
+- A new socket, and an accepted one, starts with `AAR_SO_NONBLOCK` 0, unless
+  `aar_net_socket` was given `AAR_SOCKF_NONBLOCK`.
+- When the app ends, or its claim is released, the client closes every
+  socket of the app.
+- Every call below has the gate `AAR_GROUP_NET` set in `groups` and
+  `AAR_API_COVERS(api, <slot>)`, and the minimum minor is 6.
+
+An app that fetches a page, with calls that park:
+
+```c
+static const char req[] = "GET / HTTP/1.0\r\n\r\n";
+aar_sockaddr addr;
+char buf[512];
+uint32_t n, got;
+int s;
+
+if (aar_net_resolve("example.org", AAR_AF_INET, &addr, 1, &n) != AAR_OK || n == 0)
+    return;
+addr.port = 80;
+s = aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0);
+if (s < 0)
+    return;                      /* for example AAR_E_ACCES: no network access */
+if (aar_net_connect(s, &addr) == AAR_OK) {
+    const char *p = req;
+    uint32_t left = sizeof req - 1;
+
+    while (left && aar_net_send(s, p, left, 0, NULL, &got) == AAR_OK && got) {
+        p += got;
+        left -= got;
+    }
+    while (aar_net_recv(s, buf, sizeof buf, 0, NULL, &got) == AAR_OK && got)
+        aar_console_write(buf, got, &n);
+}
+aar_net_close(s);
+```
+
+A game loop that must not wait uses a non-blocking socket and tests it once
+per frame:
+
+```c
+aar_pollfd pfd = { s, AAR_POLL_IN, 0 };
+uint32_t ready;
+
+if (aar_net_poll(&pfd, 1, 0, &ready) == AAR_OK && (pfd.revents & AAR_POLL_IN)) {
+    int rc = aar_net_recv(s, buf, sizeof buf, 0, NULL, &got);
+    /* rc == AAR_OK and got == 0: the peer has closed */
+}
+```
+
+### aar_net_socket
+
+```c
+int aar_net_socket(uint32_t family, uint32_t type, uint32_t flags);
+```
+
+Creates a socket and returns its id, at least `AAR_FD_BASE`, or a negative
+code. `family` is `AAR_AF_INET` or `AAR_AF_INET6`, `type` is
+`AAR_SOCK_STREAM` or `AAR_SOCK_DGRAM`, and `flags` is 0 or
+`AAR_SOCKF_NONBLOCK`. Any other value is `AAR_E_INVAL`. A family or type
+that the client's stack cannot serve is `AAR_E_NOSYS` (IPv6 on a stack that
+has none). No free id, `aar_info.max_sockets` reached or no native socket
+left is `AAR_E_NOMEM`. A refusal by the client is `AAR_E_ACCES`. Gate:
+`AAR_GROUP_NET` and `AAR_API_COVERS(api, net_socket)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_close
+
+```c
+int aar_net_close(int s);
+```
+
+Closes the socket and frees its id, whatever the client's result is. An
+`AAR_E_BUSY` before submission leaves the socket open; retry the close.
+A socket id that is not open is `AAR_E_BADF`. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_close)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### aar_net_connect
+
+```c
+int aar_net_connect(int s, const aar_sockaddr *to);
+```
+
+Connects a stream socket to `to`, or sets the default peer of a datagram
+socket, which never parks. A stream connect returns `AAR_OK` when the
+connection is made, or the error of the attempt: `AAR_E_CONNREFUSED`,
+`AAR_E_UNREACH`, or `AAR_E_TIMEDOUT` when `AAR_SO_SNDTIMEO_MS` expires.
+A non-blocking connect can return `AAR_OK` immediately. If the attempt is
+pending, it returns `AAR_E_INPROGRESS`. The socket then reports
+`AAR_POLL_OUT` when the attempt has ended, and `aar_net_get_option` with
+`AAR_SO_ERROR` gives the result, 0 or an `AAR_E_*` code, and clears it.
+A connect while one is in progress is `AAR_E_ALREADY`, and a connect on a
+connected socket `AAR_E_ISCONN`. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_connect)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### aar_net_bind
+
+```c
+int aar_net_bind(int s, const aar_sockaddr *addr);
+```
+
+Gives the socket a local address. An address in use is `AAR_E_ADDRINUSE`, and
+an address that is not on this host `AAR_E_ADDRNOTAVAIL`. Gate:
+`AAR_GROUP_NET` and `AAR_API_COVERS(api, net_bind)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_listen
+
+```c
+int aar_net_listen(int s, uint32_t backlog);
+```
+
+Makes a bound stream socket listen. `backlog` is the number of pending
+connections the app asks for. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_listen)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### aar_net_accept
+
+```c
+int aar_net_accept(int s, aar_sockaddr *peer);
+```
+
+Takes one pending connection from a listening socket and returns the id of
+the new socket, or a negative code. `peer` may be NULL; otherwise it
+receives the address of the peer. With no pending connection the call
+parks until one arrives, until `AAR_SO_RCVTIMEO_MS` expires
+(`AAR_E_AGAIN`), or until a stop (`AAR_E_IO`). On a socket that has
+`AAR_SO_NONBLOCK` set it returns `AAR_E_AGAIN` at once. The new socket starts
+with `AAR_SO_NONBLOCK` 0 and counts against `aar_info.max_sockets`
+(`AAR_E_NOMEM`). Gate: `AAR_GROUP_NET` and `AAR_API_COVERS(api, net_accept)`.
+Missing slot: `AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_send
+
+```c
+int aar_net_send(int s, const void *buf, uint32_t len, uint32_t flags,
+                 const aar_sockaddr *to, uint32_t *out_n);
+```
+
+Sends up to `len` bytes and writes the number taken to `*out_n`. The count
+can be smaller than `len`, and a platform may cap one request at the size of
+its staging buffer, so a caller that must send everything calls again with
+the rest. A `len` of 0 is valid. `flags` is 0 or `AAR_NETF_DONTWAIT`. `to`
+addresses a datagram and may be NULL; on a connected stream socket the
+address is ignored or refused with `AAR_E_ISCONN`, as POSIX leaves it, so
+pass NULL. Without room the call parks until there is some, until
+`AAR_SO_SNDTIMEO_MS` expires (`AAR_E_AGAIN`), or until a stop (`AAR_E_IO`);
+with `AAR_SO_NONBLOCK` or `AAR_NETF_DONTWAIT` it returns `AAR_E_AGAIN` at
+once. A stream socket whose peer has reset or closed the connection returns
+`AAR_E_CONNRESET`, an unconnected one `AAR_E_NOTCONN`, and a datagram larger
+than the stack accepts `AAR_E_NOSPC`. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_send)`. Missing slot: `AAR_E_NOSYS`. Minimum minor:
+6.
+
+### aar_net_recv
+
+```c
+int aar_net_recv(int s, void *buf, uint32_t len, uint32_t flags,
+                 aar_sockaddr *from, uint32_t *out_n);
+```
+
+Receives up to `len` bytes and writes the number to `*out_n`. On a stream
+socket `AAR_OK` with `*out_n` 0 means that the peer has closed the
+connection. On a datagram socket one call takes one datagram, truncated to
+`len`, and discards the rest of it. `from` may be NULL; otherwise it
+receives the sender (datagram) or the peer (stream). `flags` is a mask of
+`AAR_NETF_PEEK`, which leaves the bytes queued, and `AAR_NETF_DONTWAIT`.
+With no data the call parks until some arrives, until `AAR_SO_RCVTIMEO_MS`
+expires (`AAR_E_AGAIN`), or until a stop (`AAR_E_IO`); with
+`AAR_SO_NONBLOCK` or `AAR_NETF_DONTWAIT` it returns `AAR_E_AGAIN` at once.
+Gate: `AAR_GROUP_NET` and `AAR_API_COVERS(api, net_recv)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_shutdown
+
+```c
+int aar_net_shutdown(int s, uint32_t how);
+```
+
+Shuts down one or both directions: `how` is `AAR_SHUT_RD`, `AAR_SHUT_WR` or
+`AAR_SHUT_RDWR`. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_shutdown)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### aar_net_name
+
+```c
+int aar_net_name(int s, uint32_t which, aar_sockaddr *out);
+```
+
+Writes the local address (`AAR_NAME_LOCAL`) or the peer's (`AAR_NAME_PEER`).
+The peer of a socket that is not connected is `AAR_E_NOTCONN`. Gate:
+`AAR_GROUP_NET` and `AAR_API_COVERS(api, net_name)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_set_option
+
+```c
+int aar_net_set_option(int s, uint32_t option, uint32_t value);
+```
+
+Sets a socket option. The options are the `AAR_SO_*` codes and
+`AAR_TCP_NODELAY`; values are `uint32_t` and a boolean is 0 or 1. An unknown
+option, or an attempt to set `AAR_SO_ERROR` or `AAR_SO_NREAD`, is
+`AAR_E_INVAL`. If the native stack does not support setting the option to
+a valid value, the call returns `AAR_E_NOSYS` and leaves the option
+unchanged. A platform may round a buffer size. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_set_option)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### aar_net_get_option
+
+```c
+int aar_net_get_option(int s, uint32_t option, uint32_t *value);
+```
+
+Reads a socket option; a buffer size is the effective value. An unknown
+option is `AAR_E_INVAL`. `AAR_SO_ERROR` is the pending error as an `int32_t`
+`AAR_E_*` code, 0 for none, and reading it clears it. Gate: `AAR_GROUP_NET`
+and `AAR_API_COVERS(api, net_get_option)`. Missing slot: `AAR_E_NOSYS`.
+Minimum minor: 6.
+
+### aar_net_poll
+
+```c
+int aar_net_poll(aar_pollfd *fds, uint32_t n, uint32_t timeout_us,
+                 uint32_t *out_n);
+```
+
+Waits until a socket is ready, the timeout passes, or a stop. `n` is 0 to
+`AAR_NET_POLL_MAX`; with 0 the call only waits for the timeout. `events` may
+hold only `AAR_POLL_IN` and `AAR_POLL_OUT`; any other bit is `AAR_E_INVAL`.
+The call writes `revents` of each record and the number of records with a
+nonzero `revents` to `*out_n`. `AAR_POLL_IN` means that a receive or an
+accept would not park (data, end of stream, a pending connection).
+`AAR_POLL_OUT` means that a send would not park, or that a connect that did
+not park has finished. `AAR_POLL_ERR` is a pending error, `AAR_POLL_HUP`
+means that the peer has closed, and `AAR_POLL_NVAL` marks an id that is not
+an open socket. These last three are reported whether or not they were
+asked for. A record with a negative id is skipped and gets 0. A `timeout_us`
+of 0 only tests, and `AAR_NET_WAIT_FOREVER` has no limit. The wait does not
+depend on `AAR_SO_NONBLOCK`. A stop ends it with `AAR_E_IO`. Gate:
+`AAR_GROUP_NET` and `AAR_API_COVERS(api, net_poll)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 6.
+
+### aar_net_resolve
+
+```c
+int aar_net_resolve(const char *host, uint32_t family, aar_sockaddr *out,
+                    uint32_t max, uint32_t *out_n);
+```
+
+Resolves a host name, or a numeric IPv4 or IPv6 address (which is parsed
+without asking a name server), to at most `max` addresses, and writes their
+number to `*out_n`. `host` is NUL-terminated and 1 to `AAR_NET_HOST_MAX`
+bytes long. `family` is 0 for any, `AAR_AF_INET` or `AAR_AF_INET6`, and `max`
+is 1 to `AAR_NET_RESOLVE_MAX`; other values are `AAR_E_INVAL`. The port of
+every result is 0. A name with no host is `AAR_E_NOHOST`, and a temporary
+failure of the name service is `AAR_E_TIMEDOUT`. The call parks, with no
+timeout of the runtime, and a stop ends it with `AAR_E_IO`. The reference
+client does the lookup in a worker process, so the display, input and audio
+keep running meanwhile. Gate: `AAR_GROUP_NET` and
+`AAR_API_COVERS(api, net_resolve)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 6.
+
+### AAR_AF_INET
+
+`2u`. IPv4. Minimum minor: 6.
+
+### AAR_AF_INET6
+
+`10u`. IPv6. Minimum minor: 6.
+
+### AAR_SOCK_STREAM
+
+`1u`. A reliable byte stream (TCP). Minimum minor: 6.
+
+### AAR_SOCK_DGRAM
+
+`2u`. Datagrams (UDP). Minimum minor: 6.
+
+### AAR_SOCKF_NONBLOCK
+
+`(1u << 0)`. `aar_net_socket` flag: the socket starts with `AAR_SO_NONBLOCK`
+set. Minimum minor: 6.
+
+### AAR_NETF_PEEK
+
+`(1u << 0)`. `aar_net_recv` flag: leave the bytes queued. Minimum minor: 6.
+
+### AAR_NETF_DONTWAIT
+
+`(1u << 1)`. `aar_net_send` and `aar_net_recv` flag: this call does not park,
+whatever `AAR_SO_NONBLOCK` says. Minimum minor: 6.
+
+### AAR_SHUT_RD
+
+`0u`. `aar_net_shutdown`: no more receives. Minimum minor: 6.
+
+### AAR_SHUT_WR
+
+`1u`. `aar_net_shutdown`: no more sends. Minimum minor: 6.
+
+### AAR_SHUT_RDWR
+
+`2u`. `aar_net_shutdown`: both directions. Minimum minor: 6.
+
+### AAR_NAME_LOCAL
+
+`0u`. `aar_net_name`: the local address. Minimum minor: 6.
+
+### AAR_NAME_PEER
+
+`1u`. `aar_net_name`: the address of the peer. Minimum minor: 6.
+
+### AAR_SO_NONBLOCK
+
+`1u`. Calls on the socket do not park. 0 for a new or accepted socket unless
+`AAR_SOCKF_NONBLOCK` was given. Minimum minor: 6.
+
+### AAR_SO_REUSEADDR
+
+`2u`. Boolean. Allow a bind to an address that is in `TIME_WAIT`. Minimum
+minor: 6.
+
+### AAR_SO_KEEPALIVE
+
+`3u`. Boolean. Send keep-alive probes on a stream socket. Minimum minor: 6.
+
+### AAR_SO_BROADCAST
+
+`4u`. Boolean. Allow sending to a broadcast address. Minimum minor: 6.
+
+### AAR_SO_RCVBUF
+
+`5u`. Receive buffer size in bytes. Minimum minor: 6.
+
+### AAR_SO_SNDBUF
+
+`6u`. Send buffer size in bytes. Minimum minor: 6.
+
+### AAR_SO_RCVTIMEO_MS
+
+`7u`. The longest park of a receive or an accept, in milliseconds. 0 is no
+limit. Expiry is `AAR_E_AGAIN`. Minimum minor: 6.
+
+### AAR_SO_SNDTIMEO_MS
+
+`8u`. The longest park of a send or a connect, in milliseconds. 0 is no
+limit. Expiry is `AAR_E_AGAIN` for a send and `AAR_E_TIMEDOUT` for a connect.
+Minimum minor: 6.
+
+### AAR_SO_ERROR
+
+`9u`. Get only. The pending error as an `int32_t` `AAR_E_*` code, 0 for none.
+Reading it clears it. Minimum minor: 6.
+
+### AAR_SO_NREAD
+
+`10u`. Get only. The number of bytes that a receive returns without parking.
+Minimum minor: 6.
+
+### AAR_TCP_NODELAY
+
+`11u`. Boolean. Send small segments without delay. On Roadshow 4.11,
+`aar_net_set_option` can enable this option but returns `AAR_E_NOSYS` if
+asked to disable it. Minimum minor: 6.
+
+### AAR_POLL_IN
+
+`0x0001u`. A receive or an accept would not park. Minimum minor: 6.
+
+### AAR_POLL_OUT
+
+`0x0004u`. A send would not park, or a connect that did not park has finished.
+Minimum minor: 6.
+
+### AAR_POLL_ERR
+
+`0x0008u`. The socket has a pending error. Reported whether or not it was
+asked for. Minimum minor: 6.
+
+### AAR_POLL_HUP
+
+`0x0010u`. The peer has closed. Reported whether or not it was asked for.
+Minimum minor: 6.
+
+### AAR_POLL_NVAL
+
+`0x0020u`. The id is not an open socket. Reported whether or not it was asked
+for. Minimum minor: 6.
+
+### AAR_MIN_SOCKETS
+
+`16u`. Open sockets per app, at least, with `AAR_GROUP_NET`
+(`aar_info.max_sockets`). Minimum minor: 6.
+
+### AAR_NET_POLL_MAX
+
+`64u`. Records of one `aar_net_poll`. Minimum minor: 6.
+
+### AAR_NET_HOST_MAX
+
+`255u`. The longest host name of `aar_net_resolve`, excluding the NUL. Minimum
+minor: 6.
+
+### AAR_NET_RESOLVE_MAX
+
+`16u`. The most addresses of one `aar_net_resolve`. Minimum minor: 6.
+
+### AAR_NET_WAIT_FOREVER
+
+`0xFFFFFFFFu`. The `aar_net_poll` timeout with no limit. Minimum minor: 6.
 
 ## The GL group
 

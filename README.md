@@ -4,7 +4,8 @@ AAR is a standard way to run native ARM apps from AmigaOS. An app is a
 position-independent ARM ELF that talks to its runtime through one function
 table (`aar/app.h`). The runtime loads the ELF, checks it, and gives it a
 display, input, audio, files, a console, a message queue, a heap and shared
-buffers. An AmigaOS client library starts apps and watches them.
+buffers, and, in an optional group, network sockets. An AmigaOS client library
+starts apps and watches them.
 
 There are two profiles: **A32** (ARMv7-A, hard-float, VFPv3 and NEON, ILP32)
 and **A64** (ARMv8-A AArch64, LP64). An image belongs to exactly one profile.
@@ -32,13 +33,21 @@ The native Amiga client can put [app-defined menus](docs/aar-developer-guide.md#
 on its public display windows. Apps can fall back to their own controls where
 the native menu service is unavailable.
 
+The optional network group (`AAR_GROUP_NET`) gives apps TCP and UDP sockets
+over IPv4 and IPv6, served by the client with its network stack: the
+`aar_net_*` calls, and the BSD socket functions over them in the libc flavor.
+A client gives an app no network unless it is asked to: `aar-run` needs its
+`NET` switch, and the host runner needs `--net`. See
+[Networking](docs/aar-developer-guide.md#networking) and
+[spec section 8.9](spec/aar.md#89-network-aar_group_net).
+
 ## Layout
 
 | Path | Content |
 | --- | --- |
 | `include/aar/` | `app.h` (the table, types and wrappers), `note.h` (`AAR_NOTE()`), `gl.h`, `transport.h`, `ext_zz9000.h` |
 | `client/` | `aar.library`, the Amiga client library: `include/` (the public headers and the generated call headers), `fd/aar_lib.fd`, `src/` (the platform interface and the image probe), `tools/fdgen.py`, `tests/` |
-| `libaar/` | `src/` (the `aar_*` and `gl*` wrappers, the libc glue, the freestanding `mem*` routines, the C++ start-up support), and per profile `a32/` and `a64/` with `crt0.S`, `aar.ld` and `aar-cxx.ld` (the script for an app that has C++) |
+| `libaar/` | `src/` (the `aar_*` and `gl*` wrappers, the libc glue, the freestanding `mem*` routines, the C++ start-up support), `posix/` (the socket headers of the libc flavor), and per profile `a32/` and `a64/` with `crt0.S`, `aar.ld` and `aar-cxx.ld` (the script for an app that has C++) |
 | `loader/` | Portable reference ELF validator and loader; [`aar_load.h`](loader/aar_load.h) is its interface |
 | `mk/aar.mk` | Makefile include for building one app |
 | `cmake/` | `aar.cmake` (`aar_add_executable`), `aar-toolchain-a32.cmake`, `aar-toolchain-a64.cmake`, and an example project |
@@ -157,7 +166,8 @@ target.
 - [docs/aar-client-api.md](docs/aar-client-api.md): the Amiga client library,
   `aar.library`. It lists every call, structure, tag and error, for launchers and tools.
 - [docs/aar-developer-guide.md](docs/aar-developer-guide.md): how an app is
-  built, loaded and run, with the rules for shared buffers, messages and events.
+  built, loaded and run, with the rules for shared buffers, messages, events
+  and network sockets.
 - [docs/transport.md](docs/transport.md): the transport contract for platform
   implementers.
 - [docs/porting.md](docs/porting.md): the guide for a platform implementer. It

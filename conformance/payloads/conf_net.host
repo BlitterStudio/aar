@@ -1,0 +1,2 @@
+Marker: conf_net builds for the host runner (host-runner/CMakeLists.txt picks up every conf_*.host).
+Runner options: --net

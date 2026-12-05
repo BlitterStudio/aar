@@ -265,16 +265,16 @@ def elf_rules():
         ok("stack 1 MiB [%s]" % profile,
            build(profile, note=note_bytes(profile, stack=1 << 20)))
         ok("every defined group [%s]" % profile,
-           build(profile, note=note_bytes(profile, req=0x1F, opt=0x1F, heap=4)))
+           build(profile, note=note_bytes(profile, req=0x3F, opt=0x3F, heap=4)))
         ok("experimental group bits [%s]" % profile,
            build(profile, note=note_bytes(profile, opt=0x80000000)))
         # Spec 8.1: the group words are not judged. A platform refuses a required
         # group it lacks (AAR_E_NOGROUP), whether the bit is defined, reserved or
         # experimental; unknown optional bits are a hint.
-        ok("reserved group bits 5 to 27, required [%s]" % profile,
-           build(profile, note=note_bytes(profile, req=0x0FFFFFE0)))
-        ok("reserved group bits 5 to 27, optional [%s]" % profile,
-           build(profile, note=note_bytes(profile, opt=0x0FFFFFE0)))
+        ok("reserved group bits 6 to 27, required [%s]" % profile,
+           build(profile, note=note_bytes(profile, req=0x0FFFFFC0)))
+        ok("reserved group bits 6 to 27, optional [%s]" % profile,
+           build(profile, note=note_bytes(profile, opt=0x0FFFFFC0)))
         ok("experimental group bits, required [%s]" % profile,
            build(profile, note=note_bytes(profile, req=0xF0000000)))
         ok("api minor of the header [%s]" % profile,

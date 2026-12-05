@@ -228,6 +228,30 @@
 #define X_CIAA_PRA() (*(volatile UBYTE *)0xBFE001UL)
 #endif /* AAR_SERVE_HOST */
 
+/* bsdsocket.library (aar_serve_net.c). The functions are net_sys_* in that file; the
+ * host test's fake system answers the same names itself. A result below 0 is
+ * the BSD errno, negated. */
+#define X_NET_OPEN(s) net_sys_open(s)
+#define X_NET_CLOSE_LIB(s) net_sys_close_lib(s)
+#define X_NET_SOCKET(s, stream) net_sys_socket(s, stream)
+#define X_NET_CLOSESOCKET(s, n) net_sys_closesocket(s, n)
+#define X_NET_NONBLOCK(s, n) net_sys_nonblock(s, n)
+#define X_NET_CONNECT(s, n, a) net_sys_connect(s, n, a)
+#define X_NET_BIND(s, n, a) net_sys_bind(s, n, a)
+#define X_NET_LISTEN(s, n, backlog) net_sys_listen(s, n, backlog)
+#define X_NET_ACCEPT(s, n, peer) net_sys_accept(s, n, peer)
+#define X_NET_SEND(s, n, buf, len, to) net_sys_send(s, n, buf, len, to)
+#define X_NET_RECV(s, n, buf, len, peek, from) net_sys_recv(s, n, buf, len, peek, from)
+#define X_NET_SHUTDOWN(s, n, how) net_sys_shutdown(s, n, how)
+#define X_NET_NAME(s, n, peer, a) net_sys_name(s, n, peer, a)
+#define X_NET_SETOPT(s, n, opt, value) net_sys_setopt(s, n, opt, value)
+#define X_NET_GETOPT(s, n, opt, value) net_sys_getopt(s, n, opt, value)
+#define X_NET_SOERROR(s, n, err) net_sys_soerror(s, n, err)
+#define X_NET_NREAD(s, n, bytes) net_sys_nread(s, n, bytes)
+#define X_NET_SELECT(s, sel) net_sys_select(s, sel)
+#define X_NET_RESOLVE_START(job) net_sys_resolve_start(job)
+#define X_NET_RESOLVE_BREAK(job) net_sys_resolve_break(job)
+
 /* Intuition V51 wheel message ABI. The m68k SDK predates these names,
  * but an m68k client can receive this message on AmigaOS 4. */
 #define AAR_IDCMP_EXTENDEDMOUSE 0x08000000UL
@@ -290,6 +314,49 @@ struct aar_serve_file_transfer {
     BPTR fh;                     /* nonzero while a DOS packet owns storage */
     uint32_t count;              /* bytes already transferred */
     uint32_t chunk;              /* bytes requested in the packet now out */
+};
+
+/* ---- Network (aar_serve_net.c) ---------------------------------------------------------- */
+
+/* The runtime takes socket ids from the id space of its open files, AAR_FD_BASE
+ * up, 16 files and 16 sockets in 32 ids. The table is indexed by id - AAR_FD_BASE. */
+#define AAR_SERVE_NET_SLOTS AAR_SERVE_FD_COUNT
+/* How often a waiting socket (not an empty poll) is looked at, microseconds. */
+#define AAR_SERVE_NET_POLL_US 2000UL
+
+struct aar_serve_net_sock {
+    int32_t native;                     /* the bsdsocket.library socket */
+    uint8_t used;
+    uint8_t stream;                     /* AAR_SOCK_STREAM, else a datagram socket */
+    uint8_t nonblock;                   /* AAR_SO_NONBLOCK: calls on it do not wait */
+    uint8_t listening;
+    uint8_t connecting;                 /* a connect is in progress */
+    uint8_t connected;                  /* a stream is connected, or a datagram has its peer */
+    int32_t err;                        /* a pending AAR_E_* that AAR_SO_ERROR has not read */
+    uint8_t connect_report;             /* an asynchronous connect failed; OUT until SO_ERROR */
+    uint8_t peer_eof;
+    uint8_t read_shutdown;
+    uint32_t rcv_ms;                    /* AAR_SO_RCVTIMEO_MS */
+    uint32_t snd_ms;                    /* AAR_SO_SNDTIMEO_MS */
+    struct aar_serve_net_addr peer;     /* a stream's peer, including after EOF */
+};
+
+/* A request that waits until its socket is ready, its timeout passes, or a stop. */
+struct aar_serve_net_wait {
+    int used;
+    uint64_t deadline_us;               /* 0: wait indefinitely */
+    struct aar_serve_req req;
+    struct aar_serve_net_addr to;       /* stable policy-approved send destination */
+};
+
+/* One name lookup in the worker process. The serving task allocates it and
+ * frees it after the worker's message has come back. */
+struct aar_serve_net_job {
+    struct Message done;                /* the worker's reply */
+    struct MsgPort *port;
+    APTR task;                          /* the worker, until it has replied */
+    int orphan;                         /* the request was completed already (a stop) */
+    struct aar_serve_net_resolve r;
 };
 
 struct aar_serve_requester;
@@ -455,6 +522,17 @@ struct aar_serve {
         int locale_tried;
         int iffparse_tried;
     } host;
+
+    /* ---- aar_serve_net.c: sockets and name resolution ------------------------------------ */
+    struct {
+        struct Library *base;           /* bsdsocket.library, opened at the first network request, or NULL */
+        LONG err_no;                    /* where the stack writes errno (SBTC_ERRNOPTR) */
+        struct MsgPort *port;           /* the resolving worker's replies, created with the first resolve */
+        struct aar_serve_net_job *job;  /* the resolve in flight, or the one an abort left to finish */
+        unsigned waits;                 /* wait[] entries in use */
+        struct aar_serve_net_sock sock[AAR_SERVE_NET_SLOTS];
+        struct aar_serve_net_wait wait[AAR_SERVE_NET_WAITS];
+    } net;
 };
 
 /* ---- Services the backends take from the loop (defined in aar_serve.c) ------------------- */
@@ -480,5 +558,8 @@ static void launcher_status(struct aar_serve *s, const char *msg);
 static void launcher_say(struct aar_serve *s, const char *text);
 static void serve_requester(struct aar_serve *s, const char *msg);
 static void requester_close_message_on_screen(struct aar_serve *s, const struct Screen *screen);
+static int net_is_op(uint16_t op);
+static uint32_t net_wake_us(struct aar_serve *s, uint32_t us);
+static void net_abort_waits(struct aar_serve *s);
 
 #endif /* AAR_SERVE_PRIV_H */

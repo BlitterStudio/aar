@@ -1,7 +1,8 @@
 # aar_serve: the serving loop of an aar.library client
 
 `aar_serve` answers the service requests of an app that runs on a platform
-behind `aar.library` ([spec section 9.6](../spec/aar.md)): files, time, locale, environment and clipboard, console, display and audio. It
+behind `aar.library` ([spec section 9.6](../spec/aar.md)): files, time, locale,
+environment and clipboard, console, display, audio and sockets. It
 also posts the input events and the stop event. The reference launcher
 [`aar-run`](../client/run/README.md) is a small program around it; a program
 with its own window and event loop can use it the same way.
@@ -57,10 +58,10 @@ structure is size-first and grows at the end only.
 | `console_in`, `console_out` | the streams of the console; 0: `Input()` and `Output()`, each default independent of the other (an output stream alone leaves reads on `Input()`). A stream the caller gives is the caller's to close |
 | `console_spec` | opened at the first console use when `console_out` is 0 (a Workbench start, for example `CON:0/0/640/160/aar-run/CLOSE/WAIT`). That window is one bidirectional console: with `console_in` 0 it is the input as well. NULL: none, console I/O then fails as `AAR_E_IO` |
 | `audio_route` | `AAR_AUDIO_ROUTE_PLATFORM` or `AAR_AUDIO_ROUTE_AHI`: what this loop serves; it must equal the `AAR_TAG_AUDIO_ROUTE` the handle was given |
-| `groups` | `AAR_GROUP_*` to serve; the display and audio ops of a group not in the mask complete with `AAR_E_NOSYS`. 0: every group |
+| `groups` | `AAR_GROUP_*` to serve; display, audio and network ops of a group not in the mask complete with `AAR_E_NOSYS`. 0: every group |
 | `joy_ports` | bit 0 port 0, bit 1 port 1; default `AAR_SERVE_DEFAULT_JOY_PORTS` (port 1 only). These ports are read from `JOYxDAT` and the CIA: the axes and one fire button |
 | `cd32_ports` | bit 0 port 0, bit 1 port 1: read these ports with `lowlevel.library` `ReadJoyPort`, which reports the seven buttons of a CD32 pad. A port named here is polled whether or not `joy_ports` names it. Opt-in, because `ReadJoyPort` drives the port pins to sense the controller. `aar_serve_create` answers `AAR_E_NOSYS` when `lowlevel.library` does not open. Default 0 |
-| `poll_us` | the heartbeat of the timer in microseconds; 0: none. Without a heartbeat the loop still wakes for what waits on time: a stop that was asked or a stop event that found the queue full (10 ms), the joysticks of the input window (20 ms), completions waiting for room in the completion queue (1 ms), a claim that is revoked without a signal (250 ms), and the timeout of a waiting `DISPLAY_VBLANK`. Default `AAR_SERVE_DEFAULT_POLL_US` |
+| `poll_us` | the heartbeat of the timer in microseconds; 0: none. Without a heartbeat the loop still wakes for what waits on time: a stop that was asked or a stop event that found the queue full (10 ms), the joysticks of the input window (20 ms), completions waiting for room in the completion queue (1 ms), a claim that is revoked without a signal (250 ms), and the timeout of a waiting `DISPLAY_VBLANK`. Waiting sockets wake at least every 2 ms even without a heartbeat. Default `AAR_SERVE_DEFAULT_POLL_US` |
 | `break_mask` | the task signals the loop consumes: Ctrl-C stops the app, Ctrl-D, Ctrl-E and Ctrl-F become `AAR_EV_BREAK` events. A signal left out is the program's: the loop's DOS packet and clipboard waits and the keys of its window do not wait on it, test it, or clear it either. Default `AAR_SERVE_BREAK_ALL`; 0: the program owns its signals |
 | `display_strategy` | `AAR_SERVE_DISPLAY_*`, the first strategy to try |
 | `hooks` | an `aar_serve_hooks`, may be NULL |
@@ -75,6 +76,9 @@ handle and add the library signal to `aar_serve_sigmask`. `AAR_SERVEF_NO_ENV`:
 the app's reads of environment variables are refused with `AAR_E_ACCES`.
 `AAR_SERVEF_NO_CLIPBOARD`: the app's clipboard reads and writes are refused with
 `AAR_E_ACCES`. Both are served when the flag is clear.
+`AAR_SERVEF_NET`: allow the app to use sockets and resolve names. When clear
+(the default), served network requests return `AAR_E_ACCES`. See
+[Network](#network).
 
 The loop serves [`aar_requester`](aar-api.md#aar_requester) through Intuition.
 The default title is `Message`. The loop converts the UTF-8 title, text and
@@ -99,6 +103,13 @@ owner task with `user`.
 | `stop_wanted` | the loop wants the app stopped, with a reason `AAR_SERVE_WHY_*`. Default: stop it |
 | `display` | a `struct aar_serve_display_ops` replacing the Picasso96 screen |
 | `console` | a `struct aar_serve_console_ops` replacing the console |
+| `net_policy` | `AAR_OP_NET_CONNECT`, `AAR_OP_NET_BIND`, `AAR_OP_NET_SEND` with a destination, or `AAR_OP_NET_RESOLVE`, when `AAR_SERVEF_NET` is set. Return `AAR_OK` to allow it or `AAR_E_ACCES` to refuse it. A missing hook allows the request. |
+
+`net_policy` takes `user`, the operation, a pointer to an `aar_sockaddr` in
+app byte order (port in host order, address bytes in network order), and a
+NUL-terminated host name. A resolve has a host name and a null address; the
+other operations have an address and a null host name. Both pointers are
+valid only during the call. Set `size` to cover the field to install it.
 
 Reasons: `AAR_SERVE_WHY_BREAK` (Ctrl-C, also the raw key in the display window),
 `AAR_SERVE_WHY_WINDOW` (the input window was closed), `AAR_SERVE_WHY_CONSOLE`,
@@ -499,6 +510,28 @@ request. Without the library, or when the device does not open, they answer
   write is dropped when the handle closes and the old clip stays. `CMD_UPDATE`
   does not wait for another program, so it is not aborted: it is waited out
   and its own result stands.
+
+## Network
+
+The Amiga TCP/IP stack must provide `bsdsocket.library` version 3 or later.
+The serving task opens the library when it first needs a native socket and
+closes the base at `aar_serve_destroy`. The native socket stays non-blocking
+even when the app chooses blocking calls. Each app's sockets close when the
+app ends, the claim is lost, or the loop is destroyed.
+
+The loop checks socket readiness without blocking. When a request is waiting,
+it wakes at least every 2 ms, sooner if the heartbeat or the request's timeout
+calls for it. Socket readiness therefore adds up to 2 ms of timer wait
+(1 ms at the default heartbeat), plus scheduling and the work of the pass.
+Display, input, audio and other requests continue to be served. A stop
+completes waiting network requests with `AAR_E_IO`.
+
+IPv4 sockets and DNS are supported. IPv6 socket creation and IPv6 DNS lookups
+return `AAR_E_NOSYS` on the Amiga. A numeric IPv4 or IPv6 address is parsed
+without DNS. A hostname lookup runs in a separate process with its own
+`bsdsocket.library` base. Only one lookup per serving loop can be in flight.
+At destroy the loop asks the worker to stop and waits for it to leave; a stack
+that does not interrupt a lookup may take until its DNS timeout.
 
 ## Calls
 

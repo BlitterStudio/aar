@@ -12,13 +12,15 @@ target in freestanding mode. `freestanding_unit` compiles libaar's `aar.c` and
 `gl.c` with the macro set, and its `freestanding.c` by inclusion, to test the
 wrappers over a fake table and the `mem*` routines.
 
-The table claims `AAR_GROUP_DISPLAY`, `AAR_GROUP_INPUT`, `AAR_GROUP_AUDIO` and
-`AAR_GROUP_SERVICES`, in `aar_api.groups` and in `aar_info.groups`. It adds
+The table claims `AAR_GROUP_DISPLAY`, `AAR_GROUP_INPUT`, `AAR_GROUP_AUDIO`,
+`AAR_GROUP_SERVICES` and `AAR_GROUP_NET`, in `aar_api.groups` and in
+`aar_info.groups`. It adds
 `AAR_GROUP_GL` when the host can make an OpenGL compatibility context (see
 "GL"); without it, `gl_bind`, `gl_swap` and `gl_unbind` are NULL,
 `aar_gl_bind` returns NULL, and the `gl*` wrappers do nothing. The services
 group is present and answers `AAR_E_NOSYS` for what the host does not provide
-(see "Differences from a target").
+(see "Differences from a target"). The network group is present but refused
+with `AAR_E_ACCES` until the runner gets `--net` (see "Network").
 
 ## Build
 
@@ -63,6 +65,11 @@ CTest reports as skipped, when the host gives no GL group; set
 `AAR_TEST_REQUIRE_GL=1` to make
 that a failure.
 
+A marked conformance payload (`conformance/payloads/conf_<area>.host`) runs
+with `--headless`. Add a `Runner options: <options>` line to the marker to
+pass more runner options. For example, `conf_net.host` adds `--net`. CTest
+registers the payload once both the marker and the matching C file exist.
+
 ## Run
 
 ```text
@@ -88,6 +95,7 @@ runner options, or after `--`, are the app's arguments.
 | `--scale N` | Window scale, 1..8. The surface stays at the app's size. A GL window ignores it. |
 | `--headless` | No visible window. SDL's dummy audio driver, and the offscreen video driver when GL is wanted (see "GL"), else the dummy video driver. |
 | `--no-gl` | Leave the GL group out, as on a host without GL. |
+| `--net` | Allow the network calls. Without it every `aar_net_*` call returns `AAR_E_ACCES`. |
 | `--frames N` | Set the stop flag after N presented frames. |
 | `--input FILE` | Scripted input events, injected before `aar_main`. |
 | `--audio-null` | Consume PCM on `aar_yield` instead of opening SDL audio. |
@@ -242,7 +250,7 @@ mapping: joystick 0 is Amiga port 1 (the game port), joystick 1 is port 0,
 4 KiB shared granule, `msg_capacity` 63, a 1 ms sleep granule, a stall limit
 of 10000 ms (the minimum, though the runner has no watchdog), a stop grace of
 0 (the runner never forces a stop), no CPU features, a shared limit of 16 MiB
-and 16 files. `aar_ext` returns NULL for every extension.
+and 16 files and 16 sockets. `aar_ext` returns NULL for every extension.
 
 ### Time
 
@@ -618,6 +626,36 @@ SHA-256 is implemented, including an empty buffer.
 `aar_decompress`, `aar_image_open` / `aar_image_decode` / `aar_image_close`,
 and `aar_audio_decode_open` / `aar_audio_decode` / `aar_audio_decode_close`
 return `AAR_E_NOSYS`, which the services group allows for unavailable codecs.
+
+### Network
+
+The network group is advertised even when it is off. As with the `NET` switch
+in `aar-run`, the default is to refuse every network call with `AAR_E_ACCES`.
+With `--net`, apps can connect to and listen on the host network, not just
+loopback. The runner uses BSD sockets on Linux and macOS and Winsock on
+Windows. IPv6 sockets are IPv6 only; opening one returns `AAR_E_NOSYS` if the
+host has no IPv6 socket support.
+
+The runner allows 16 sockets alongside 16 files. A file call on a socket id
+or a network call on a file id returns `AAR_E_BADF`. The runner closes sockets
+the app leaves open when it exits.
+
+The runner continues to handle input, display and audio during a network
+wait. A stop request ends a parked call with `AAR_E_IO`. The runner sets no
+extra network deadline. If a connect wait expires, `aar_net_connect` returns
+`AAR_E_TIMEDOUT`; the native attempt can still finish, so close the socket to
+cancel it.
+
+Socket buffer sizes and address reuse follow the host. For example, Linux
+reports larger buffer sizes than requested, and Windows allows some binds to
+an in-use port when `AAR_SO_REUSEADDR` is set. On systems without a peer
+half-close notification, `aar_net_poll` may only report `AAR_POLL_HUP` after
+the app reads the last queued bytes. A stream send can succeed before the
+host stack reports a lost connection.
+
+Numeric addresses never go to DNS. Other names use the host resolver and
+return addresses in its order, without duplicates. A stopped lookup can
+return to the app before the host resolver finishes.
 
 ### Isolation
 

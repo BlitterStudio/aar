@@ -38,20 +38,28 @@ when the task's own stack bounds are larger. A Workbench start uses the icon's
 stack.
 
 ```text
-aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [args]
+aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
 ```
 
 Give the ELF first. The app's `argv[0]` is the ELF's file name and the
 remaining Shell tokens follow it, as C programs expect. `AUDIO=AHI`,
 `MAXMEM=<MiB>`, `HOSTMEM=<MiB>`, `WEIGHT=<n>` and the two diagnostic words
 `POLL=<us>` and `DISPLAY=<...>` are recognized anywhere after the ELF, so they
-cannot be passed to the app as arguments with those exact forms. `WEIGHT`,
-`POLL` and `DISPLAY` are matched without regard to case.
+cannot be passed to the app as arguments with those exact forms. The bare
+`NET` switch is also consumed by aar-run. `WEIGHT`, `POLL`, `DISPLAY` and `NET`
+are matched without regard to case.
 
 ```text
 Stack 32768
 aar-run RAM:swquake.elf +timedemo demo1
 ```
+
+Add `NET` to let the app use the network. The app runtime must provide
+`AAR_GROUP_NET`, and the Amiga needs a running TCP/IP stack with
+`bsdsocket.library` version 3 or later, such as Roadshow, AmiTCP or Miami.
+Only enable this for an app you trust to connect to other hosts and listen
+for connections. Without `NET`, network requests are refused with
+`AAR_E_ACCES`. See [the serving loop's network API](../../docs/aar-serve-api.md#network).
 
 ### What the platform takes
 
@@ -271,6 +279,7 @@ document is too long.`
 | `APP` | The app's file when the project is not an AAR image, or when there is no project. |
 | `ROOT` | Root directory for relative app file paths, instead of the directory of the app image. Write it with a volume or assign name. An empty value means the default. |
 | `ABS` | Enabled when the ToolType has no value, is exactly `1` or `y`, or begins with `ye` or `t` (case-insensitive). Permits app paths containing an Amiga volume or assign colon. The root check does not apply to those paths. |
+| `NET` | Enabled by the same values as `ABS`. Allows the app to use the Amiga network. `NET=NO` on the project icon can turn off `NET` on the tool icon. |
 | `MODE` | Optional Picasso96 DisplayID, in decimal, `$` hexadecimal, or `0x` hexadecimal. The app still chooses width, height, and RGB format. |
 | `ARGS` | Arguments for the app, separated by spaces or tabs. Double quotes keep spaces in one argument. |
 | `JOYPORT0` | Enabled by the same values as `ABS`. Enables joystick port 0 as well as port 1. |

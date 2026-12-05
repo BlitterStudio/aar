@@ -35,6 +35,11 @@ The request ops `AAR_OP_*`, the argument and result indexes `AAR_A_*` and
 `AAR_AUDIO_ROUTE_*` are in [transport.md](transport.md). Compile with
 `-Iclient/include -Iinclude`.
 
+A platform can report `AAR_GROUP_NET` in `AARInfo.groups`. This describes
+support in the app runtime, rather than permission to use the Amiga network.
+Clients using `aar_serve` can opt in with `AAR_SERVEF_NET`; see the
+[serving loop's network policy](aar-serve-api.md#network).
+
 ## Using the library
 
 ```c
@@ -947,6 +952,22 @@ control block.
 `AAR_E_TIMEDOUT`, `AAR_E_ACCES`, `AAR_E_FAULT`, `AAR_E_NOSPC`, `AAR_E_EXIST` and
 `AAR_E_BADF` are codes of the app and service side. The library does not
 return them. A client puts them in `AARServiceReq.result` as the service demands.
+
+Network replies have these additional app-side codes:
+
+| Code | Meaning |
+|---|---|
+| `AAR_E_AGAIN` | the call would block, or the timeout of a send, receive or accept expired |
+| `AAR_E_INPROGRESS` | a non-blocking connect is pending |
+| `AAR_E_ALREADY` | a connect is already in progress |
+| `AAR_E_ISCONN` | the socket is already connected |
+| `AAR_E_NOTCONN` | the socket has no connection |
+| `AAR_E_CONNREFUSED` | the peer refused the connection |
+| `AAR_E_CONNRESET` | the connection was reset or aborted, or the peer closed it before a send |
+| `AAR_E_ADDRINUSE` | the local address is already in use |
+| `AAR_E_ADDRNOTAVAIL` | the address is not available on this host |
+| `AAR_E_UNREACH` | the network or host is unreachable |
+| `AAR_E_NOHOST` | name resolution found no such host |
 
 ## ZZ9000 extension
 
