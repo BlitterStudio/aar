@@ -26,7 +26,7 @@ RUNNER_SRC = os.path.join(ROOT, "runner", "aar-conf.c")
 
 LEVELS = ("MUST", "SHOULD", "MAY")
 GROUPS = {"core": 0x00, "display": 0x01, "input": 0x02, "audio": 0x04,
-          "gl": 0x08, "services": 0x10, "zz9000": 0x100}
+          "gl": 0x08, "services": 0x10, "net": 0x20, "zz9000": 0x100}
 PROFILES = {"any": 3, "a32": 1, "a64": 2}
 JUDGES = {"payload": 1, "runner": 2, "operator": 3, "none": 4}
 IMPLS = ("yes", "todo")

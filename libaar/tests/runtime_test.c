@@ -25,6 +25,13 @@
 #include "aar/app.h"
 #include "aar/note.h"
 #include "aar/ext_zz9000.h"
+#include "net_fake.h"
+
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 
 AAR_NOTE(0, 0, 0, 0)
 
@@ -611,6 +618,182 @@ static int test_env(void)
     return 0;
 }
 
+static int test_net_fd(void)
+{
+    static const struct { int aar, posix; } errors[] = {
+        { AAR_E_AGAIN, EAGAIN }, { AAR_E_INPROGRESS, EINPROGRESS },
+        { AAR_E_ALREADY, EALREADY }, { AAR_E_ISCONN, EISCONN },
+        { AAR_E_NOTCONN, ENOTCONN }, { AAR_E_CONNREFUSED, ECONNREFUSED },
+        { AAR_E_CONNRESET, ECONNRESET }, { AAR_E_ADDRINUSE, EADDRINUSE },
+        { AAR_E_ADDRNOTAVAIL, EADDRNOTAVAIL }, { AAR_E_UNREACH, EHOSTUNREACH },
+        { AAR_E_TIMEDOUT, ETIMEDOUT }, { AAR_E_ACCES, EACCES },
+        { AAR_E_BADF, EBADF }, { AAR_E_NOSYS, ENOSYS },
+        { AAR_E_NOSPC, EMSGSIZE }, { AAR_E_IO, EIO },
+    };
+    struct sockaddr_in in = {0}, from;
+    struct sockaddr_in6 in6 = {0}, local;
+    struct pollfd pf[4];
+    struct timeval time = { .tv_usec = 20001 };
+    struct stat st;
+    fd_set rd, wr;
+    char buf[4];
+    socklen_t len;
+    int s, peer, file, value;
+
+    s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, IPPROTO_TCP);
+    CHECK(s == TEST_SOCKET && fcntl(s, F_GETFL) == (O_RDWR | O_NONBLOCK));
+    CHECK(fcntl(s, F_SETFL, 0) == 0 && fcntl(s, F_GETFL) == O_RDWR);
+    value = 1;
+    CHECK(ioctl(s, FIONBIO, &value) == 0 && (fcntl(s, F_GETFL) & O_NONBLOCK));
+    test_options[AAR_SO_NREAD] = 23;
+    CHECK(ioctl(s, FIONREAD, &value) == 0 && value == 23);
+    CHECK(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &time, sizeof time) == 0);
+    CHECK(test_options[AAR_SO_RCVTIMEO_MS] == 21);
+    len = sizeof time;
+    CHECK(getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &time, &len) == 0 &&
+          time.tv_sec == 0 && time.tv_usec == 21000);
+    test_options[AAR_SO_ERROR] = (uint32_t)AAR_E_CONNREFUSED;
+    len = sizeof value;
+    CHECK(getsockopt(s, SOL_SOCKET, SO_ERROR, &value, &len) == 0 &&
+          value == ECONNREFUSED);
+    CHECK(getsockopt(s, SOL_SOCKET, SO_ERROR, &value, &len) == 0 && value == 0);
+
+    in.sin_family = AF_INET;
+    in.sin_port = htons(8080);
+    CHECK(inet_pton(AF_INET, "192.0.2.1", &in.sin_addr) == 1);
+    for (size_t i = 0; i < sizeof errors / sizeof *errors; i++) {
+        test_connect_rc = errors[i].aar;
+        CHECK(connect(s, (struct sockaddr *)&in, sizeof in) == -1 &&
+              errno == errors[i].posix);
+    }
+    test_connect_rc = 0;
+    CHECK(connect(s, (struct sockaddr *)&in, sizeof in) == 0);
+    in6.sin6_family = AF_INET6;
+    in6.sin6_port = htons(9000);
+    in6.sin6_scope_id = 5;
+    CHECK(inet_pton(AF_INET6, "fe80::1", &in6.sin6_addr) == 1);
+    CHECK(bind(s, (struct sockaddr *)&in6, sizeof in6) == 0 && listen(s, 7) == 0);
+    len = sizeof from;
+    peer = accept(s, (struct sockaddr *)&from, &len);
+    CHECK(peer == TEST_PEER && len == sizeof from && from.sin_family == AF_INET &&
+          from.sin_port == in.sin_port && from.sin_addr.s_addr == in.sin_addr.s_addr);
+    len = sizeof value;
+    CHECK(getsockopt(peer, SOL_SOCKET, SO_TYPE, &value, &len) == 0 && value == SOCK_STREAM);
+    len = sizeof local;
+    CHECK(getsockname(peer, (struct sockaddr *)&local, &len) == 0 &&
+          len == sizeof local && local.sin6_port == htons(9000) &&
+          local.sin6_scope_id == 5 && local.sin6_addr.s6_addr[15] == 1);
+    len = sizeof from.sin_family;
+    CHECK(getpeername(peer, (struct sockaddr *)&from, &len) == 0 && len == sizeof from);
+    CHECK(sendto(peer, "abc", 3, MSG_DONTWAIT, (struct sockaddr *)&in, sizeof in) == 2);
+    CHECK(write(peer, "abc", 3) == 2);
+    len = sizeof from;
+    CHECK(recvfrom(peer, buf, sizeof buf, MSG_PEEK, (struct sockaddr *)&from, &len) == 2 &&
+          memcmp(buf, "xy", 2) == 0 && from.sin_port == htons(8080));
+    CHECK(read(peer, buf, sizeof buf) == 2 && memcmp(buf, "xy", 2) == 0);
+    CHECK(shutdown(peer, SHUT_WR) == 0);
+    CHECK(fstat(peer, &st) == 0 && S_ISSOCK(st.st_mode));
+    CHECK(lseek(peer, 0, SEEK_CUR) == -1 && errno == ESPIPE);
+    CHECK(isatty(peer) == 0 && errno == ENOTTY);
+
+    file = open("net-test.txt", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(file >= AAR_FD_BASE && file != s && file != peer && file < FD_SETSIZE);
+    CHECK(write(file, "x", 1) == 1 && fstat(file, &st) == 0 && S_ISREG(st.st_mode));
+    CHECK(send(file, "x", 1, 0) == -1 && errno == ENOTSOCK);
+    pf[0] = (struct pollfd){ s, POLLRDNORM, 0 };
+    pf[1] = (struct pollfd){ peer, 0, 0 };
+    pf[2] = (struct pollfd){ -1, POLLOUT, POLLNVAL };
+    CHECK(poll(pf, 3, 50) == 2 && test_poll_timeout == 50000 &&
+          pf[0].revents == POLLRDNORM && pf[1].revents == POLLHUP && pf[2].revents == 0);
+    pf[3] = (struct pollfd){ file, POLLOUT, 0 };
+    CHECK(poll(pf, 4, 50) == 3 && test_poll_timeout == 0 && pf[3].revents == POLLOUT);
+    test_busy_file = file;
+    CHECK(poll(&pf[3], 1, 0) == 1 && pf[3].revents == POLLOUT);
+    test_busy_file = -1;
+    FD_ZERO(&rd);
+    FD_ZERO(&wr);
+    FD_SET(peer, &rd);
+    FD_SET(s, &rd);
+    FD_SET(s, &wr);
+    FD_SET(file, &wr);
+    CHECK(select(peer + 1, &rd, &wr, NULL, NULL) == 3 && test_poll_timeout == 0 &&
+          FD_ISSET(peer, &rd) && FD_ISSET(s, &rd) && FD_ISSET(file, &wr) && !FD_ISSET(s, &wr));
+    test_slept = 0;
+    CHECK(poll(NULL, 0, 10) == 0 && test_slept == 10000u);
+    CHECK(poll(NULL, 0, 5000000) == 0 && test_slept == 5000010000ull);
+
+    CHECK(close(file) == 0 && unlink("net-test.txt") == 0 && close(peer) == 0);
+    test_close_rc = AAR_E_BUSY;
+    CHECK(close(s) == -1 && errno == EBUSY);
+    test_close_rc = AAR_OK;
+    CHECK(close(s) == 0);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(s == TEST_SOCKET);
+    test_close_rc = AAR_E_IO;
+    CHECK(close(s) == -1 && errno == EIO);
+    test_close_rc = 0;
+    CHECK(send(s, "x", 1, 0) == -1 && errno == EBADF);
+    CHECK(poll(pf, 1, 0) == 1 && pf[0].revents == POLLNVAL);
+    return 0;
+}
+
+static int test_net_names(void)
+{
+    struct addrinfo hints = { .ai_socktype = SOCK_DGRAM, .ai_flags = AI_NUMERICHOST |
+                                                                  AI_NUMERICSERV };
+    struct addrinfo *res = NULL;
+    struct hostent *he;
+    char host[INET6_ADDRSTRLEN], service[6];
+    uint8_t bytes[16];
+    struct in_addr legacy;
+
+    CHECK(getaddrinfo("fe80::1%5", "9000", &hints, &res) == 0 && res && !res->ai_next);
+    CHECK(res->ai_family == AF_INET6 && res->ai_protocol == IPPROTO_UDP);
+    CHECK(getnameinfo(res->ai_addr, res->ai_addrlen, host, sizeof host,
+                      service, sizeof service, NI_NUMERICHOST | NI_NUMERICSERV) == 0 &&
+          strcmp(host, "fe80::1%5") == 0 && strcmp(service, "9000") == 0);
+    freeaddrinfo(res);
+    CHECK(getaddrinfo("example.test", "90", &hints, &res) == EAI_NONAME && !res);
+    hints.ai_flags = AI_PASSIVE;
+    hints.ai_family = AF_INET;
+    CHECK(getaddrinfo(NULL, "80", &hints, &res) == 0 &&
+          ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == htonl(INADDR_ANY));
+    freeaddrinfo(res);
+    CHECK(getaddrinfo("example.test", "53", &hints, &res) == 0 &&
+          ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == htonl(0xc0000201u) &&
+          ((struct sockaddr_in *)res->ai_addr)->sin_port == htons(53));
+    freeaddrinfo(res);
+    CHECK(getaddrinfo("missing.test", NULL, &hints, &res) == EAI_NONAME);
+    he = gethostbyname("example.test");
+    CHECK(he && he->h_addrtype == AF_INET && he->h_length == 4 &&
+          memcmp(he->h_addr_list[0], test_v4.addr, 4) == 0 && !he->h_addr_list[1]);
+    CHECK(inet_pton(AF_INET6, "::ffff:192.0.2.1", bytes) == 1 &&
+          inet_ntop(AF_INET6, bytes, host, sizeof host) == host &&
+          strcmp(host, "::ffff:192.0.2.1") == 0);
+    CHECK(inet_pton(AF_INET6, "1:2:3:4:5:6:7:8::", bytes) == 0);
+    CHECK(inet_pton(AF_INET, "300.0.2.1", bytes) == 0);
+    CHECK(inet_aton("0xc0000201", &legacy) == 1 &&
+          strcmp(inet_ntoa(legacy), "192.0.2.1") == 0 && inet_addr("bad") == INADDR_NONE);
+    return 0;
+}
+
+static int test_net(void)
+{
+    const aar_api *saved = aar_api_ptr;
+    aar_api fake = {0};
+    int rc;
+
+    CHECK(aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0) == AAR_E_NOSYS);
+    CHECK(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT);
+    memcpy(&fake, saved, saved->size < sizeof fake ? saved->size : sizeof fake);
+    fake.size = sizeof fake;
+    install_test_net(&fake);
+    aar_api_ptr = &fake;
+    rc = test_net_fd() || test_net_names();
+    aar_api_ptr = saved;
+    return rc;
+}
+
 int aar_main(int argc, char **argv)
 {
     CHECK(argc == 2 && strcmp(argv[0], "app") == 0 && strcmp(argv[1], "one") == 0);
@@ -619,7 +802,7 @@ int aar_main(int argc, char **argv)
         test_open_flags() || test_big_size() || test_wrappers() ||
         test_names() || test_truncate() || test_modes() || test_fstat_descriptor() ||
         test_utime() ||
-        test_clock() || test_env())
+        test_clock() || test_env() || test_net())
         return 1;
     printf("printf %d %s %5.2f\n", 42, "ok", 3.14159);
     puts("runtime_test PASS");

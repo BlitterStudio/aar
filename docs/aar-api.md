@@ -3402,8 +3402,9 @@ left is `AAR_E_NOMEM`. A refusal by the client is `AAR_E_ACCES`. Gate:
 int aar_net_close(int s);
 ```
 
-Closes the socket and frees its id, whatever the client's result is. A
-socket id that is not open is `AAR_E_BADF`. Gate: `AAR_GROUP_NET` and
+Closes the socket and frees its id, whatever the client's result is. An
+`AAR_E_BUSY` before submission leaves the socket open; retry the close.
+A socket id that is not open is `AAR_E_BADF`. Gate: `AAR_GROUP_NET` and
 `AAR_API_COVERS(api, net_close)`. Missing slot: `AAR_E_NOSYS`. Minimum
 minor: 6.
 

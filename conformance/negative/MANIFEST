@@ -71,7 +71,7 @@ stack-65544 a32 C-ELF.35 INVAL INVAL
 stack-131080 a32 C-ELF.35 INVAL INVAL
 group-experimental-28 a32 C-ELF.37 NOGROUP ok
 group-experimental-31 a32 C-ELF.37 NOGROUP ok
-group-reserved-5 a32 C-ELF.37 NOGROUP ok
+group-reserved-6 a32 C-ELF.37 NOGROUP ok
 group-reserved-27 a32 C-ELF.37 NOGROUP ok
 group-optional-unknown a32 C-ELF.37 OK ok
 note-namesz-8 a32 C-ELF.38 PROFILE|INVAL refuse
@@ -154,7 +154,7 @@ stack-65544 a64 C-ELF.35 INVAL INVAL
 stack-131080 a64 C-ELF.35 INVAL INVAL
 group-experimental-28 a64 C-ELF.37 NOGROUP ok
 group-experimental-31 a64 C-ELF.37 NOGROUP ok
-group-reserved-5 a64 C-ELF.37 NOGROUP ok
+group-reserved-6 a64 C-ELF.37 NOGROUP ok
 group-reserved-27 a64 C-ELF.37 NOGROUP ok
 group-optional-unknown a64 C-ELF.37 OK ok
 note-namesz-8 a64 C-ELF.38 PROFILE|INVAL refuse

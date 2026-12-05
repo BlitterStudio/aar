@@ -103,13 +103,13 @@ static void check_note_of(const struct row *r, const struct aar_load_plan *plan)
         CHECK(plan->groups_required == (1u << 28));
     else if (strcmp(r->name, "group-experimental-31") == 0)
         CHECK(plan->groups_required == (1u << 31));
-    else if (strcmp(r->name, "group-reserved-5") == 0)
-        CHECK(plan->groups_required == (1u << 5));
+    else if (strcmp(r->name, "group-reserved-6") == 0)
+        CHECK(plan->groups_required == (1u << 6));
     else if (strcmp(r->name, "group-reserved-27") == 0)
         CHECK(plan->groups_required == (1u << 27));
     else if (strcmp(r->name, "group-optional-unknown") == 0)
         CHECK(plan->groups_required == 0 &&
-              plan->groups_optional == ((1u << 5) | (1u << 27) | (1u << 28)));
+              plan->groups_optional == ((1u << 6) | (1u << 27) | (1u << 28)));
     else if (strcmp(r->name, "heap-max") == 0)
         CHECK(plan->min_heap_mib == 0xFFFFFFFFu);
     else if (strcmp(r->name, "heap-wrap") == 0)

@@ -45,6 +45,13 @@
  * Not provided, and so a link error when used: _link (so `link`), fchmod,
  * futimes, symlink, readlink, fsync. The table has no such calls.
  *
+ * Sockets. With AAR_GROUP_NET the runtime picks socket ids from the id space
+ * of its open files, so a socket is a descriptor: `_read`, `_write`, `_close`,
+ * `_fstat`, `_lseek`, `_isatty` and `ftruncate` here know which descriptors
+ * are sockets (sock_kind, filled by socket and accept in sockets.c) and send
+ * those to aar_net_*; a socket is never a file. The POSIX socket calls, poll,
+ * select, fcntl, ioctl and the name and address functions are in sockets.c.
+ *
  * aar_alloc and aar_free sit on newlib's malloc.
  *
  * SPDX-License-Identifier: MIT
@@ -90,6 +97,91 @@ static int fail(int rc)
 {
     errno = errno_of(rc);
     return -1;
+}
+
+/* The errno of an AAR_E_* code from a socket call. The codes that mean
+ * something else for a file (NOSPC: a datagram too large) are mapped here. */
+int aar_net_errno(int rc)
+{
+    switch (rc) {
+    case AAR_E_INVAL:      return EINVAL;
+    case AAR_E_NOMEM:      return ENOMEM;
+    case AAR_E_BUSY:       return EBUSY;
+    case AAR_E_ACCES:      return EACCES;
+    case AAR_E_NOSYS:      return ENOSYS;
+    case AAR_E_TIMEDOUT:   return ETIMEDOUT;
+    case AAR_E_FAULT:      return EFAULT;
+    case AAR_E_NOSPC:      return EMSGSIZE;
+    case AAR_E_BADF:       return EBADF;
+    case AAR_E_AGAIN:      return EAGAIN;
+    case AAR_E_INPROGRESS: return EINPROGRESS;
+    case AAR_E_ALREADY:    return EALREADY;
+    case AAR_E_ISCONN:     return EISCONN;
+    case AAR_E_NOTCONN:    return ENOTCONN;
+    case AAR_E_CONNREFUSED: return ECONNREFUSED;
+    case AAR_E_CONNRESET:  return ECONNRESET;
+    case AAR_E_ADDRINUSE:  return EADDRINUSE;
+    case AAR_E_ADDRNOTAVAIL: return EADDRNOTAVAIL;
+    case AAR_E_UNREACH:    return EHOSTUNREACH;
+    default:               return EIO;
+    }
+}
+
+static int fail_net(int rc)
+{
+    errno = aar_net_errno(rc);
+    return -1;
+}
+
+/* ---- Sockets among the descriptors -------------------------------------- */
+
+/* Two bits per descriptor: zero for non-sockets, otherwise AAR_SOCK_*.
+ * The inline map handles the usual small ids without allocating. */
+static uint32_t sock_inline[8];
+static uint32_t *sock_overflow;
+static size_t sock_words;
+
+int aar_sock_kind(int fd)
+{
+    unsigned word = (unsigned)fd / 16u;
+    unsigned shift = ((unsigned)fd % 16u) * 2u;
+    size_t base = sizeof sock_inline / sizeof *sock_inline;
+
+    if (fd < 0)
+        return 0;
+    if (word < base)
+        return (int)((sock_inline[word] >> shift) & 3u);
+    word -= (unsigned)base;
+    return word < sock_words ? (int)((sock_overflow[word] >> shift) & 3u) : 0;
+}
+
+int aar_sock_set_kind(int fd, int kind)
+{
+    unsigned word = (unsigned)fd / 16u;
+    unsigned shift = ((unsigned)fd % 16u) * 2u;
+    size_t base = sizeof sock_inline / sizeof *sock_inline;
+    uint32_t *p;
+
+    if (word < base) {
+        p = &sock_inline[word];
+    } else {
+        word -= (unsigned)base;
+        if (word >= sock_words) {
+            size_t words = (size_t)word + 1;
+
+            if (!kind)
+                return 0;
+            p = realloc(sock_overflow, words * sizeof *p);
+            if (!p)
+                return -1;
+            memset(p + sock_words, 0, (words - sock_words) * sizeof *p);
+            sock_overflow = p;
+            sock_words = words;
+        }
+        p = &sock_overflow[word];
+    }
+    *p = (*p & ~(3u << shift)) | ((uint32_t)kind << shift);
+    return 0;
 }
 
 /* ---- Heap --------------------------------------------------------------- */
@@ -199,7 +291,8 @@ void _exit(int code)
 
 int _isatty(int fd)
 {
-    (void)fd;
+    if (aar_sock_kind(fd))
+        errno = ENOTTY;
     return 0;
 }
 
@@ -309,6 +402,14 @@ int _close(int fd)
 
     if (is_console(fd))
         return 0;
+    if (aar_sock_kind(fd)) {
+        /* A busy transport never submitted the close. A native close
+         * error, on the other hand, still releases the socket id. */
+        rc = aar_net_close(fd);
+        if (rc != AAR_E_BUSY)
+            aar_sock_set_kind(fd, 0);
+        return rc == AAR_OK ? 0 : fail_net(rc);
+    }
     rc = aar_file_close(fd);
     if (rc == AAR_OK)
         fd_set_append(fd, 0);
@@ -327,6 +428,21 @@ ssize_t _write(int fd, const void *buf, size_t count)
     if (count != 0 && !bytes) {
         errno = EFAULT;
         return -1;
+    }
+    if (count != 0 && aar_sock_kind(fd)) {
+        /* As write(2) on a socket: what the send took, which may be less
+         * than asked. */
+        uint32_t sent = 0;
+        uint32_t part = aar_socket_chunk(count);
+        int src = aar_net_send(fd, bytes, part, 0, NULL, &sent);
+
+        if (src != AAR_OK)
+            return fail_net(src);
+        if (sent > part) {
+            errno = EIO;
+            return -1;
+        }
+        return (ssize_t)sent;
     }
     if (count != 0 && fd_appends(fd)) {
         int64_t pos = 0;
@@ -372,12 +488,19 @@ ssize_t _read(int fd, void *buf, size_t count)
     }
     if (count == 0)
         return 0;
-    chunk = count > UINT32_MAX ? UINT32_MAX : (uint32_t)count;
-    rc = is_console(fd) ? aar_console_read(buf, chunk, &got) :
-                          aar_file_read(fd, buf, chunk, &got);
-    if (rc != AAR_OK) {
-        errno = errno_of(rc);
-        return -1;
+    if (aar_sock_kind(fd)) {
+        chunk = aar_socket_chunk(count);
+        rc = aar_net_recv(fd, buf, chunk, 0, NULL, &got);
+        if (rc != AAR_OK)
+            return fail_net(rc);
+    } else {
+        chunk = count > UINT32_MAX ? UINT32_MAX : (uint32_t)count;
+        rc = is_console(fd) ? aar_console_read(buf, chunk, &got) :
+                              aar_file_read(fd, buf, chunk, &got);
+        if (rc != AAR_OK) {
+            errno = errno_of(rc);
+            return -1;
+        }
     }
     if (got > chunk) {
         errno = EIO;
@@ -398,7 +521,7 @@ off_t _lseek(int fd, off_t offset, int whence)
     int64_t pos = 0;
     int rc;
 
-    if (is_console(fd)) {
+    if (is_console(fd) || aar_sock_kind(fd)) {
         errno = ESPIPE;
         return -1;
     }
@@ -472,6 +595,11 @@ int _fstat(int fd, struct stat *st)
     int rc;
 
     memset(st, 0, sizeof(*st));
+    if (aar_sock_kind(fd)) {
+        st->st_mode = S_IFSOCK | 0600;
+        st->st_blksize = 4096;
+        return 0;
+    }
     if (is_console(fd)) {
         st->st_mode = S_IFCHR | 0600;
         return 0;
@@ -612,7 +740,7 @@ int ftruncate(int fd, off_t length)
 {
     int rc;
 
-    if (is_console(fd) || length < 0) {
+    if (is_console(fd) || aar_sock_kind(fd) || length < 0) {
         errno = EINVAL;
         return -1;
     }

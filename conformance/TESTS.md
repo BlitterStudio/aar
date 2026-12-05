@@ -15,7 +15,7 @@ Columns, in this order: `id`, `spec` (section of the specification), `level`,
 | Column | Values |
 |---|---|
 | level | `MUST`: the statement says MUST or MUST NOT, or states a rule without a keyword (a platform behaviour that is not optional). `SHOULD`: the statement says SHOULD. `MAY`: a permission; never tested, listed so that nothing is lost. |
-| group | `core`, `display`, `input`, `audio`, `gl`, `services`: the group that must be declared in `AARInfo.groups` for the test to apply. `zz9000`: applies when `AARInfo.platform_id` is `AAR_PLATFORM_ZZ9000` (a platform extension of the standard, section 8.8). |
+| group | `core`, `display`, `input`, `audio`, `gl`, `services`, `net`: the group that must be declared in `AARInfo.groups` for the test to apply. `zz9000`: applies when `AARInfo.platform_id` is `AAR_PLATFORM_ZZ9000` (a platform extension of the standard, section 8.8). |
 | profile | `any`, `a32` or `a64`. A test of another profile is not printed and does not count. |
 | judged by | `payload`: a conformance app judges it from inside and prints the line (the runner relays it and fails the id if it is missing); the check text says when the runner takes part as a peer. `runner`: the client side judges it, black box, through `aar.library`. `operator`: needs a person or an external event; `SKIP manual` unless the runner is started with `INTERACTIVE`. `none`: not tested; the check text says why. |
 | impl | `yes`: the suite prints this id today (the scripts check that it is in the sources). `todo`: not written yet; the runner prints `SKIP not implemented` for it, which keeps a full run from claiming conformance. |
@@ -81,7 +81,7 @@ and `AARProbeMemory`.
 | C-ELF.34 | 2.3 | MUST | core | any | runner | yes | a nonzero `stack_bytes` below 64 KiB refused with `AAR_E_INVAL` by both load and probe, including when `api_major` is also wrong |
 | C-ELF.35 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` that is not a multiple of 16 refused with `AAR_E_INVAL` by both load and probe |
 | C-ELF.36 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` 0, 64 KiB and 1 MiB all load and run |
-| C-ELF.37 | 2.3 | MUST | core | any | runner | yes | `groups_required` with a bit that no platform sets (reserved bit 5 or 27, experimental bit 28 or 31) refused with `AAR_E_NOGROUP`; unknown bits of `groups_optional` are ignored: the image loads and runs [spec question 4] |
+| C-ELF.37 | 2.3 | MUST | core | any | runner | yes | `groups_required` with a bit that no platform sets (reserved bit 6 or 27, experimental bit 28 or 31) refused with `AAR_E_NOGROUP`; unknown bits of `groups_optional` are ignored: the image loads and runs [spec question 4] |
 | C-ELF.38 | 2.3 | MUST | core | any | runner | yes | wrong note name or descriptor size is refused; a nonzero reserved word returns `AAR_E_INVAL` from both load and probe, even with `api_minor_required` below the floor |
 | C-ELF.39 | 5.2 | MUST | core | any | runner | yes | `AARInfo.max_image_bytes` is at least 16 MiB |
 | C-ELF.40 | 4.1 | MUST | core | any | runner | yes | `min_heap_mib` above anything the platform can commit (0xFFFFFFFF, and 0x10000001, which wraps to 1 MiB in 32-bit bytes) is refused. The load call returns `AAR_E_NOMEM`, or `AAR_E_NORESOURCE` with a reason in `AARStatusInfo.reason` [spec questions 40 and 60] |
@@ -137,7 +137,7 @@ because the registers differ.
 | C-TABLE.5 | 3.3 | MUST | audio | any | payload | yes | with the audio group declared the table covers `audio_open` and `audio_close` and they are non-NULL (`audio_stats` may be NULL) |
 | C-TABLE.6 | 3.3 | MUST | gl | any | payload | yes | with the GL group declared the table covers and fills `gl_bind`, `gl_swap`, `gl_unbind` |
 | C-TABLE.7 | 3.3 | MUST | services | any | payload | yes | with the services group declared the table covers and fills the eight services slots |
-| C-TABLE.8 | 3.3 | MUST | core | any | payload | yes | for each group whose bit is clear, every slot of the group that `size` covers is NULL (a slot that is present fails the row and is not called), and the group's wrappers return `AAR_E_NOSYS` (or 0, NULL, nothing) and never fault (spec 3.3 rule 2) |
+| C-TABLE.8 | 3.3 | MUST | core | any | payload | yes | for each group whose bit is clear, every slot of the group that `size` covers is NULL (a slot that is present fails the row and is not called), and the group's wrappers (including the fourteen `aar_net_*` calls) return `AAR_E_NOSYS` (or 0, NULL, nothing) and never fault (spec 3.3 rule 2) |
 | C-TABLE.9 | 3.3 | MUST | core | any | payload | yes | `aar_map_file`, `aar_unmap_file` and `aar_ext` are either absent (the wrapper gives `AAR_E_NOSYS`, `ext` gives NULL) or work: a 16-byte file the payload writes maps with the right bytes, and `AAR_E_NOSYS` from a present `map_file` is accepted (7.1: a platform MAY) |
 | C-TABLE.10 | 3.3 | MUST | core | any | payload | yes | `platform_id` in the table equals `aar_info.platform_id` and the runner's `AARInfo.platform_id`, and `aar_info.shared_granule` equals `AARInfo.shared_granule` (spec 3.4) |
 | C-TABLE.11 | 3.4 | MUST | core | any | payload | yes | `aar_get_info` with a `size` of 16 changes only the first 16 bytes of the caller's structure |
@@ -153,14 +153,16 @@ because the registers differ.
 | C-TABLE.21 | 8.7 | MUST | core | a64 | payload | yes | every `AAR_CPU_A64_*` bit set identifies a supported feature: CRC32, LSE atomics, AES, SHA, dot product, FP16 execute without a fault |
 | C-TABLE.22 | 8.8 | MUST | core | any | payload | yes | `aar_ext` with an unknown platform id or extension id returns NULL |
 | C-TABLE.23 | 8.8 | MUST | zz9000 | any | payload | yes | `aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)` returns a table whose `size` covers `build_id`; `gl_bind_flags` is NULL when the GL group is absent |
-| C-TABLE.24 | 3.5 | MUST | core | any | payload | yes | the error codes a call returns are the ones of section 3.5: over a battery of failing calls the payload makes (files, heap, shared buffers, groups, absent slots), no code is outside -1 to -17 |
+| C-TABLE.24 | 3.5 | MUST | core | any | payload | yes | the error codes a call returns are the ones of section 3.5: over a battery of failing calls the payload makes (files, heap, shared buffers, groups, absent slots), no code is outside -1 to -29 (the codes of the network group, -19 to -29, are included) |
 | C-TABLE.25 | 3.6 | MUST | core | any | none | todo | not tested here: the major and minor check on the client's view is C-CLIENT.3 |
-| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 85 slots (42 core, five optional slots, the groups, three async file slots, two optional native requesters and one optional native menu slot) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
+| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 99 slots (42 core, five optional slots, the groups including the fourteen network slots, three async file slots, two optional native requesters and one optional native menu slot) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
 | C-TABLE.27 | 3.3 | MUST | core | any | none | todo | not tested: apps MUST NOT gate on `version`; an obligation of the app |
 | C-TABLE.28 | 3.5 | MUST | core | any | none | todo | not tested: the numeric values of the error codes are pinned by the header and `tests/abi_check.sh` |
 | C-TABLE.29 | 8.8 | SHOULD | core | any | none | todo | not tested: an app that uses an extension SHOULD say it is not portable; documentation of the app |
-| C-TABLE.30 | 8.1 | MUST | core | any | payload | yes | neither the table `groups` word nor `aar_info.groups` has a bit from 5 to 27 set (reserved for later versions of the standard, spec 8.1); bits 28 to 31 are for experiments and are allowed; the client's `AARInfo.groups` is checked by C-CLIENT.5 |
+| C-TABLE.30 | 8.1 | MUST | core | any | payload | yes | neither the table `groups` word nor `aar_info.groups` has a bit from 6 to 27 set (reserved for later versions of the standard, spec 8.1); bits 28 to 31 are for experiments and are allowed; the client's `AARInfo.groups` is checked by C-CLIENT.5 |
 | C-TABLE.31 | 3.3 | MUST | core | any | none | todo | not tested: `AAR_API_COVERS` and the wrapper gating belong to libaar, tested by `libaar/tests/runtime_test.sh` (`CORE_ONLY=1`) |
+| C-TABLE.32 | 3.3 | MUST | net | any | payload | yes | with the network group declared the table covers and fills the fourteen network slots (`net_socket` to `net_resolve`) |
+| C-TABLE.33 | 3.4 | MUST | core | any | payload | yes | `aar_info.max_sockets` is at least 16 (`AAR_MIN_SOCKETS`) when the network group is declared and 0 when it is not (`AARInfo` has no such field: the limit is per app) |
 
 ## C-MEM: private memory (section 4.1)
 
@@ -671,6 +673,70 @@ fixture instead requires all the slots for these six rows.
 | C-SERVICES.10 | 8.6 | MUST | services | any | none | todo | not tested: byte counts of whole buffers are `uint64_t`; a test would need buffers of 4 GiB or more |
 | C-SERVICES.11 | 8.6 | MAY | services | any | none | todo | not tested: a platform MAY implement any subset of algorithms and codecs (C-SERVICES.1, 2, 5 and 7 accept `AAR_E_NOSYS`) |
 
+## C-NET: network group (section 8.9)
+
+`conf_net` opens its own sockets on `127.0.0.1`. On the Amiga it needs a
+`bsdsocket.library` stack with IPv4 loopback and a `localhost` entry. C-NET.31
+accepts `AAR_E_TIMEDOUT` if DNS returns a temporary failure. The runner sets
+`AAR_SERVEF_NET` for the network tests except the policy variant.
+
+The runner skips C-NET when `AAR_GROUP_NET` is not declared. The payload also
+skips when run without the group. C-TABLE.8 checks absent group slots and
+wrappers; C-TABLE.32 and C-TABLE.33 check the 14 network slots and the
+per-app `max_sockets` limit.
+
+| id | spec | level | group | profile | judged by | impl | check |
+|---|---|---|---|---|---|---|---|
+| C-NET.1 | 8.9 | MUST | net | any | payload | yes | IPv4 stream and datagram sockets get distinct ids at or above `AAR_FD_BASE`, with or without `AAR_SOCKF_NONBLOCK`; an unknown family, type or flag returns `AAR_E_INVAL` |
+| C-NET.2 | 8.9 | MUST | net | any | payload | yes | `net_close` succeeds; a second close, an option read on the closed id and a close of id -1 return `AAR_E_BADF`; a new socket can be opened |
+| C-NET.3 | 8.9 | MUST | net | any | payload | yes | a file and a socket have distinct ids. File close, read, write and seek on a socket id fail with `AAR_E_BADF`, as do the socket operations that take a single id when given a file id. Both objects still work |
+| C-NET.4 | 8.9 | MUST | net | any | payload | yes | TCP bind and listen and UDP bind work on `127.0.0.1:0`. The local name has the IPv4 loopback address, zero scope and padding, and a nonzero port |
+| C-NET.5 | 8.9 | MUST | net | any | payload | yes | binding to the listener's address returns `AAR_E_ADDRINUSE`; binding to the unassigned test address `192.0.2.1` returns `AAR_E_ADDRNOTAVAIL` |
+| C-NET.6 | 8.9 | MUST | net | any | payload | yes | a blocking connect and accept complete. Accept returns a new id in blocking mode and reports the client's address |
+| C-NET.7 | 8.9 | MUST | net | any | payload | yes | a non-blocking connect returns `AAR_E_INPROGRESS`. A second connect while or just after it finishes returns `AAR_E_ALREADY` or `AAR_E_ISCONN`. Poll reports `AAR_POLL_OUT`, `AAR_SO_ERROR` is 0 and a further connect is `AAR_E_ISCONN` |
+| C-NET.8 | 8.9 | MUST | net | any | payload | yes | `AAR_SO_NONBLOCK` starts at 1 with `AAR_SOCKF_NONBLOCK`, 0 otherwise, and can be changed. An empty non-blocking accept or datagram recv returns `AAR_E_AGAIN`. Accept from a non-blocking listener returns a blocking socket |
+| C-NET.9 | 8.9 | MUST | net | any | payload | yes | `AAR_NETF_DONTWAIT` on a blocking recv gives `AAR_E_AGAIN` without waiting for the socket timeout, and ready send and recv work. An unknown flag returns `AAR_E_INVAL` |
+| C-NET.10 | 8.9 | MUST | net | any | payload | yes | stream bytes arrive in order in both directions. Counts respect the supplied length, an empty send succeeds with 0 bytes, and stream recv reports the peer address. An explicit destination on a connected stream is ignored or returns `AAR_E_ISCONN` |
+| C-NET.11 | 8.9 | MUST | net | any | payload | yes | with small buffers and nobody reading, non-blocking send and blocking send with `AAR_NETF_DONTWAIT` eventually return `AAR_E_AGAIN`. Short sends are allowed. The receiver drains exactly the bytes accepted |
+| C-NET.12 | 8.9 | MUST | net | any | payload | yes | after `net_shutdown(AAR_SHUT_WR)`, recv returns the preceding data and then `AAR_OK` with 0 bytes. The other direction still works |
+| C-NET.13 | 8.9 | MUST | net | any | payload | yes | `AAR_NETF_PEEK` returns the queued byte without consuming it. `AAR_SO_NREAD` is 0 before sending, 1 both before and after the peek, and 0 after receiving |
+| C-NET.14 | 8.9 | MUST | net | any | payload | yes | shutdown of an unconnected stream returns `AAR_E_NOTCONN`; direction 3 returns `AAR_E_INVAL`; `AAR_SHUT_RDWR` succeeds on a connected stream |
+| C-NET.15 | 8.9 | MUST | net | any | payload | yes | `net_name(AAR_NAME_PEER)` on an unconnected stream returns `AAR_E_NOTCONN`, and selector 2 returns `AAR_E_INVAL`. Connected sockets report the expected local and peer addresses |
+| C-NET.16 | 8.9 | MUST | net | any | payload | yes | `REUSEADDR`, `KEEPALIVE`, `BROADCAST` and `TCP_NODELAY` read back as set. `RCVTIMEO_MS` and `SNDTIMEO_MS` start at 0 and round-trip. Both buffer options can be set and report a positive effective size. `SO_ERROR` starts at 0 |
+| C-NET.17 | 8.9 | MUST | net | any | payload | yes | setting or getting an unknown option, and setting `AAR_SO_ERROR` or `AAR_SO_NREAD`, return `AAR_E_INVAL` |
+| C-NET.18 | 8.9 | MUST | net | any | payload | yes | addressed datagrams include the sender address. A peek leaves the datagram queued; a short recv returns its prefix and discards the rest. The following datagram arrives intact, and a reply to the reported sender arrives |
+| C-NET.19 | 8.9 | MUST | net | any | payload | yes | connect on a non-blocking datagram socket returns `AAR_OK` and sets the default peer for `net_name` and sends without an address |
+| C-NET.20 | 8.9 | MUST | net | any | payload | yes | a 70000-byte IPv4 datagram returns `AAR_E_NOSPC` |
+| C-NET.21 | 8.9 | MUST | net | any | payload | yes | idle TCP is writable; data and a pending connection make their respective sockets readable. Poll reports only requested IN and OUT events and counts two ready records in a set of three |
+| C-NET.22 | 8.9 | MUST | net | any | payload | yes | poll with n 0 or an idle socket waits for a 100 ms timeout and returns no ready records. Timeout 0 does not wait. A negative id is skipped, a closed id and a file id report `AAR_POLL_NVAL` even unasked |
+| C-NET.23 | 8.9 | MUST | net | any | payload | yes | a poll event mask containing `AAR_POLL_HUP` returns `AAR_E_INVAL`; `AAR_NET_POLL_MAX` records work, and one more returns `AAR_E_INVAL` |
+| C-NET.24 | 8.9 | MUST | net | any | payload | yes | peer close makes the socket readable for EOF, and poll reports `AAR_POLL_HUP` even unasked |
+| C-NET.25 | 8.9 | MUST | net | any | payload | yes | with `AAR_SO_RCVTIMEO_MS` set to 150, a blocking recv with no data and an accept with no pending connection wait at least 100 ms and end with `AAR_E_AGAIN` |
+| C-NET.26 | 8.9 | MUST | net | any | payload | yes | a blocking send with no room and `AAR_SO_SNDTIMEO_MS` set to 150 waits at least 100 ms and ends with `AAR_E_AGAIN` |
+| C-NET.27 | 8.9 | MUST | net | any | payload | yes | a connect to a reserved but unlistened loopback port returns `AAR_E_CONNREFUSED`. If a non-blocking connect first returns `AAR_E_INPROGRESS`, poll reports `AAR_POLL_OUT` and `AAR_POLL_ERR`, and `AAR_SO_ERROR` reads `AAR_E_CONNREFUSED` once and then 0 |
+| C-NET.28 | 8.9 | MUST | net | any | payload | yes | send after the peer closed returns `AAR_E_CONNRESET` once the closure is known to the sender |
+| C-NET.29 | 8.9 | MUST | net | any | payload | yes | resolve of numeric `127.0.0.1` with family 0 or `AAR_AF_INET` returns the single IPv4 loopback record with port 0 |
+| C-NET.30 | 8.9 | MUST | net | any | payload | yes | resolve of `localhost` with family 0 or `AAR_AF_INET` returns loopback among the results, each with a matching family and port 0. With max 1 it returns exactly one result |
+| C-NET.31 | 8.9 | MUST | net | any | payload | yes | resolve of `nonexistent.invalid` returns `AAR_E_NOHOST`; `AAR_E_TIMEDOUT` is accepted with a note when DNS returns a temporary failure |
+| C-NET.32 | 8.9 | MUST | net | any | payload | yes | resolve with an empty or 256-byte host, a max of 0 or 17, or an unknown family returns `AAR_E_INVAL` |
+| C-NET.33 | 8.9 | MUST | net | any | payload | yes | IPv6 socket creation returns an id or `AAR_E_NOSYS`; resolve of `::1` with `AAR_AF_INET6` returns the single IPv6 loopback record with port 0 or `AAR_E_NOSYS` |
+| C-NET.34 | 8.9 | MUST | net | any | payload | yes | `AAR_MIN_SOCKETS` datagram sockets can be open at once with distinct ids |
+| C-NET.35 | 8.9 | MUST | net | any | payload | yes | poll with n 0 and a 35 s timeout returns `AAR_OK` after the requested wait, not after the 30 s runtime file deadline. `SKIP host:` without an Amiga runner |
+| C-NET.36 | 8.9 | MUST | net | any | runner | yes | without `AAR_SERVEF_NET`, socket, resolve and poll return `AAR_E_ACCES` and the app exits normally |
+| C-NET.37 | 8.9 | MUST | net | any | runner | yes | stop ends parked recv, accept and poll calls with `AAR_E_IO`. The runner stops each variant 1.5 s after the app announces its wait |
+| C-NET.38 | 8.9 | MUST | net | any | runner | yes | the app exits leaving a listening TCP socket and a bound UDP socket. A second app binds both ports again |
+| C-NET.39 | 8.9 | MUST | net | any | none | todo | not tested here: 24-byte big-endian address records, addressed send and recv with `AAR_NET_ENTRY_ADDR` and data at offset 24, 8-byte big-endian poll records, and resolve records overwriting the input name at offset 0. These are transport details |
+| C-NET.40 | 8.9 | MUST | net | any | none | todo | not tested: `AAR_E_TIMEDOUT` from connect after the configured send timeout and `AAR_E_UNREACH` on an unreachable network need a route that loopback cannot provide |
+| C-NET.41 | 8.9 | MUST | net | any | none | todo | not tested: native sockets stay non-blocking, the client continues service for display, input and audio while network calls wait, Amiga DNS uses a worker process, and numeric resolution does not query DNS. These need client-side observation |
+| C-NET.42 | 8.9 | MUST | net | any | none | todo | not tested: freeing the id when native close fails needs error injection |
+| C-NET.43 | 8.9 | MAY | net | any | none | todo | not tested separately: a client may refuse any network operation with `AAR_E_ACCES`. C-NET.36 covers refusal without the serve flag |
+| C-NET.44 | 8.9 | MUST | net | any | none | todo | not tested here: a client with no network service answers `AAR_E_NOSYS`. C-NET.36 tests the separate case of a client configured to deny access |
+| C-NET.45 | 8.9 | MUST | net | any | none | todo | not tested: stop also cancels a held send, connect or resolve with `AAR_E_IO`. The loopback stop cases exercise recv, accept and poll |
+| C-NET.46 | 8.9 | MUST | net | any | none | todo | not tested here: `aar-run` enables networking only with `NET/S`. The runner calls `aar_serve` directly |
+| C-NET.47 | 8.9 | MAY | net | any | none | todo | not tested here: an embedder may install `aar_serve_hooks.net_policy` to refuse individual connects, binds, addressed sends and resolves |
+| C-NET.48 | 8.9 | MUST | net | any | none | todo | not tested here: the libc socket glue maps AAR error codes to POSIX `errno` and maps `AAR_E_NOHOST` to `EAI_NONAME` for `getaddrinfo`. The payload calls the AAR wrappers directly |
+| C-NET.49 | 8.9 | MUST | net | any | none | todo | not tested separately: claim release closes the client's sockets and frees the runtime's ids. C-NET.38 checks port reuse after a normal exit and release |
+
 ## C-FREE: freestanding build, leaks, release (sections 3.8, 5.6, 8.6, 10.2)
 
 | id | spec | level | group | profile | judged by | impl | check |
@@ -712,8 +778,8 @@ developers.
    only the APSR bits, and `CurrentEL` and `DAIF` trap at EL0. Either name an
    observable consequence or drop the sentence from the test surface.
    settled: spec 3.2 (the mode shows in two effects: the profile's instruction state, and a fault on a privileged instruction where the runtime isolates; C-ENTRY.23 and C-ENTRY.24)
-4. **Group bits** (8.1). Bits 5 to 27 were neither defined nor reserved.
-   settled: spec 8.1 (bits 5 to 27 are reserved for later versions and no platform sets one, bits 28 to 31 are for experiments of a platform; a required group the platform lacks is `AAR_E_NOGROUP` whether the bit is defined, reserved or experimental, and unknown bits of `groups_optional` are ignored: C-ELF.37)
+4. **Group bits** (8.1). Bits 5 to 27 were neither defined nor reserved (bit 5 is now `AAR_GROUP_NET`).
+   settled: spec 8.1 (bits 6 to 27 are reserved for later versions and no platform sets one, bits 28 to 31 are for experiments of a platform; a required group the platform lacks is `AAR_E_NOGROUP` whether the bit is defined, reserved or experimental, and unknown bits of `groups_optional` are ignored: C-ELF.37)
 5. **LOW_MEMORY** (4.1) has no thresholds ("once per low-water crossing", "high-water
    mark"). A test has to exhaust the pool, which the host runner cannot do
    (heap arena fixed at 8 MiB with no trigger), so C-MEM.12 cannot pass there

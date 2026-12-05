@@ -17,6 +17,11 @@
 #define HOST_FD_COUNT ((int)AAR_MIN_FILES)
 #define HOST_PATH_MAX AAR_PATH_MAX
 
+/* Sockets: AAR_MIN_SOCKETS ids that follow the file ids, so that an id never
+ * names a file and a socket at once (net.c). */
+#define HOST_SOCK_BASE (HOST_FD_BASE + HOST_FD_COUNT)
+#define HOST_SOCK_COUNT ((int)AAR_MIN_SOCKETS)
+
 /* One queue per direction, AAR_QUEUE_DEPTH_DEFAULT slots, one kept free. */
 #define HOST_MSG_SLOTS AAR_QUEUE_DEPTH_DEFAULT
 #define HOST_MSG_CAP AAR_MSG_CAPACITY
@@ -38,9 +43,11 @@
 #define HOST_ARENA_BYTES (8u << 20)
 
 /* What the table's groups word says this runner implements: the groups below
- * always, and AAR_GROUP_GL when host_gl_init found a usable context. */
+ * always, and AAR_GROUP_GL when host_gl_init found a usable context. The
+ * network group is always present: without --net every call is AAR_E_ACCES. */
 #define HOST_GROUPS_BASE (AAR_GROUP_DISPLAY | AAR_GROUP_INPUT | \
-                          AAR_GROUP_AUDIO | AAR_GROUP_SERVICES)
+                          AAR_GROUP_AUDIO | AAR_GROUP_SERVICES | \
+                          AAR_GROUP_NET)
 #define HOST_GROUPS (HOST_GROUPS_BASE | (host_gl_available() ? AAR_GROUP_GL : 0u))
 
 struct host_options {
@@ -58,6 +65,7 @@ struct host_options {
     const char *dump_front;
     int selftest;
     int no_gl;
+    int net;
     const char *env_dir;
 };
 
@@ -161,5 +169,11 @@ void host_memory_set_low_notify(void (*fn)(void));
 int host_shared_alloc(uint64_t bytes, int runtime_owned, aar_shared *out);
 void host_shared_free_runtime(const void *p);
 uint64_t host_shared_used(void);
+
+/* net.c: the network group. host_net_shutdown closes every socket the app
+ * left open. Without --net (host_options()->net) every call is AAR_E_ACCES. */
+void host_net_init(void);
+void host_net_shutdown(void);
+void host_net_bind(aar_api *api);
 
 #endif

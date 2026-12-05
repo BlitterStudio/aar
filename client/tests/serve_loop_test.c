@@ -118,6 +118,7 @@ static void setup(const char *name)
     fflush(stdout);
     refplat_reset();
     hx_reset();
+    hx_net_reset();
     memset(&env, 0, sizeof(env));
     env.size = sizeof(env);
     env.alloc = t_alloc;
@@ -175,6 +176,7 @@ static void finish(void)
     CHECK(hx_timer_open_count == 0 && hx_ahi_open_count == 0);
     CHECK(hx_pub_locks == 0);
     CHECK(hx_host_libs_open == 0 && hx_locale_open_now == 0 && hx_clip_handles == 0);
+    CHECK(hx_net_live == 0 && hx_net_opened == 0 && !hx_net_worker);
     CHECK(hx_live_blocks == 0);
     CHECK(hx_bitmaps_live == 0 && hx_pointers_live == 0);
     CHECK(refplat.surface_live == 0 && hx_arena_mem_live == 0);
@@ -5134,6 +5136,7 @@ static void test_display_menu_is_only_for_a_serve_owned_public_input_window(void
 #undef MENU_PROJECT
 
 #include "serve_files_cases.h"
+#include "serve_net_cases.h"
 
 /* ---- Main ------------------------------------------------------------------------------------------------------------ */
 
@@ -5210,6 +5213,12 @@ static const struct {
     T(test_clip_read_limits_are_on_the_text_and_on_the_form),
     T(test_the_config_flags_of_the_host_ops_are_known),
     T(test_the_host_libraries_are_closed_at_destroy),
+    T(test_network_policy),
+    T(test_network_socket_ids_and_end),
+    T(test_network_park_recv_timeout_stop),
+    T(test_network_connect_accept_poll),
+    T(test_network_datagram_wire),
+    T(test_network_resolve_worker),
     T(test_ctrl_c_during_a_dos_wait_stops_and_waits_for_the_reply),
     T(test_a_full_completion_queue_loses_no_completion),
     T(test_display_with_screen_buffers),

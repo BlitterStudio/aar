@@ -12,8 +12,8 @@
  * qemu loader) the test checks what it can and ends in a skip that starts with
  * "host:" if it passed.
  *
- * The tests of a group (C-TABLE.4 to C-TABLE.7, C-TABLE.23) are printed only when
- * the table or the client declares the group (the platform for the ZZ9000).
+ * The group tests run when either the table or the client declares the group.
+ * The ZZ9000 extension test uses the platform id instead.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -45,8 +45,9 @@ AAR_NOTE(0, 0, 0, 0)
 #define SLOT_AUDIO     65u  /* audio_open, audio_close, audio_stats */
 #define SLOT_GL        68u  /* gl_bind, gl_swap, gl_unbind */
 #define SLOT_SERVICES  71u  /* sha256 .. audio_decode_close: 8 slots */
-#define SLOT_DISPLAY_MENU 84u /* optional native menu, not part of DISPLAY */
-#define SLOT_COUNT     85u
+#define SLOT_NET       79u  /* net_socket .. net_resolve: 14 slots */
+#define SLOT_DISPLAY_MENU 98u /* optional native menu, not part of DISPLAY */
+#define SLOT_COUNT     99u
 
 AAR_STATIC_ASSERT(SLOT_COUNT == AAR_API_SLOT_COUNT, "table slot count");
 
@@ -72,6 +73,9 @@ static const char *const slot_names[SLOT_COUNT] = {
     "gl_bind", "gl_swap", "gl_unbind",
     "sha256", "decompress", "image_open", "image_decode", "image_close",
     "audio_decode_open", "audio_decode", "audio_decode_close",
+    "net_socket", "net_close", "net_connect", "net_bind", "net_listen", "net_accept",
+    "net_send", "net_recv", "net_shutdown", "net_name", "net_set_option", "net_get_option",
+    "net_poll", "net_resolve",
     "file_read_async", "file_write_async", "file_collect",
     "file_request", "requester", "display_set_menu",
 };
@@ -314,6 +318,11 @@ static void test_group_slots(const aar_api *api, uint32_t declared)
         check_slots(&t, api, SLOT_SERVICES, 8u, "services");
         conf_end(&t);
     }
+    if (declared & AAR_GROUP_NET) {
+        conf_begin(&t, "C-TABLE.32");
+        check_slots(&t, api, SLOT_NET, 14u, "network");
+        conf_end(&t);
+    }
 }
 
 /* ---- C-TABLE.8: the wrappers of a group that is not declared ------------------------------------- */
@@ -359,6 +368,9 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
     aar_image_result ires;
     aar_service_result sres;
     aar_audio_decode_result ares;
+    aar_sockaddr naddr;
+    aar_pollfd npoll;
+    uint32_t nval = 0;
     uint8_t digest[32];
     uint8_t buf[16];
     uint32_t session = 0;
@@ -381,6 +393,12 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
     ires.image_width = 0;
     sres.bytes_written = 0;
     ares.rate = 0;
+    for (i = 0; i < (uint32_t)sizeof naddr; i++)
+        ((uint8_t *)&naddr)[i] = 0;
+    naddr.family = AAR_AF_INET;
+    npoll.id = 1;
+    npoll.events = AAR_POLL_IN;
+    npoll.revents = 0;
 
     if (!(declared & AAR_GROUP_DISPLAY)) {
 #define CLEAR_CALL(slot, call, name)           \
@@ -447,6 +465,22 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
                    "audio_decode");
         CLEAR_CALL(SLOT_SERVICES + 7u, aar_audio_decode_close(1u), "audio_decode_close");
     }
+    if (!(declared & AAR_GROUP_NET)) {
+        CLEAR_CALL(SLOT_NET + 0u, aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0u), "net_socket");
+        CLEAR_CALL(SLOT_NET + 1u, aar_net_close(3), "net_close");
+        CLEAR_CALL(SLOT_NET + 2u, aar_net_connect(3, &naddr), "net_connect");
+        CLEAR_CALL(SLOT_NET + 3u, aar_net_bind(3, &naddr), "net_bind");
+        CLEAR_CALL(SLOT_NET + 4u, aar_net_listen(3, 1u), "net_listen");
+        CLEAR_CALL(SLOT_NET + 5u, aar_net_accept(3, &naddr), "net_accept");
+        CLEAR_CALL(SLOT_NET + 6u, aar_net_send(3, buf, 1u, 0u, 0, &nval), "net_send");
+        CLEAR_CALL(SLOT_NET + 7u, aar_net_recv(3, buf, 1u, 0u, 0, &nval), "net_recv");
+        CLEAR_CALL(SLOT_NET + 8u, aar_net_shutdown(3, AAR_SHUT_RDWR), "net_shutdown");
+        CLEAR_CALL(SLOT_NET + 9u, aar_net_name(3, AAR_NAME_LOCAL, &naddr), "net_name");
+        CLEAR_CALL(SLOT_NET + 10u, aar_net_set_option(3, AAR_SO_NONBLOCK, 1u), "net_set_option");
+        CLEAR_CALL(SLOT_NET + 11u, aar_net_get_option(3, AAR_SO_NONBLOCK, &nval), "net_get_option");
+        CLEAR_CALL(SLOT_NET + 12u, aar_net_poll(&npoll, 1u, 0u, &nval), "net_poll");
+        CLEAR_CALL(SLOT_NET + 13u, aar_net_resolve("127.0.0.1", 0u, &naddr, 1u, &nval), "net_resolve");
+    }
 #undef CLEAR_CALL
     /* The menu is optional even with both DISPLAY and INPUT. */
     if (slot_absent(api, SLOT_DISPLAY_MENU)) {
@@ -464,10 +498,10 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
 
 /* ---- C-TABLE.30: group bits that no version of the standard gives to a platform --------------- */
 
-/* Bits 5 to 27 are reserved for later versions (spec 8.1): a platform does not set one in
+/* Bits 6 to 27 are reserved for later versions (spec 8.1; bit 5 is AAR_GROUP_NET): a platform does not set one in
  * the table or in aar_info. Bits 28 to 31 are for experiments and are allowed. The client's
  * AARInfo.groups is checked by C-CLIENT.5. */
-#define GROUPS_RESERVED 0x0FFFFFE0u
+#define GROUPS_RESERVED 0x0FFFFFC0u
 
 static void test_group_bits(const aar_api *api)
 {
@@ -479,12 +513,12 @@ static void test_group_bits(const aar_api *api)
     if ((api->groups & GROUPS_RESERVED) != 0u && conf_fail_first(&t)) {
         conf_buf_str(&t.why, "the table groups ");
         conf_buf_hex(&t.why, api->groups);
-        conf_buf_str(&t.why, " set a bit from 5 to 27");
+        conf_buf_str(&t.why, " set a bit from 6 to 27");
     }
     if (!t.failed && (info.groups & GROUPS_RESERVED) != 0u && conf_fail_first(&t)) {
         conf_buf_str(&t.why, "aar_info.groups ");
         conf_buf_hex(&t.why, info.groups);
-        conf_buf_str(&t.why, " sets a bit from 5 to 27");
+        conf_buf_str(&t.why, " sets a bit from 6 to 27");
     }
     conf_buf_str(&t.note, "groups ");
     conf_buf_hex(&t.note, api->groups);
@@ -736,6 +770,23 @@ static void test_info_files(void)
     conf_check(&t, info.max_files >= AAR_MIN_FILES, "max_files is below 16");
     conf_buf_str(&t.note, "max_files ");
     conf_buf_u64(&t.note, info.max_files);
+    conf_end(&t);
+}
+
+static void test_info_sockets(uint32_t declared)
+{
+    struct conf_test t;
+    aar_info info;
+
+    conf_begin(&t, "C-TABLE.33");
+    need_info(&t, &info);
+    if (declared & AAR_GROUP_NET) {
+        conf_check(&t, info.max_sockets >= AAR_MIN_SOCKETS, "max_sockets is below 16 with the network group");
+    } else {
+        conf_check(&t, info.max_sockets == 0u, "max_sockets is not 0 without the network group");
+    }
+    conf_buf_str(&t.note, "max_sockets ");
+    conf_buf_u64(&t.note, info.max_sockets);
     conf_end(&t);
 }
 
@@ -1035,13 +1086,13 @@ static uint32_t codes_seen;
 static int code_bad_call = -1;
 static int code_bad_rc;
 
-/* A failing call returns a code of section 3.5, AAR_E_IO (-1) to AAR_E_OWNER (-17). */
+/* A failing call returns a code of section 3.5, AAR_E_IO (-1) to AAR_E_NOHOST (-29). */
 static void note_code(int call, int rc)
 {
     if (rc >= 0)
         return; /* the call did not fail: nothing to judge */
     codes_seen++;
-    if ((rc < AAR_E_OWNER || rc > AAR_E_IO) && code_bad_call < 0) {
+    if ((rc < AAR_E_NOHOST || rc > AAR_E_IO) && code_bad_call < 0) {
         code_bad_call = call;
         code_bad_rc = rc;
     }
@@ -1099,11 +1150,11 @@ static void test_error_codes(uint32_t declared)
         conf_buf_u64(&t.why, (uint64_t)code_bad_call);
         conf_buf_str(&t.why, " returned ");
         conf_buf_i64(&t.why, code_bad_rc);
-        conf_buf_str(&t.why, ", outside -1 to -17");
+        conf_buf_str(&t.why, ", outside -1 to -29");
     }
     conf_check(&t, codes_seen > 0, "no call of the battery failed: nothing was judged");
     conf_buf_u64(&t.note, codes_seen);
-    conf_buf_str(&t.note, " failing calls, every code in -1 to -17");
+    conf_buf_str(&t.note, " failing calls, every code in -1 to -29");
     conf_end(&t);
 }
 
@@ -1140,6 +1191,7 @@ int aar_main(int argc, char **argv)
     test_info_msg_capacity(&c);
     test_info_stall(&c);
     test_info_files();
+    test_info_sockets(declared);
     test_info_shared(&c);
     test_heap_info();
 #if defined(TABLE_ARM)

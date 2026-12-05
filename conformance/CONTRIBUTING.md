@@ -13,7 +13,7 @@ For an area `C-<AREA>` (file names use the area in lower case, `<area>`):
 | `TESTS.md`, the rows `C-<AREA>.n` | The catalogue rows of the area, and its spec questions. Edit only your own rows (see below) |
 | `payloads/conf_<area>.c` | The payload: the tests that are judged from inside the app. One source file per area |
 | `payloads/conf_<area>.h` | Optional. What the payload and `r_<area>.c` share: peer keywords, message layouts, fixture names, expected values |
-| `payloads/conf_<area>.host` | Optional marker, a one-line text file: the payload also builds for the host runner and runs under CTest |
+| `payloads/conf_<area>.host` | Optional marker, a text file: the payload also builds for the host runner and runs under CTest. A line `Runner options: <args>` makes CTest start the payload with those options for the host runner as well (`conf_net.host` has `Runner options: --net`, because the host runner refuses the network calls without it) |
 | `payloads/conf_<area>.qemu` | Optional marker: the payload runs under qemu user mode in `make check-runtime` (only when the loader of `libaar/tests/loader.c` has what the payload needs) |
 | `payloads/conf_<area>.ldlibs` | Optional marker: its text is passed to the link as `LDLIBS` (the Makefile and `tests/qemu_run.sh` both read it). `conf_entry` owns the entry symbol and links with `-Wl,-e,conf_entry_start` |
 | `payloads/conf_<area>.freestanding` | Optional marker: the payload builds with `AAR_FREESTANDING=1` (no libc), as `conf_free` does |

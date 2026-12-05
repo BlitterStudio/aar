@@ -1026,7 +1026,7 @@ static void test_group_names(void)
     aar_run_group_names(text, sizeof(text), AAR_GROUP_DISPLAY);
     assert(strcmp(text, "display") == 0);
     aar_run_group_names(text, sizeof(text), AAR_GROUPS_DEFINED);
-    assert(strcmp(text, "display, input, audio, gl, services") == 0);
+    assert(strcmp(text, "display, input, audio, gl, services, net") == 0);
     aar_run_group_names(text, sizeof(text), AAR_GROUP_INPUT | 0x100u);
     assert(strcmp(text, "input, 0x100") == 0);
     aar_run_group_names(text, sizeof(text), 0u);
@@ -1241,7 +1241,7 @@ static void test_project_tooltypes_come_before_the_tool_icon(void)
                                        "MAXMEM", "64", "APP", "Work:g.elf",
                                        "HOSTMEM", "4", "JOYPORT0", "",
                                        "AUDIO", "AHI", "ROOT", "Work:g",
-                                       "WEIGHT", "3", NULL};
+                                       "WEIGHT", "3", "NET", "", NULL};
     struct aar_run_tt_chain chain = chain_of(project, tool);
     struct aar_run_settings s;
     const char *bad = "x";
@@ -1255,22 +1255,24 @@ static void test_project_tooltypes_come_before_the_tool_icon(void)
     /* ... and the tool icon fills in the rest */
     assert(s.maxmem_mib == 64u && s.weight == 3u);
     assert(strcmp(s.app, "Work:g.elf") == 0 && strcmp(s.root, "Work:g") == 0);
-    assert(s.joy_port0 && s.audio_ahi && !s.abs_paths);
+    assert(s.joy_port0 && s.audio_ahi && !s.abs_paths && s.net);
+    assert(aar_run_net_arg("nEt"));
+    assert(!aar_run_net_arg("NET=NO") && !aar_run_net_arg("network") && !aar_run_net_arg("NE"));
 }
 
 static void test_a_project_flag_set_off_beats_the_tool_icon(void)
 {
     static const char *const project[] = {"ABS", "NO", "JOYPORT0", "0",
-                                          "ROOT", "", NULL};
+                                          "ROOT", "", "NET", "NO", NULL};
     static const char *const tool[] = {"ABS", "", "JOYPORT0", "YES",
                                        "AUDIO", "AHI", "ROOT", "Work:g",
-                                       "APP", "Work:t.elf", NULL};
+                                       "APP", "Work:t.elf", "NET", "", NULL};
     struct aar_run_tt_chain chain = chain_of(project, tool);
     struct aar_run_settings s;
     const char *bad;
 
     assert(aar_run_tt_settings(&chain, &s, &bad));
-    assert(!s.abs_paths && !s.joy_port0);
+    assert(!s.abs_paths && !s.joy_port0 && !s.net);
     /* AUDIO has no off value: the tool's stays */
     assert(s.audio_ahi);
     /* an empty ROOT of the project is a value: the tool's is not used */
@@ -1325,7 +1327,7 @@ static void test_tooltypes_without_a_project_icon(void)
     /* no icon at all */
     chain = chain_of(NULL, NULL);
     assert(aar_run_tt_settings(&chain, &s, &bad));
-    assert(!s.abs_paths && !s.joy_port0 && !s.audio_ahi && s.cd32_ports == 0u && s.maxmem_mib == 0u &&
+    assert(!s.abs_paths && !s.net && !s.joy_port0 && !s.audio_ahi && s.cd32_ports == 0u && s.maxmem_mib == 0u &&
            s.app[0] == '\0' && s.root[0] == '\0' && !s.args);
 }
 

@@ -197,6 +197,14 @@ static inline const char *aar_run_key_value(const char *arg, const char *key)
     return arg + i;
 }
 
+/* The bare NET switch, matched without regard to case. */
+static inline int aar_run_net_arg(const char *arg)
+{
+    const char *rest = aar_run_key_value(arg, "NET");
+
+    return rest && !*rest;
+}
+
 /* WEIGHT is the app's CPU share. It goes to the library as AAR_TAG_WEIGHT
  * before the load; the platform keeps it for the claim. The tag takes 1 up
  * to AARInfo.weight_max; a launch without WEIGHT leaves it out, which the
@@ -764,7 +772,7 @@ aar_run_probe_check(int probe_rc, const AARImageInfo *img,
 static inline void aar_run_group_names(char *buf, size_t size, uint32_t mask)
 {
     static const char *const names[] = {"display", "input", "audio", "gl",
-                                        "services"};
+                                        "services", "net"};
     uint32_t known = 0;
     size_t n = 0;
     unsigned i;
@@ -963,6 +971,7 @@ struct aar_run_settings {
     char app[256];        /* APP: the ELF when no project names it */
     char root[256];       /* ROOT, empty: the default */
     int abs_paths;        /* ABS */
+    int net;              /* NET */
     int joy_port0;        /* JOYPORT0 */
     uint32_t cd32_ports;  /* CD32: 0 to 3; 0 when not given */
     int audio_ahi;        /* AUDIO=AHI */
@@ -1001,6 +1010,7 @@ static inline int aar_run_tt_settings(const struct aar_run_tt_chain *chain,
     if (value)
         memcpy(s->root, value, strlen(value) + 1);
     s->abs_paths = aar_run_flag_value(aar_run_tt_get(chain, "ABS"));
+    s->net = aar_run_flag_value(aar_run_tt_get(chain, "NET"));
     value = aar_run_tt_get(chain, "MODE");
     if (value && !aar_run_parse_mode(value, &s->mode)) {
         *bad_key = "MODE";

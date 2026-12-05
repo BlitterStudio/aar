@@ -1,7 +1,7 @@
 /*
  * Host runner entry. Parses runner options, installs the aar_api table of this
- * runner (groups display, input, audio, services and, when the host has an
- * OpenGL context, GL), and calls aar_main.
+ * runner (groups display, input, audio, services, network and, when the host
+ * has an OpenGL context, GL), and calls aar_main.
  * argv[0] is the program name, as on a target. aar_exit does not return.
  *
  * SPDX-License-Identifier: MIT
@@ -129,6 +129,8 @@ static void usage(FILE *fp)
         "  --headless       no visible window: dummy SDL audio, and the offscreen\n"
         "                   video driver (GL with EGL) or else the dummy one\n"
         "  --no-gl          do not offer the GL group\n"
+        "  --net            allow the network calls (without it they are refused\n"
+        "                   with AAR_E_ACCES)\n"
         "  --frames N       stop after N presented frames\n"
         "  --input FILE     scripted AAR_EV_* events\n"
         "  --audio-null     consume PCM on yield instead of SDL audio\n"
@@ -189,6 +191,8 @@ static int parse_args(int argc, char **argv, int *app_from)
             exit(0);
         } else if (strcmp(a, "--headless") == 0) {
             opt.headless = 1;
+        } else if (strcmp(a, "--net") == 0) {
+            opt.net = 1;
         } else if (strcmp(a, "--no-gl") == 0) {
             opt.no_gl = 1;
         } else if (strcmp(a, "--abs") == 0) {
@@ -327,6 +331,7 @@ static int api_info(aar_info *out)
     info.shared_limit = HOST_SHARED_LIMIT;
     info.shared_used = host_shared_used();
     info.max_files = HOST_FD_COUNT;
+    info.max_sockets = HOST_SOCK_COUNT;
     memcpy(out, &info, size < sizeof info ? size : sizeof info);
     if (size > sizeof info)
         memset((uint8_t *)out + sizeof info, 0, size - sizeof info);
@@ -370,6 +375,7 @@ static void host_finish(void)
     host_input_shutdown();
     host_messages_shutdown();
     host_files_shutdown();
+    host_net_shutdown();
     host_memory_shutdown();
     if (sdl_video || perf_freq)
         SDL_Quit();
@@ -459,6 +465,8 @@ int main(int argc, char **argv)
     host_env_bind(&api);
     host_memory_bind(&api);
     host_files_bind(&api);
+    host_net_init();
+    host_net_bind(&api);
     host_display_bind(&api);
     host_gl_bind(&api);
     host_input_bind(&api);

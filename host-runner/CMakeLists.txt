@@ -77,6 +77,7 @@ add_library(aar-host STATIC
   src/messages.c
   src/services.c
   src/sleep.c
+  src/net.c
 )
 set_target_properties(aar-host PROPERTIES OUTPUT_NAME aar-host)
 target_include_directories(aar-host
@@ -85,7 +86,7 @@ target_include_directories(aar-host
 )
 target_link_libraries(aar-host PUBLIC ${AAR_SDL2})
 if(WIN32)
-  target_link_libraries(aar-host PUBLIC user32)
+  target_link_libraries(aar-host PUBLIC user32 ws2_32)
 else()
   # hostgl.c calls tan() for gluPerspective.
   target_link_libraries(aar-host PUBLIC m)
@@ -130,17 +131,36 @@ aar_host_executable(api06 SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tests/api06.c)
 # host runner is the reference for app semantics (spec 11.1): the core group
 # must pass. A test that needs a client or a platform prints "SKIP host: ..."
 # here. There is no list to edit: a payload builds for the host when the file
-# conformance/payloads/conf_<area>.host exists.
+# conformance/payloads/conf_<area>.host exists. A marker that has a line
+#   Runner options: --net
+# starts the payload with those runner options as well (conf_net needs --net,
+# because the runner refuses the network calls otherwise).
 set(AAR_CONF_DIR ${AAR_ROOT}/conformance)
 # Unlike the .host payloads, this test uses SDL's offscreen GL context.
 aar_host_executable(conf_gl SOURCES ${AAR_CONF_DIR}/payloads/conf_gl.c)
 file(GLOB AAR_CONF_HOST_MARKERS CONFIGURE_DEPENDS
   ${AAR_CONF_DIR}/payloads/conf_*.host)
+# A marker whose payload source is not there yet registers nothing; the glob
+# makes the build reconfigure when the source appears.
+file(GLOB AAR_CONF_PAYLOAD_SOURCES CONFIGURE_DEPENDS ${AAR_CONF_DIR}/payloads/conf_*.c)
 set(AAR_CONF_HOST_PAYLOADS "")
 foreach(marker IN LISTS AAR_CONF_HOST_MARKERS)
   get_filename_component(marker_name ${marker} NAME_WE)
   string(REGEX REPLACE "^conf_" "" marker_area ${marker_name})
-  list(APPEND AAR_CONF_HOST_PAYLOADS ${marker_area})
+  if(EXISTS ${AAR_CONF_DIR}/payloads/${marker_name}.c)
+    list(APPEND AAR_CONF_HOST_PAYLOADS ${marker_area})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${marker})
+    set(AAR_CONF_HOST_OPTIONS_${marker_area} "")
+    file(STRINGS ${marker} marker_option_lines REGEX "^Runner options:")
+    foreach(line IN LISTS marker_option_lines)
+      string(REGEX REPLACE "^Runner options:[ \t]*" "" line_options "${line}")
+      string(STRIP "${line_options}" line_options)
+      separate_arguments(line_options)
+      list(APPEND AAR_CONF_HOST_OPTIONS_${marker_area} ${line_options})
+    endforeach()
+  else()
+    message(STATUS "aar-host: ${marker_name}.host has no ${marker_name}.c yet")
+  endif()
 endforeach()
 foreach(area IN LISTS AAR_CONF_HOST_PAYLOADS)
   aar_host_executable(conf_${area}
@@ -163,6 +183,14 @@ target_include_directories(memory_unit PRIVATE ${AAR_UNIT_INCLUDES})
 add_executable(sleep_unit tests/sleep_unit.c)
 target_include_directories(sleep_unit PRIVATE ${AAR_UNIT_INCLUDES})
 target_link_libraries(sleep_unit PRIVATE ${AAR_SDL2})
+# Includes net.c; the sockets are real loopback sockets, the clock and the
+# stop request are replaced.
+add_executable(net_unit tests/net_unit.c)
+target_include_directories(net_unit PRIVATE ${AAR_UNIT_INCLUDES})
+target_link_libraries(net_unit PRIVATE ${AAR_SDL2})
+if(WIN32)
+  target_link_libraries(net_unit PRIVATE ws2_32)
+endif()
 
 # The C-FREE.8 decision of the conformance runner (plain C, no SDL).
 add_executable(free_judge_test ${AAR_CONF_DIR}/tests/free_judge_test.c)
@@ -193,6 +221,7 @@ set_source_files_properties(${AAR_ROOT}/libaar/src/freestanding.c PROPERTIES
 target_compile_options(files_unit PRIVATE -Wall -Wextra)
 target_compile_options(memory_unit PRIVATE -Wall -Wextra)
 target_compile_options(sleep_unit PRIVATE -Wall -Wextra)
+target_compile_options(net_unit PRIVATE -Wall -Wextra)
 target_compile_options(freestanding_unit PRIVATE -Wall -Wextra)
 
 include(CTest)
@@ -271,7 +300,7 @@ if(BUILD_TESTING)
       NAME conf_${area}
       COMMAND ${Python3_EXECUTABLE} ${AAR_CONF_DIR}/tools/check_results.py
               payload --area C-${AREA_UPPER} --profile host --
-              $<TARGET_FILE:conf_${area}> --headless
+              $<TARGET_FILE:conf_${area}> --headless ${AAR_CONF_HOST_OPTIONS_${area}}
     )
     set_tests_properties(conf_${area} PROPERTIES
       TIMEOUT 120
@@ -290,6 +319,8 @@ if(BUILD_TESTING)
   set_tests_properties(files_unit PROPERTIES TIMEOUT 15)
   add_test(NAME memory_unit COMMAND memory_unit)
   add_test(NAME sleep_unit COMMAND sleep_unit)
+  add_test(NAME net_unit COMMAND net_unit)
+  set_tests_properties(net_unit PROPERTIES TIMEOUT 60)
   add_test(NAME conf_free_judge COMMAND free_judge_test)
   add_test(NAME conf_cd32_judge COMMAND cd32_judge_test)
   add_test(NAME conf_select COMMAND select_test)

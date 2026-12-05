@@ -155,15 +155,15 @@ static void test_replies_are_never_dropped_for_want_of_room(void)
     uint32_t deferred = 0;
 
     /* The SQ holds more requests than the backlog; the CQ stays full. Every
-     * request taken adds at most one backlog entry; three deferred
-     * completions (console write and read, flip) may follow. */
+     * request taken adds at most one backlog entry; console I/O, a flip and
+     * the outstanding network operations can all finish before it drains. */
     while (aar_serve_reply_may_take_request(used)) {
         used++;
         taken++;
         assert(taken < 1000u);
     }
     assert(taken > 0u && taken < AAR_SERVE_REPLY_BACKLOG);
-    for (deferred = 0; deferred < 3u; deferred++)
+    for (deferred = 0; deferred < 3u + AAR_SERVE_NET_WAITS; deferred++)
         used++;
     assert(used <= AAR_SERVE_REPLY_BACKLOG);
     assert(!aar_serve_reply_may_take_request(AAR_SERVE_REPLY_BACKLOG));

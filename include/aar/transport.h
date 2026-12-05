@@ -575,7 +575,7 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 #define AAR_A_NET_WHICH        1u /* NAME */
 #define AAR_A_NET_OPTION       1u /* SET_OPTION, GET_OPTION */
 #define AAR_A_NET_VALUE        2u /* SET_OPTION */
-#define AAR_A_NET_POLL_COUNT   0u /* POLL: records in buf, 1..AAR_NET_POLL_MAX */
+#define AAR_A_NET_POLL_COUNT   0u /* POLL: 0..AAR_NET_POLL_MAX records; no buffer when 0 */
 #define AAR_A_NET_POLL_TIMEOUT_US 1u /* POLL: 0 tests, AAR_NET_WAIT_FOREVER waits without a limit */
 #define AAR_A_NET_RESOLVE_FAMILY 0u /* RESOLVE: AAR_AF_*, 0 for any */
 #define AAR_A_NET_RESOLVE_MAX  1u /* RESOLVE: room for records, 1..AAR_NET_RESOLVE_MAX */

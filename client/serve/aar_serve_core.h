@@ -153,10 +153,12 @@ static inline int aar_serve_finish_prompt(int pending, int interactive_read)
  * AAR_SERVE_REPLY_BACKLOG entries. A request is taken from the submission queue
  * only while AAR_SERVE_REPLY_RESERVE entries stay free for the completions of
  * requests already taken and still outstanding (console I/O, display flips
- * or vblank, and a file transfer), so a completion is never dropped for want of room;
- * the app's request then waits in the queue until the backlog drains. */
-#define AAR_SERVE_REPLY_BACKLOG 16u
-#define AAR_SERVE_REPLY_RESERVE 8u
+ * or vblank, a file transfer, a dialog and network waits), so a completion is
+ * never dropped for want of room. The app's request then waits in the queue
+ * until the backlog drains. */
+#define AAR_SERVE_NET_WAITS 4u
+#define AAR_SERVE_REPLY_BACKLOG (16u + AAR_SERVE_NET_WAITS)
+#define AAR_SERVE_REPLY_RESERVE (8u + AAR_SERVE_NET_WAITS)
 
 static inline int aar_serve_reply_may_take_request(uint32_t backlog_used)
 {
@@ -621,7 +623,7 @@ int aar_serve_amiga_from_utc(int64_t utc, int32_t east_min, uint32_t *days,
 
 /* ---- Files -------------------------------------------------------------- */
 
-#define AAR_SERVE_FD_COUNT AAR_MIN_FILES
+#define AAR_SERVE_FD_COUNT (AAR_MIN_FILES + AAR_MIN_SOCKETS)
 #define AAR_SERVE_IO_CHUNK 8192u
 #define AAR_SERVE_PATH_BYTES (AAR_PATH_MAX + 1u)
 
@@ -775,7 +777,7 @@ struct aar_serve_files {
     int abs_paths;
     uintptr_t fh[AAR_SERVE_FD_COUNT];
     uint8_t fh_write[AAR_SERVE_FD_COUNT]; /* the id was opened with AAR_FILE_WRITE */
-    uintptr_t list[AAR_SERVE_FD_COUNT];
+    uintptr_t list[AAR_MIN_FILES];
     uint8_t io[AAR_SERVE_IO_CHUNK];
 };
 
@@ -1221,5 +1223,96 @@ void aar_serve_core_abort(struct aar_serve_core *s);
 int aar_serve_core_request(struct aar_serve_core *s, const struct aar_serve_req *req,
                            struct aar_serve_done *done);
 
+
+/* ---- Network: what aar_serve_net.c needs that is not the OS ---------------- */
+
+/* The BSD errno numbers bsdsocket.library reports (Roadshow, AmiTCP, Miami). */
+#define AAR_SERVE_BSD_EPERM 1
+#define AAR_SERVE_BSD_EINTR 4
+#define AAR_SERVE_BSD_EIO 5
+#define AAR_SERVE_BSD_EBADF 9
+#define AAR_SERVE_BSD_ENOMEM 12
+#define AAR_SERVE_BSD_EACCES 13
+#define AAR_SERVE_BSD_EFAULT 14
+#define AAR_SERVE_BSD_EINVAL 22
+#define AAR_SERVE_BSD_EMFILE 24
+#define AAR_SERVE_BSD_EPIPE 32
+#define AAR_SERVE_BSD_EWOULDBLOCK 35
+#define AAR_SERVE_BSD_EINPROGRESS 36
+#define AAR_SERVE_BSD_EALREADY 37
+#define AAR_SERVE_BSD_ENOTSOCK 38
+#define AAR_SERVE_BSD_EDESTADDRREQ 39
+#define AAR_SERVE_BSD_EMSGSIZE 40
+#define AAR_SERVE_BSD_EPROTOTYPE 41
+#define AAR_SERVE_BSD_ENOPROTOOPT 42
+#define AAR_SERVE_BSD_EPROTONOSUPPORT 43
+#define AAR_SERVE_BSD_ESOCKTNOSUPPORT 44
+#define AAR_SERVE_BSD_EOPNOTSUPP 45
+#define AAR_SERVE_BSD_EPFNOSUPPORT 46
+#define AAR_SERVE_BSD_EAFNOSUPPORT 47
+#define AAR_SERVE_BSD_EADDRINUSE 48
+#define AAR_SERVE_BSD_EADDRNOTAVAIL 49
+#define AAR_SERVE_BSD_ENETDOWN 50
+#define AAR_SERVE_BSD_ENETUNREACH 51
+#define AAR_SERVE_BSD_ENETRESET 52
+#define AAR_SERVE_BSD_ECONNABORTED 53
+#define AAR_SERVE_BSD_ECONNRESET 54
+#define AAR_SERVE_BSD_ENOBUFS 55
+#define AAR_SERVE_BSD_EISCONN 56
+#define AAR_SERVE_BSD_ENOTCONN 57
+#define AAR_SERVE_BSD_ESHUTDOWN 58
+#define AAR_SERVE_BSD_ETIMEDOUT 60
+#define AAR_SERVE_BSD_ECONNREFUSED 61
+#define AAR_SERVE_BSD_EHOSTDOWN 64
+#define AAR_SERVE_BSD_EHOSTUNREACH 65
+
+/* The AAR_E_* code of a BSD errno number (a positive number). An unknown one
+ * is AAR_E_IO. */
+int32_t aar_serve_net_errno(int32_t bsd_errno);
+
+/* The text of a host name as an address, without asking anyone. 1: an IPv4
+ * dotted quad or an IPv6 address (with an optional %<decimal> scope), parsed
+ * into *out (port 0). 0: not numeric, a name. -1: it looks numeric (digits
+ * and dots, or it has a colon) but is not a valid address, so it must not be
+ * looked up either. */
+int aar_serve_net_numeric(const char *text, aar_sockaddr *out);
+
+/* An address record (AAR_NET_ADDR_REC_BYTES, big-endian) and the struct. */
+void aar_serve_net_addr_get(const uint8_t *rec, aar_sockaddr *out);
+void aar_serve_net_addr_put(uint8_t *rec, const aar_sockaddr *a);
+
+/* An IPv4 address, as the native layer takes it. */
+struct aar_serve_net_addr {
+    uint16_t port;                 /* host byte order */
+    uint8_t ip[4];
+};
+
+/* One readiness test over several sockets, zero timeout. */
+#define AAR_SERVE_NET_WANT_READ  1u
+#define AAR_SERVE_NET_WANT_WRITE 2u
+struct aar_serve_net_sel {
+    unsigned n;
+    int32_t sock[AAR_NET_POLL_MAX];    /* native sockets */
+    uint8_t want[AAR_NET_POLL_MAX];    /* AAR_SERVE_NET_WANT_* asked for */
+    uint8_t got[AAR_NET_POLL_MAX];     /* AAR_SERVE_NET_WANT_*: readable, writable */
+};
+
+/* The options the native layer sets and reads as integers. */
+enum aar_serve_net_opt {
+    AAR_SERVE_NET_OPT_REUSEADDR = 1,
+    AAR_SERVE_NET_OPT_KEEPALIVE,
+    AAR_SERVE_NET_OPT_BROADCAST,
+    AAR_SERVE_NET_OPT_RCVBUF,
+    AAR_SERVE_NET_OPT_SNDBUF,
+    AAR_SERVE_NET_OPT_NODELAY
+};
+
+/* What the name-resolving worker is given and what it leaves. */
+struct aar_serve_net_resolve {
+    char host[AAR_NET_HOST_MAX + 1u];
+    int32_t result;                    /* AAR_OK or an AAR_E_* */
+    uint32_t count;
+    uint8_t ip[AAR_NET_RESOLVE_MAX][4];
+};
 
 #endif /* AAR_SERVE_CORE_H */

@@ -50,7 +50,7 @@ static int test_table(int no_gl)
         return fail(111, "table version");
     if ((api->groups & ~AAR_GROUP_GL) != (AAR_GROUP_DISPLAY | AAR_GROUP_INPUT |
                                           AAR_GROUP_AUDIO |
-                                          AAR_GROUP_SERVICES) ||
+                                          AAR_GROUP_SERVICES | AAR_GROUP_NET) ||
         api->platform_id != AAR_PLATFORM_NONE)
         return fail(112, "table groups or platform");
     if (no_gl && (api->groups & AAR_GROUP_GL))
@@ -84,6 +84,12 @@ static int test_table(int no_gl)
         !api->image_decode || !api->image_close || !api->audio_decode_open ||
         !api->audio_decode || !api->audio_decode_close)
         return fail(116, "a services slot is NULL");
+    if (!api->net_socket || !api->net_close || !api->net_connect ||
+        !api->net_bind || !api->net_listen || !api->net_accept ||
+        !api->net_send || !api->net_recv || !api->net_shutdown ||
+        !api->net_name || !api->net_set_option || !api->net_get_option ||
+        !api->net_poll || !api->net_resolve)
+        return fail(130, "a net slot is NULL");
     if ((api->groups & AAR_GROUP_GL) != 0u) {
         if (!api->gl_bind || !api->gl_swap || !api->gl_unbind)
             return fail(117, "a GL slot is NULL with the GL group");
@@ -109,11 +115,11 @@ static int test_table(int no_gl)
         (info.shared_granule & (info.shared_granule - 1u)) != 0u ||
         info.msg_capacity != AAR_MSG_CAPACITY ||
         info.stall_limit_ms < AAR_STALL_LIMIT_MIN_MS ||
-        info.max_files < AAR_MIN_FILES ||
+        info.max_files < AAR_MIN_FILES || info.max_sockets < AAR_MIN_SOCKETS ||
         info.shared_limit != ((uint64_t)AAR_SHARED_DEFAULT_MIB << 20) ||
         info.shared_used != 0u || info.cpu_features != 0u)
         return fail(122, "info limits");
-    for (i = 0; i < 5u; i++)
+    for (i = 0; i < 4u; i++)
         if (info.reserved[i] != 0u)
             return fail(123, "info reserved");
 
@@ -647,6 +653,86 @@ static int test_msgwaitidle(void)
     return 0;
 }
 
+/* Without --net every network call is refused. */
+static int test_netoff(void)
+{
+    if (aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0) != AAR_E_ACCES)
+        return fail(200, "networking was not refused without --net");
+    return 0;
+}
+
+/* With --net: socket ids and file ids are told apart, and a loopback stream
+ * works through the wrappers. Two sockets stay open when the app ends. */
+static int test_net(void)
+{
+    int files[AAR_MIN_FILES];
+    int l, c, s, i;
+    aar_sockaddr a, peer;
+    aar_stat st;
+    aar_dirent ent;
+    char buf[8];
+    uint32_t n = 0;
+    uint32_t v = 0;
+    int64_t pos;
+
+    l = aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0);
+    if (l < AAR_FD_BASE)
+        return fail(201, "net_socket");
+    for (i = 0; i < (int)AAR_MIN_FILES; i++) {
+        files[i] = aar_file_open("ok.txt", AAR_FILE_READ);
+        if (files[i] < AAR_FD_BASE || files[i] == l)
+            return fail(202, "a file id equals a socket id, or no 16 files");
+    }
+    if (aar_file_open("ok.txt", AAR_FILE_READ) != AAR_E_NOMEM)
+        return fail(203, "the 17th file");
+    /* File calls on a socket id. */
+    if (aar_file_read(l, buf, 4, &n) != AAR_E_BADF ||
+        aar_file_write(l, "x", 1, &n) != AAR_E_BADF ||
+        aar_file_seek(l, 0, AAR_SEEK_SET, &pos) != AAR_E_BADF ||
+        aar_file_truncate(l, 0) != AAR_E_BADF ||
+        aar_file_list_next(l, &ent) != AAR_E_BADF ||
+        aar_file_list_close(l) != AAR_E_BADF ||
+        aar_file_close(l) != AAR_E_BADF)
+        return fail(204, "a file call accepted a socket id");
+    /* Net calls on a file id. */
+    memset(&a, 0, sizeof a);
+    a.family = AAR_AF_INET;
+    if (aar_net_close(files[0]) != AAR_E_BADF ||
+        aar_net_connect(files[0], &a) != AAR_E_BADF ||
+        aar_net_send(files[0], "x", 1, 0, 0, &n) != AAR_E_BADF ||
+        aar_net_recv(files[0], buf, 4, 0, 0, &n) != AAR_E_BADF ||
+        aar_net_get_option(files[0], AAR_SO_NONBLOCK, &v) != AAR_E_BADF)
+        return fail(205, "a net call accepted a file id");
+    for (i = 0; i < (int)AAR_MIN_FILES; i++)
+        if (aar_file_close(files[i]) != AAR_OK)
+            return fail(206, "file close");
+    if (aar_file_stat("ok.txt", &st) != AAR_OK)
+        return fail(207, "stat");
+
+    /* A loopback stream through the wrappers. */
+    a.addr[0] = 127;
+    a.addr[3] = 1;
+    if (aar_net_bind(l, &a) != AAR_OK || aar_net_listen(l, 2) != AAR_OK ||
+        aar_net_name(l, AAR_NAME_LOCAL, &a) != AAR_OK || a.port == 0)
+        return fail(208, "bind, listen, name");
+    c = aar_net_socket(AAR_AF_INET, AAR_SOCK_STREAM, 0);
+    if (c < AAR_FD_BASE || aar_net_connect(c, &a) != AAR_OK)
+        return fail(209, "connect");
+    s = aar_net_accept(l, &peer);
+    if (s < AAR_FD_BASE || s == c || s == l)
+        return fail(210, "accept");
+    if (aar_net_send(c, "ping", 4, 0, 0, &n) != AAR_OK || n != 4 ||
+        aar_net_recv(s, buf, sizeof buf, 0, 0, &n) != AAR_OK || n != 4 ||
+        memcmp(buf, "ping", 4) != 0)
+        return fail(211, "send and recv");
+    if (aar_net_close(c) != AAR_OK ||
+        aar_net_recv(s, buf, sizeof buf, 0, 0, &n) != AAR_OK || n != 0)
+        return fail(212, "end of stream");
+    if (aar_net_resolve("localhost", AAR_AF_INET, &a, 1, &n) != AAR_OK || n != 1)
+        return fail(213, "resolve localhost");
+    return 0;
+}
+
 int aar_main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "";
@@ -673,6 +759,10 @@ int aar_main(int argc, char **argv)
         return test_msgwaitstop();
     if (strcmp(mode, "msgwaitidle") == 0)
         return test_msgwaitidle();
+    if (strcmp(mode, "netoff") == 0)
+        return test_netoff();
+    if (strcmp(mode, "net") == 0)
+        return test_net();
     return fail(1, "usage: contract <table|reject|abs|input|display|services|"
-                   "memory|audio|msgwait|msgwaitstop|msgwaitidle>");
+                   "memory|audio|msgwait|msgwaitstop|msgwaitidle|netoff|net>");
 }
