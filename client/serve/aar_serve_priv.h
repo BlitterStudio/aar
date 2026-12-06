@@ -214,6 +214,16 @@
 #define X_INTUITION_VERSION() ((ULONG)IntuitionBase->LibNode.lib_Version)
 #define X_P96_WRITE_PIXEL_ARRAY(s, ri, sx, sy, rp, dx, dy, w, h) \
     ({ struct Library *P96Base = (s)->gfx.p96; p96WritePixelArray(ri, sx, sy, rp, dx, dy, w, h); })
+#define X_P96_ALLOC_BITMAP(s, w, h, d, flags, friend, rgb) \
+    ({ struct Library *P96Base = (s)->gfx.p96; p96AllocBitMap(w, h, d, flags, friend, rgb); })
+#define X_P96_FREE_BITMAP(s, bm) \
+    ({ struct Library *P96Base = (s)->gfx.p96; p96FreeBitMap(bm); })
+#define X_P96_LOCK_BITMAP(s, bm, ri) \
+    ({ struct Library *P96Base = (s)->gfx.p96; p96LockBitMap(bm, (UBYTE *)(ri), sizeof(*(ri))); })
+#define X_P96_UNLOCK_BITMAP(s, bm, lock) \
+    ({ struct Library *P96Base = (s)->gfx.p96; p96UnlockBitMap(bm, lock); })
+#define X_BLT_BITMAP_RASTPORT(...) BltBitMapRastPort(__VA_ARGS__)
+#define X_WAIT_BLIT() WaitBlit()
 #define X_P96_RECT_FILL(s, rp, x0, y0, x1, y1, argb) \
     ({ struct Library *P96Base = (s)->gfx.p96; p96RectFill(rp, x0, y0, x1, y1, argb); })
 #define X_P96_MODE_ATTR(s, id, attr) \
@@ -451,6 +461,8 @@ struct aar_serve {
         ULONG surf_handle;              /* the platform's handle of it (0: Amiga memory from X_ALLOC_MEM) */
         ULONG surf_bytes;               /* its size */
         struct RenderInfo surf_ri;      /* what p96WritePixelArray reads: surf_mem, its pitch and format */
+        struct BitMap *surf_stage;      /* P96-owned window blit source, never mapped to the app */
+        uintptr_t surf_board;           /* ZZ9000 register base for the staging copy */
         ULONG surf_rgb;                 /* its RGBFB_* */
         uint32_t surf_w, surf_h, surf_bpp;
         int scaled;                     /* flips show the surface scaled */

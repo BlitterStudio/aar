@@ -202,18 +202,24 @@ display is closed, also when the claim was revoked meanwhile. When the library
 has no such call (another platform, or an older library whose table ends before
 it), the client allocates public memory and uses it only if `AARSharedToken`
 names it; otherwise the surface cannot be made and the display falls back to a
-screen of its own. The app maps the token and writes into it; the client never
-locks or copies it. There is one buffer, and each flip draws it into the window
-with `p96WritePixelArray` from a `RenderInfo` of that memory (the app's format
-and pitch), at the top left of the inner area and clipped to it. The window has
-a drag bar, a depth gadget and a close gadget, the title of `screen_title`, and
-the inner size of the surface. The cap `AAR_DISPCAP_WINDOW` is granted when the
+screen of its own. The app maps the token and writes to it. Each flip draws
+from that stable allocation at the top left of the window's inner area,
+clipped to the area. The window has a drag bar, a depth gadget and a close
+gadget, the title of `screen_title`, and the inner size of the surface.
+The cap `AAR_DISPCAP_WINDOW` is granted when the
 public screen is a Picasso96 screen of at least 16 bits per pixel and the
 surface could be made and named. Otherwise the display opens as it does without
 the flag, on a screen of its own, and none of the caps that need a window are
 granted. A CLUT8 surface always takes a screen of its own, because its palette
 would change the public screen's. A scaled display on a screen has a surface of
 its own in the same way.
+
+Unscaled ZZ9000 Zorro III windows can use a separate Picasso96 bitmap when
+the public screen has the requested pixel format and the firmware supports
+on-card staging. The serving loop locks that bitmap for the card copy,
+then unlocks it before blitting into the window. Picasso96 handles clipping
+and refresh. The app still maps the same stable surface. If staging is
+unavailable or fails, the serving loop uses `p96WritePixelArray`.
 
 With the ZZ9000 allocation, the reply of `DISPLAY_OPEN` of a window or scaled
 display also names the scanout of the screen the display is shown on (the public
