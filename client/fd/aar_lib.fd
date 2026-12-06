@@ -67,4 +67,6 @@ AARSetLogSink(handle,sink,user)(a0/a1/a2)
 AARReadStack(handle,buf,bytes,got)(a0/a1/d0/a2)
 * C: LONG AARReadProfile(AARHandle *handle, void *buf, ULONG max_samples, ULONG *got, ULONG *lost)
 AARReadProfile(handle,buf,max_samples,got,lost)(a0/a1/d0/a2/a3)
+* C: LONG AARDebug(AARHandle *handle, struct AARDebugInfo *info)
+AARDebug(handle,info)(a0/a1)
 ##end

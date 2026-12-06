@@ -81,6 +81,28 @@ static void test_other_words_are_left_alone(void)
     assert(aar_run_debug_set(&d, "ARGS", "x") == AAR_RUN_ARG_OTHER);
 }
 
+static void test_gdb_options(void)
+{
+    struct aar_run_debug d = {0};
+
+    assert(d.gdb_port == 0 && d.gdb_peer == 0);
+    assert(aar_run_debug_arg("GDBPEER=192.0.2.1", &d) == AAR_RUN_ARG_TAKEN);
+    assert(d.gdb_peer == 0xc0000201u);
+    assert(aar_run_debug_check(&d) == AAR_RUN_DEBUG_NO_PORT);
+    assert(aar_run_debug_arg("gdb=2159", &d) == AAR_RUN_ARG_TAKEN);
+    assert(aar_run_debug_check(&d) == AAR_RUN_DEBUG_OK && d.gdb_port == 2159);
+    assert(aar_run_debug_arg("GDB=65535", &d) == AAR_RUN_ARG_TAKEN);
+    assert(aar_run_debug_arg("GDB=65536", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDB=0", &d) == AAR_RUN_ARG_BAD && d.gdb_port == 65535);
+    assert(aar_run_debug_arg("GDBPEER=192.0.2", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDBPEER=192.0.2.1234", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDBPEER=192.0.256.1", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDBPEER=224.0.0.1", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDBPEER=0.0.0.0", &d) == AAR_RUN_ARG_BAD);
+    assert(aar_run_debug_arg("GDBPEER=localhost", &d) == AAR_RUN_ARG_BAD);
+    assert(d.gdb_peer == 0xc0000201u);
+}
+
 static void test_rate_and_file_go_together(void)
 {
     struct aar_run_debug d;
@@ -134,9 +156,10 @@ static const char *fake_tool_type(void *icon, const char *key)
 
 static void test_debug_tooltypes_follow_the_icon_order(void)
 {
-    static const char *const project[] = {"CRASHLOG", "RAM:p.txt", "PROFILE", "50", NULL};
+    static const char *const project[] = {"CRASHLOG", "RAM:p.txt", "PROFILE", "50",
+                                          "GDB", "2159", NULL};
     static const char *const tool[] = {"CRASHLOG", "RAM:t.txt", "PROFILE", "200",
-                                       "PROFILEFILE", "RAM:t.bin", NULL};
+                                       "PROFILEFILE", "RAM:t.bin", "GDBPEER", "192.0.2.1", NULL};
     struct aar_run_tt_chain chain;
     struct aar_run_debug d;
     const char *bad = NULL;
@@ -149,6 +172,7 @@ static void test_debug_tooltypes_follow_the_icon_order(void)
     assert(aar_run_debug_tooltypes(&chain, &d, &bad) && bad == NULL);
     assert(strcmp(d.crashlog, "RAM:p.txt") == 0 && d.profile_hz == 50u);
     assert(strcmp(d.profilefile, "RAM:t.bin") == 0);
+    assert(d.gdb_port == 0 && d.gdb_peer == 0);
     /* No icons: nothing. */
     chain.project = NULL;
     chain.tool = NULL;
@@ -406,6 +430,7 @@ int main(void)
     test_path_options();
     test_other_words_are_left_alone();
     test_rate_and_file_go_together();
+    test_gdb_options();
     test_the_tag_is_appended();
     test_debug_tooltypes_follow_the_icon_order();
     test_a_bad_debug_tooltype_names_its_key();

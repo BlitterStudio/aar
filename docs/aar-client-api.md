@@ -367,13 +367,30 @@ indexes for `arg` and the `AAR_R_*` indexes for `out` of each op, in
 `ptr` is a convenience. A client that wants the map object calls
 `AARSharedMap` with `buf`.
 
+### AARDebugInfo
+
+The command, stop status or reply of [AARDebug](#aardebug) (40 bytes).
+
+| Offset | Field | Meaning |
+|---|---|---|
+| 0 | `size` | sizeof, set by the caller |
+| 4 | `op` | `AAR_DBG_*` to submit a command, 0 to poll |
+| 8 | `sequence` | 0 in and assigned sequence out when submitting; sequence to collect or 0 to poll the stop signal |
+| 12 | `address` | app virtual address, when required by the operation |
+| 16 | `arg` | byte count or breakpoint kind, when required by the operation |
+| 20 | `signal` | latest stop signal, returned when polling or collecting |
+| 24 | `result` | runtime status (`AAR_OK` or `AAR_E_*`), returned when collecting |
+| 28 | `bytes` | buffer capacity in, number copied out, when collecting |
+| 32 | `data` | caller's buffer, can be NULL for a reply without data |
+| 36 | `caps` | `AAR_DBG_CAP_*` mask, returned when polling without a sequence |
+
 ### AARU64
 
 `ULONG hi, lo`. A 64-bit value, high word first.
 
 ## Constants
 
-### AAR_LIB_NAME, AAR_LIB_VERSION and AAR_LIB_REVISION_READ
+### AAR_LIB_NAME, AAR_LIB_VERSION, AAR_LIB_REVISION_READ and AAR_LIB_REVISION_DEBUG
 
 `AAR_LIB_NAME` is `"aar.library"`. `AAR_LIB_VERSION` is the version to ask
 `OpenLibrary` for. It is `AAR_API_MAJOR`. `AAR_LIB_REVISION_READ` (2) is the first
@@ -382,6 +399,9 @@ and 27. `OpenLibrary` checks the version only, so a program that calls them
 compares `AARBase->lib_Revision` with it after the open and does not start on
 an older library: a call through a vector the library lacks jumps into
 whatever follows its vector table.
+
+`AAR_LIB_REVISION_DEBUG` (3) is the first revision with `AARDebug`, vector 28.
+Check `AARBase->lib_Revision` against it before calling that vector.
 
 ### AAR_PROFILEF_A32 and AAR_PROFILEF_A64
 
@@ -931,6 +951,56 @@ platform granted no profile: none was asked for, or the platform has no
 profiler. `AAR_E_IO` when the ring or its counter breaks the rules of the
 control block.
 
+### AARDebug
+
+```c
+LONG AARDebug(AARHandle *handle, struct AARDebugInfo *info);
+```
+
+An optional debugger channel for one app. The handle's owner issues the
+calls. `info` must hold the full [AARDebugInfo](#aardebuginfo) structure.
+The call returns `AAR_E_NOSYS` if the platform does not offer a debugger
+channel version the library supports.
+
+- To submit, set `op` to an `AAR_DBG_*` operation, set `sequence` to 0 and
+  supply `address` and `arg` as required by the operation (0 when unused).
+  `AAR_OK` means the library posted the command and set `sequence` to its
+  assigned nonzero value. `AAR_E_BUSY` means the runtime has not acknowledged
+  the previous command. `AAR_DBG_HALT` opts the app into debug mode; it
+  can be posted after the load and before `AARStart` to stop before entry.
+- To collect, set `op` to 0 and `sequence` to that of the command. The
+  call returns `AAR_E_BUSY` while the reply is pending and `AAR_E_STALE`
+  if the sequence does not name the current command. On `AAR_OK`, `result`
+  holds the runtime's status, `signal` the latest stop signal, and `bytes`
+  the number of bytes copied to `data`. A failed runtime operation has no
+  payload. The reply remains available until the next command is submitted.
+  `AAR_E_NOSPC` leaves the reply and the caller's fields unchanged; retry
+  with a larger buffer.
+- To poll the stop signal and capabilities, set both `op` and `sequence` to
+  0. On `AAR_OK`, `signal` is the GDB signal number at a stop, or 0 while
+  running or detached. `caps` is the capability mask. Read it after collecting
+  the successful initial `AAR_DBG_HALT` reply. `AAR_DBG_CAP_BREAK` enables
+  ordinary ARM breakpoints; `AAR_DBG_CAP_STEP` enables single-instruction
+  stepping. With neither bit set, the app can be inspected and continued.
+
+The call does not wait for the runtime or keep a pointer to `info` or its
+buffer. Poll from the serving loop and keep checking `AARStatus` for app
+exit. A reply to `AAR_DBG_CONTINUE` or `AAR_DBG_STEP` reports acceptance,
+so poll the stop signal separately for the next stop.
+
+`AAR_DBG_READ_REGS` returns `AAR_DBG_A32_REG_BYTES` bytes in little-endian
+register order as described in `<aar/debug.h>`. `AAR_DBG_READ_MEM` uses
+`address` and `arg`, with `arg` from 1 to `AAR_DBG_DATA_MAX` bytes, and
+returns exactly those bytes. Breakpoints use a word-aligned `address` and
+ARM kind 4 in `arg`. Register, memory and breakpoint operations require a
+stop. `AAR_DBG_DETACH` clears breakpoints and resumes the app without debug
+mode.
+
+An invalid `info`, a nonzero submit sequence, an invalid read length, or a
+NULL `data` for a reply that fits but needs a buffer gives `AAR_E_INVAL`.
+A malformed runtime status or payload length gives `AAR_E_IO`; no data or
+output fields are written in either case.
+
 ## Errors
 
 | Code | When the library returns it |
@@ -939,19 +1009,20 @@ control block.
 | `AAR_E_IO` | a queue or the control block is corrupt, a read failed, or `AARLoadFile` was interrupted by Ctrl-C |
 | `AAR_E_INVAL` | a bad argument, a `size` below 4, an unknown tag or flag, a range outside the aperture, or an image that fails structural validation |
 | `AAR_E_NOMEM` | no memory for a handle, a map or a signal bit, or the platform lacks memory |
-| `AAR_E_BUSY` | a queue is full or empty (messages, requests), an option set too late, an image loaded twice |
+| `AAR_E_BUSY` | a queue is full or empty (messages, requests), an option set too late, an image loaded twice, or a debug reply is pending |
 | `AAR_E_NOENT` | a file does not exist, or `AARReadStack` found no snapshot |
 | `AAR_E_NOSYS` | no platform, or a map, tag or call the platform cannot provide (`AARReadProfile` when none was granted) |
 | `AAR_E_PROFILE` | the platform's loader refuses the image's profile; the probe never returns it |
 | `AAR_E_NOGROUP` | the platform's loader refuses an image that needs a group it lacks |
 | `AAR_E_NORESOURCE` | admission or load refused for lack of a resource; `AAR_REASON_*` says which |
-| `AAR_E_STALE` | the handle is closed, or the platform revoked its claim (for example after a lease expiry) |
+| `AAR_E_NOSPC` | the buffer provided to `AARDebug` is too small for the reply |
+| `AAR_E_STALE` | the handle is closed, the platform revoked its claim (for example after a lease expiry), or the requested debug sequence is no longer current |
 | `AAR_E_OWNER` | a task other than the owner used the handle |
 | `AAR_E_VERSION` | a structurally valid image declares an unsupported app API major or minor; returned by both probe and load |
 
-`AAR_E_TIMEDOUT`, `AAR_E_ACCES`, `AAR_E_FAULT`, `AAR_E_NOSPC`, `AAR_E_EXIST` and
-`AAR_E_BADF` are codes of the app and service side. The library does not
-return them. A client puts them in `AARServiceReq.result` as the service demands.
+`AAR_E_TIMEDOUT`, `AAR_E_ACCES`, `AAR_E_FAULT`, `AAR_E_EXIST` and `AAR_E_BADF`
+are codes of the app and service side. A client puts them in
+`AARServiceReq.result` as the service demands.
 
 Network replies have these additional app-side codes:
 

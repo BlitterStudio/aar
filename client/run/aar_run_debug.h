@@ -29,13 +29,37 @@ struct aar_run_debug {
     uint32_t profile_hz;                         /* PROFILE=<hz>, 0: off */
     char crashlog[AAR_RUN_DEBUG_PATH_MAX];       /* CRASHLOG=<path>, "": none */
     char profilefile[AAR_RUN_DEBUG_PATH_MAX];    /* PROFILEFILE=<path>, "": none */
+    uint32_t gdb_peer;                           /* GDBPEER=<IPv4>, 0: loopback only */
+    uint16_t gdb_port;                           /* GDB=<port>, 0: off */
 };
 
-/* One option by name (PROFILE, CRASHLOG or PROFILEFILE, upper case, no '=') and
- * its value: a command-line word and a tool type use the same rules.
- * AAR_RUN_ARG_OTHER for another name; AAR_RUN_ARG_BAD for a value that does not
- * parse: a rate that is not 1 to AAR_PROFILE_HZ_MAX, an empty path or one that
- * does not fit. */
+/* Dotted-decimal unicast IPv4 address, in host order. No DNS or abbreviated
+ * addresses in the debugger's peer filter. */
+static inline uint32_t aar_run_gdb_ipv4(const char *text)
+{
+    uint32_t addr = 0;
+    unsigned i;
+
+    if (!text)
+        return 0;
+    for (i = 0; i < 4; ++i) {
+        uint32_t octet = 0;
+        unsigned digits = 0;
+
+        while (*text >= '0' && *text <= '9' && digits < 3) {
+            octet = octet * 10u + (uint32_t)(*text++ - '0');
+            ++digits;
+        }
+        if (!digits || octet > 255 || *text != (i == 3 ? '\0' : '.'))
+            return 0;
+        addr = (addr << 8) | octet;
+        if (i != 3)
+            ++text;
+    }
+    return (addr >> 24) > 0 && (addr >> 24) < 224 ? addr : 0;
+}
+
+/* The command line and ToolTypes parse the same values. */
 static inline int aar_run_debug_set(struct aar_run_debug *d, const char *name,
                                     const char *value)
 {
@@ -47,6 +71,22 @@ static inline int aar_run_debug_set(struct aar_run_debug *d, const char *name,
         if (!aar_run_parse_positive(value, &hz) || hz > AAR_PROFILE_HZ_MAX)
             return AAR_RUN_ARG_BAD;
         d->profile_hz = hz;
+        return AAR_RUN_ARG_TAKEN;
+    }
+    if (strcmp(name, "GDB") == 0) {
+        uint32_t port;
+
+        if (!aar_run_parse_positive(value, &port) || port > 65535u)
+            return AAR_RUN_ARG_BAD;
+        d->gdb_port = (uint16_t)port;
+        return AAR_RUN_ARG_TAKEN;
+    }
+    if (strcmp(name, "GDBPEER") == 0) {
+        uint32_t addr = aar_run_gdb_ipv4(value);
+
+        if (!addr)
+            return AAR_RUN_ARG_BAD;
+        d->gdb_peer = addr;
         return AAR_RUN_ARG_TAKEN;
     }
     if (strcmp(name, "CRASHLOG") == 0)
@@ -65,7 +105,7 @@ static inline int aar_run_debug_set(struct aar_run_debug *d, const char *name,
  * case. */
 static inline int aar_run_debug_arg(const char *arg, struct aar_run_debug *d)
 {
-    static const char *const names[] = { "PROFILE", "CRASHLOG", "PROFILEFILE" };
+    static const char *const names[] = { "PROFILE", "CRASHLOG", "PROFILEFILE", "GDB", "GDBPEER" };
     size_t i;
 
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -80,10 +120,10 @@ static inline int aar_run_debug_arg(const char *arg, struct aar_run_debug *d)
     return AAR_RUN_ARG_OTHER;
 }
 
-/* The same three options from the ToolTypes of a Workbench start, in the order of
- * aar_run_tt_get (the project icon, then aar-run's own). A key that is set with a
- * value that cannot be used (an empty path, a rate that is not 1 to
- * AAR_PROFILE_HZ_MAX) returns 0 and names the key in *bad_key. */
+/* Crash/profile options from the ToolTypes, in the order of aar_run_tt_get
+ * (the project icon, then aar-run's own). A key with an invalid value
+ * returns 0 and names the key in *bad_key. A project icon cannot start a
+ * debugger listener: GDB and GDBPEER are Shell-only. */
 static inline int aar_run_debug_tooltypes(const struct aar_run_tt_chain *chain,
                                           struct aar_run_debug *d, const char **bad_key)
 {
@@ -106,7 +146,8 @@ static inline int aar_run_debug_tooltypes(const struct aar_run_tt_chain *chain,
 enum aar_run_debug_verdict {
     AAR_RUN_DEBUG_OK = 0,
     AAR_RUN_DEBUG_NO_FILE,  /* PROFILE without PROFILEFILE */
-    AAR_RUN_DEBUG_NO_RATE   /* PROFILEFILE without PROFILE */
+    AAR_RUN_DEBUG_NO_RATE,  /* PROFILEFILE without PROFILE */
+    AAR_RUN_DEBUG_NO_PORT  /* GDBPEER without GDB */
 };
 
 static inline enum aar_run_debug_verdict
@@ -116,6 +157,8 @@ aar_run_debug_check(const struct aar_run_debug *d)
         return AAR_RUN_DEBUG_NO_FILE;
     if (d->profile_hz == 0u && d->profilefile[0] != '\0')
         return AAR_RUN_DEBUG_NO_RATE;
+    if (d->gdb_peer && !d->gdb_port)
+        return AAR_RUN_DEBUG_NO_PORT;
     return AAR_RUN_DEBUG_OK;
 }
 
@@ -128,6 +171,9 @@ static inline void aar_run_debug_line(char *buf, size_t size,
         break;
     case AAR_RUN_DEBUG_NO_RATE:
         snprintf(buf, size, "aar-run: PROFILEFILE needs PROFILE=<hz>.");
+        break;
+    case AAR_RUN_DEBUG_NO_PORT:
+        snprintf(buf, size, "aar-run: GDBPEER needs GDB=<port>.");
         break;
     default:
         if (size)

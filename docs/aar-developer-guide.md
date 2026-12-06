@@ -1087,9 +1087,25 @@ function with a third of the samples held the pc about a third of the run. A cli
 of its own does the same with `AAR_TAG_PROFILE_HZ` and `AARReadProfile`
 ([client API](aar-client-api.md#aarreadprofile)).
 
-A live debugger (a GDB stub with breakpoints and single step) is not part of this
-change. The crash log and the profiler need nothing from the platform beyond the
-words of the [control block](transport.md).
+### Live debugging with GDB
+
+Start the A32 app with [`aar-run GDB=<port>`](../client/run/README.md#live-gdb).
+On the development machine, load the same ELF with debug information and
+connect to the launcher. If the launcher was set to allow this machine's
+address, use the Amiga's address, not the development machine's:
+
+```text
+arm-none-eabi-gdb app.elf
+(gdb) target remote AMIGA_ADDRESS:2159
+(gdb) info registers
+(gdb) x/8wx $sp
+(gdb) continue
+```
+
+GDB gets the ELF's relocation offset from aar-run. The debug stop exposes
+only this app's registers and readable memory. If the runtime supports
+breakpoints and single-step, use `break aar_main`, `continue` and `stepi`.
+See [Live GDB](../client/run/README.md#live-gdb) for ZZ9000 requirements.
 
 `aar_log` lines arrive at the client; platform sinks may have separate rate
 limits (see [C-CON.10](../conformance/TESTS.md#c-con-console-and-log-section-72-104)).

@@ -21,6 +21,7 @@ LONG aar_m68k_use(struct MsgPort *port, const char *path, const char *const *arg
     AARMessage message;
     AARServiceReq req;
     struct AARSharedMap map;
+    struct AARDebugInfo debug = { .size = sizeof(debug) };
     AARHandle *handle = 0;
     ULONG reason = 0, got = 0, token = 0;
     LONG rc = 0;
@@ -61,6 +62,7 @@ LONG aar_m68k_use(struct MsgPort *port, const char *path, const char *const *arg
     rc += AARSetLogSink(handle, 0, 0);
     rc += AARReadStack(handle, dst, 64, &got);
     rc += AARReadProfile(handle, dst, 8, &got, &token);
+    rc += AARDebug(handle, &debug);
     rc += AARStop(handle);
     rc += AARClose(handle);
     return rc;

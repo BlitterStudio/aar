@@ -238,6 +238,7 @@ static void usage(void)
          "aar-run RELEASE <handle>\n"
          "Diagnostics: POLL=<us> DISPLAY=<BUFFERS|PAN3|PAN2|SINGLE>\n"
          "Debugging: CRASHLOG=<path> PROFILE=<hz> PROFILEFILE=<path>\n"
+         "Live debugger: GDB=<port> [GDBPEER=<trusted debugger IPv4>]\n"
          "Run Stack 32768 in this Shell first.\n"
          "Workbench ToolTypes: APP, ROOT, ABS, NET, MODE, ARGS, JOYPORT0, CD32, AUDIO, MAXMEM, HOSTMEM, WEIGHT,\n"
          "CRASHLOG, PROFILE, PROFILEFILE.\n"
@@ -698,17 +699,21 @@ static void profile_end(void)
     profile_drop();
 }
 
-/* aar_serve_run, with a turn for the profile ring between the passes. */
+#include "aar_run_gdb.c"
+
+/* Give the debugger and profiler a turn between serving passes. */
 static LONG serve_loop(void)
 {
     LONG rc;
 
-    if (!profile_file)
+    if (!profile_file && !gdb.base)
         return aar_serve_run(g_serve);
     do {
         rc = aar_serve_step(g_serve, Wait(aar_serve_sigmask(g_serve)));
         if (aar_run_profile_due(&profile_passes))
             profile_drain(AAR_RUN_PROFILE_PASS_CHUNKS);
+        if (rc == AAR_SERVE_CONTINUE)
+            gdb_step();
     } while (rc == AAR_SERVE_CONTINUE);
     return rc;
 }
@@ -773,6 +778,7 @@ static int finish_run(LONG ended)
 
 static void cleanup(void)
 {
+    gdb_close();
     if (g_serve) {
         aar_serve_destroy(g_serve);
         g_serve = NULL;
@@ -1271,6 +1277,8 @@ int main(int argc, char **argv)
             return 10;
         }
     }
+    if (debug_opts.gdb_port && (!poll_us || poll_us > 10000u))
+        poll_us = AAR_RUN_DEFAULT_POLL_US;
     if (!show_status && !release_handle && !open_root(settings.root)) {
         cleanup();
         return 20;
@@ -1393,6 +1401,11 @@ int main(int argc, char **argv)
         cleanup();
         return rc;
     }
+    if (!gdb_begin()) {
+        rc = aar_run_load_failure_exit(break_seen(), 0);
+        cleanup();
+        return rc;
+    }
     if (!start_app()) {
         (void)AARStop(aar_handle);
         cleanup();
@@ -1403,6 +1416,7 @@ int main(int argc, char **argv)
     launcher_output_active = 1;
     {
         LONG ended = serve_loop();
+        gdb_end(ended);
 
         profile_end();
         rc = finish_run(ended);

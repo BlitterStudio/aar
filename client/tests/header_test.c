@@ -153,6 +153,19 @@ static unsigned long failures;
 #define OFF_REQ_RESERVED 88
 #define SIZE_REQ 96
 
+/* struct AARDebugInfo, 40 bytes. */
+#define OFF_DBG_SIZE 0
+#define OFF_DBG_OP 4
+#define OFF_DBG_SEQUENCE 8
+#define OFF_DBG_ADDRESS 12
+#define OFF_DBG_ARG 16
+#define OFF_DBG_SIGNAL 20
+#define OFF_DBG_RESULT 24
+#define OFF_DBG_BYTES 28
+#define OFF_DBG_DATA 32
+#define OFF_DBG_CAPS 36
+#define SIZE_DBG 40
+
 /* The ZZ9000 structures. */
 #define OFF_LIST_SIZE 0
 #define OFF_LIST_HANDLE 4
@@ -335,6 +348,18 @@ static void test_layouts(void)
         F(AARServiceReq, ptr, OFF_REQ_PTR),
         F(AARServiceReq, reserved, OFF_REQ_RESERVED),
     };
+    static const struct field dbg[] = {
+        F(struct AARDebugInfo, size, OFF_DBG_SIZE),
+        F(struct AARDebugInfo, op, OFF_DBG_OP),
+        F(struct AARDebugInfo, sequence, OFF_DBG_SEQUENCE),
+        F(struct AARDebugInfo, address, OFF_DBG_ADDRESS),
+        F(struct AARDebugInfo, arg, OFF_DBG_ARG),
+        F(struct AARDebugInfo, signal, OFF_DBG_SIGNAL),
+        F(struct AARDebugInfo, result, OFF_DBG_RESULT),
+        F(struct AARDebugInfo, bytes, OFF_DBG_BYTES),
+        F(struct AARDebugInfo, data, OFF_DBG_DATA),
+        F(struct AARDebugInfo, caps, OFF_DBG_CAPS),
+    };
     static const struct field list[] = {
         F(AARZZ9000List, size, OFF_LIST_SIZE),
         F(AARZZ9000List, handle, OFF_LIST_HANDLE),
@@ -356,6 +381,7 @@ static void test_layouts(void)
     WALK("struct Message", msg, SIZE_MESSAGE, struct Message);
     WALK("AARSharedMap", map, SIZE_MAP, struct AARSharedMap);
     WALK("AARServiceReq", req, SIZE_REQ, AARServiceReq);
+    WALK("AARDebugInfo", dbg, SIZE_DBG, struct AARDebugInfo);
     WALK("AARZZ9000List", list, SIZE_LIST, AARZZ9000List);
     CHECK_EQ(sizeof(AARZZ9000Stats), SIZE_STATS);
     CHECK_EQ(sizeof(AARMessage), 32);
@@ -382,6 +408,7 @@ static void test_constants(void)
     CHECK_EQ(AAR_LIB_VERSION, AAR_API_MAJOR);
     CHECK_EQ(AAR_LIB_VERSION, 0);
     CHECK_EQ(AAR_LIB_REVISION_READ, 2);
+    CHECK_EQ(AAR_LIB_REVISION_DEBUG, 3);
     CHECK_EQ(AAR_PROFILEF_A32, 1);
     CHECK_EQ(AAR_PROFILEF_A64, 2);
     CHECK_EQ(AAR_NOTIFY_MESSAGE, 1);
@@ -454,6 +481,7 @@ _Static_assert(IS_TYPE(AARExt, APTR (*)(ULONG, ULONG)), "AARExt");
 _Static_assert(IS_TYPE(AARSetLogSink, LONG (*)(AARHandle *, AARLogSink, APTR)), "AARSetLogSink");
 _Static_assert(IS_TYPE(AARReadStack, LONG (*)(AARHandle *, void *, ULONG, ULONG *)), "AARReadStack");
 _Static_assert(IS_TYPE(AARReadProfile, LONG (*)(AARHandle *, void *, ULONG, ULONG *, ULONG *)), "AARReadProfile");
+_Static_assert(IS_TYPE(AARDebug, LONG (*)(AARHandle *, struct AARDebugInfo *)), "AARDebug");
 
 /* The sink is a plain C function of three arguments: the type a function that
  * has them is accepted as, and no other. */

@@ -397,6 +397,9 @@ int aar_core_read_stack(aar_core *c, AARHandle *h, void *buf, ULONG bytes, ULONG
 int aar_core_read_profile(aar_core *c, AARHandle *h, void *buf, ULONG max_samples,
                           ULONG *got, ULONG *lost);
 
+/* AARDebug: submit one command, collect its reply, or poll the stop signal. */
+int aar_core_debug(aar_core *c, AARHandle *h, struct AARDebugInfo *info);
+
 /* ---- The ZZ9000 extension functions that belong to the core --------------------------------- */
 
 /*
