@@ -111,12 +111,12 @@ static AARHandle *open_claim(void)
     return h;
 }
 
-static void setup(const char *name)
+static void setup_platform(const char *name, void (*reset)(void))
 {
     cur_test = name;
     printf("== %s\n", name);
     fflush(stdout);
-    refplat_reset();
+    reset();
     hx_reset();
     hx_net_reset();
     memset(&env, 0, sizeof(env));
@@ -136,6 +136,11 @@ static void setup(const char *name)
     aar_serve_config_default(&cfg);
     /* The process's current directory is the volume's root. */
     hx_current_dir_bptr = MKBADDR(hx_lock_new(&hx_vol_port, 1));
+}
+
+static void setup(const char *name)
+{
+    setup_platform(name, refplat_reset);
 }
 
 static void make_serve(void)
@@ -1360,13 +1365,18 @@ static void test_display_falls_back_to_a_panned_tall_screen(void)
 
     setup("display_pan3");
     hx_p96_fail_buffers = 1;
+    hx_token_xor = 0x40001000u;
     make_serve();
     CHECK(open_display(&c, AAR_FMT_RGB565, 0));
     CHECK(c.result == AAR_OK);
     pitch = c.out[AAR_R_DISPLAY_OPEN_PITCH];
     CHECK(pitch >= (uint32_t)hx_modes[0].w * 2u);
-    CHECK(c.out[AAR_R_DISPLAY_OPEN_BACK] == c.out[AAR_R_DISPLAY_OPEN_FRONT] + pitch * DH);
-    CHECK(c.out[AAR_R_DISPLAY_OPEN_SPARE] == c.out[AAR_R_DISPLAY_OPEN_BACK] + pitch * DH);
+    CHECK(refplat_ptr(c.out[AAR_R_DISPLAY_OPEN_FRONT] ^ hx_token_xor) ==
+          hx_cur_screen->bm.Planes[0]);
+    CHECK(refplat_ptr(c.out[AAR_R_DISPLAY_OPEN_BACK] ^ hx_token_xor) ==
+          hx_cur_screen->bm.Planes[0] + pitch * DH);
+    CHECK(refplat_ptr(c.out[AAR_R_DISPLAY_OPEN_SPARE] ^ hx_token_xor) ==
+          hx_cur_screen->bm.Planes[0] + pitch * DH * 2u);
     CHECK(hx_cur_screen && hx_cur_screen->Height == (WORD)(hx_modes[0].h + DH * 2));
     CHECK(call(AAR_OP_DISPLAY_FLIP, 21, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
     CHECK(c.result == AAR_OK && (c.flags & AAR_CFLAG_FLIP_SUBMITTED) && hx_pans == 1);
@@ -1397,6 +1407,7 @@ static void test_a_tall_screen_that_opens_too_short_is_not_used(void)
 static void test_display_falls_back_to_two_pages_then_one_buffer(void)
 {
     struct comp c;
+    ULONG page_bytes;
 
     setup("display_pan2_single");
     hx_p96_fail_buffers = 1;
@@ -1405,12 +1416,18 @@ static void test_display_falls_back_to_two_pages_then_one_buffer(void)
     CHECK(open_display(&c, AAR_FMT_RGB565, 0));
     CHECK(c.result == AAR_OK && c.out[AAR_R_DISPLAY_OPEN_SPARE] == 0 && c.out[AAR_R_DISPLAY_OPEN_BACK] != 0);
     CHECK(hx_cur_screen->Height == (WORD)(hx_modes[0].h + DH));
+    page_bytes = c.out[AAR_R_DISPLAY_OPEN_PITCH] * DH;
     CHECK(call(AAR_OP_DISPLAY_CLOSE, 22, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
     hx_p96_max_height = DH; /* neither does the two page one */
     CHECK(open_display(&c, AAR_FMT_RGB565, 0));
     CHECK(c.result == AAR_OK && c.out[AAR_R_DISPLAY_OPEN_BACK] == 0 && c.out[AAR_R_DISPLAY_OPEN_SPARE] == 0);
     CHECK(hx_cur_screen->Height == (WORD)DH);
     CHECK(call(AAR_OP_DISPLAY_CLOSE, 23, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    hx_p96_max_height = hx_modes[0].h + DH;
+    hx_token_fail_span = page_bytes;
+    CHECK(open_display(&c, AAR_FMT_RGB565, 0) && c.result == AAR_OK);
+    CHECK(c.out[AAR_R_DISPLAY_OPEN_BACK] == 0 && c.out[AAR_R_DISPLAY_OPEN_SPARE] == 0);
+    CHECK(hx_screens == 1 && S->gfx.screen && S->gfx.screen->Height == (WORD)DH);
     finish();
 }
 
@@ -3582,7 +3599,7 @@ static void test_a_window_display_draws_through_p96_when_the_card_copy_is_unavai
     setup("display_window_card_blit_fallback");
     hx_enable_zz9000_window_blit();
     hx_pub_rgb = RGBFB_R5G6B5;
-    hx_zz9000_blitter = false; /* same board, without the card-copy capability */
+    hx_surface_ext = 3; /* allocator available, but the library predates the copy hooks */
     make_serve();
     CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
     fill_surface(&c, 2);
@@ -3592,7 +3609,7 @@ static void test_a_window_display_draws_through_p96_when_the_card_copy_is_unavai
     CHECK(hx_p96_allocs == 0);
     CHECK(call(AAR_OP_DISPLAY_CLOSE, 22, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
 
-    hx_zz9000_blitter = true;
+    hx_surface_ext = 0;
     hx_zz9000_copy_fail = true;
     CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
     fill_surface(&c, 2);
@@ -3600,6 +3617,55 @@ static void test_a_window_display_draws_through_p96_when_the_card_copy_is_unavai
     CHECK(canvas_px(4 + DW - 1u, 11 + DH - 1u) == (((DW - 1u) << 8) | (DH - 1u)));
     CHECK(hx_pwa_calls == 2 && hx_pwa_last_mem == (const void *)surface_mem(&c));
     CHECK(hx_zz9000_copy_attempts == 1 && hx_p96_allocs == 1 && hx_p96_frees == 1 && !hx_p96_locked);
+    finish();
+}
+
+static LONG platform_window_alloc(void *ctx, ULONG bytes, ULONG *handle, void **mem)
+{
+    ULONG *size = ctx;
+    hx_exec_mem_in_arena = 1;
+    *mem = hx_alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    hx_exec_mem_in_arena = 0;
+    if (!*mem)
+        return AAR_E_NOMEM;
+    *size = bytes;
+    *handle = (ULONG)(uintptr_t)*mem;
+    return AAR_OK;
+}
+
+static void platform_window_free(void *ctx, ULONG handle)
+{
+    hx_free_mem((void *)(uintptr_t)handle, *(ULONG *)ctx);
+}
+
+static void test_a_window_display_uses_a_non_zz9000_surface_binding(void)
+{
+    struct comp c;
+    ULONG size;
+    volatile uint8_t *pixels;
+    const struct aar_serve_surface_ops surface = {
+        &size, platform_window_alloc, platform_window_free, NULL, NULL, 0
+    };
+    const aar_serve_hooks hooks = {.size = sizeof(hooks), .surface = &surface};
+
+    setup_platform("display_window_platform_surface", refplat_reset_neutral);
+    hx_pub_w = 100;
+    hx_pub_h = 60;
+    hx_pub_scanout = 1;
+    cfg.hooks = &hooks;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_WINDOW));
+    CHECK(c.result == AAR_OK && c.flags == (CAPS_BASE | AAR_DISPCAP_WINDOW));
+    CHECK(c.out[AAR_R_DISPLAY_OPEN_SPARE] == 0 && hx_arena_mem_live == 1);
+    pixels = refplat_ptr(c.out[AAR_R_DISPLAY_OPEN_FRONT]);
+    if (pixels) {
+        pixels[0] = 0x07;
+        pixels[1] = 0x09;
+    }
+    flip_once(21);
+    CHECK(canvas_px(4, 11) == 0x0709u);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 22, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(c.result == AAR_OK && hx_arena_mem_live == 0);
     finish();
 }
 
@@ -5371,6 +5437,7 @@ static const struct {
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),
+    T(test_a_window_display_uses_a_non_zz9000_surface_binding),
     T(test_a_window_that_the_public_screen_cannot_show_falls_back_to_a_screen),
     T(test_the_window_surface_is_the_platforms_allocation_in_the_apps_format),
     T(test_a_scaled_window_keeps_the_aspect_and_follows_its_size),

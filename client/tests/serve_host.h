@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <libraries/aar_zz9000.h>
 #include "../src/aar_core.h"
 #include "../src/refplat.h"
 
@@ -2625,12 +2626,10 @@ HX_UNUSED static bool hx_zz9000_blitter, hx_zz9000_copy_fail;
 
 HX_UNUSED static void hx_enable_zz9000_window_blit(void)
 {
-    hx_pub_board_mem_base = (uintptr_t)refplat_ptr(REFPLAT_SURFACE_TOKEN_BASE)
-                            - REFPLAT_SURFACE_TOKEN_BASE + 0x10000u;
+    hx_pub_board_mem_base = 0x40100000u;
     hx_zz9000_blitter = true;
 }
-/* The library's ZZ9000 table (X_AAR_EXT): 0 the reference platform's, with real
- * stable surface allocations; 1 an older table that ends at lease_pause; 2 none. */
+/* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free. */
 HX_UNUSED static int hx_surface_ext;
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
@@ -3176,32 +3175,30 @@ HX_UNUSED static void hx_p96_unlock_bitmap(struct BitMap *bm, LONG lock)
     hx_p96_locked = NULL;
 }
 
-HX_UNUSED static bool hx_zz9000_blit_available(uintptr_t board)
+HX_UNUSED static LONG hx_surface_can_copy(const void *src, const void *board)
 {
-    return hx_zz9000_blitter && board + 0x10000u == hx_pub_board_mem_base;
+    return src && hx_zz9000_blitter && (uintptr_t)board == hx_pub_board_mem_base
+        ? AAR_OK : AAR_E_NOSYS;
 }
 
-HX_UNUSED static bool hx_zz9000_blit_copy(uintptr_t board, const struct RenderInfo *src,
-                                         const struct RenderInfo *dst, uint32_t row_bytes,
-                                         uint32_t rows)
+HX_UNUSED static LONG hx_surface_copy(const void *src, ULONG src_pitch, void *dst,
+                                      ULONG dst_pitch, ULONG row_bytes, ULONG rows)
 {
     uint32_t y;
 
-    if (!hx_zz9000_blit_available(board) || !hx_p96_locked || !src->Memory ||
-        dst->Memory != hx_p96_locked->Planes[0] || dst->BytesPerRow != hx_p96_locked->BytesPerRow ||
-        dst->RGBFormat != (RGBFTYPE)hx_p96_locked->hx_rgb || src->RGBFormat != dst->RGBFormat ||
-        !row_bytes || row_bytes > (UWORD)src->BytesPerRow || row_bytes > (UWORD)dst->BytesPerRow ||
+    if (!hx_zz9000_blitter || !hx_p96_locked || !src || dst != hx_p96_locked->Planes[0] ||
+        dst_pitch != hx_p96_locked->BytesPerRow ||
+        !row_bytes || row_bytes > src_pitch || row_bytes > dst_pitch ||
         !rows || rows > hx_p96_locked->Rows)
-        HX_FAIL("ZZ9000 copy without compatible source and locked destination");
+        HX_FAIL("surface copy without a compatible source and locked destination");
     hx_zz9000_copy_attempts++;
     if (hx_zz9000_copy_fail) {
         hx_zz9000_refused = hx_p96_locked;
-        return false;
+        return AAR_E_INVAL;
     }
     for (y = 0; y < rows; y++)
-        memcpy((uint8_t *)dst->Memory + y * (UWORD)dst->BytesPerRow,
-               (const uint8_t *)src->Memory + y * (UWORD)src->BytesPerRow, row_bytes);
-    return true;
+        memcpy((uint8_t *)dst + y * dst_pitch, (const uint8_t *)src + y * src_pitch, row_bytes);
+    return AAR_OK;
 }
 
 static void hx_canvas_draw(const struct RenderInfo *ri, UWORD sx, UWORD sy,
@@ -3558,6 +3555,8 @@ HX_UNUSED static UBYTE hx_ciaa_pra = 0xFF;
 HX_UNUSED static aar_core *hx_aar;
 HX_UNUSED static ULONG hx_token_add;       /* added to every token: a platform whose tokens lie elsewhere */
 HX_UNUSED static int hx_token_fail;        /* the next n AARSharedToken calls answer AAR_E_INVAL */
+HX_UNUSED static ULONG hx_token_xor;        /* opaque names, not linear byte offsets */
+HX_UNUSED static ULONG hx_token_fail_span;  /* refuse individual pages, not whole bitmaps */
 
 HX_UNUSED static LONG hx_aar_shared_token(AARHandle *h, const void *p, ULONG n, ULONG *t)
 {
@@ -3567,10 +3566,12 @@ HX_UNUSED static LONG hx_aar_shared_token(AARHandle *h, const void *p, ULONG n, 
         hx_token_fail--;
         return AAR_E_INVAL;
     }
+    if (n == hx_token_fail_span && hx_cur_screen && p != hx_cur_screen->bm.Planes[0])
+        return AAR_E_INVAL;
     rc = aar_core_shared_token(hx_aar, h, p, n, t);
 
     if (rc == AAR_OK)
-        *t += hx_token_add;
+        *t = (*t + hx_token_add) ^ hx_token_xor;
     return rc;
 }
 
@@ -3579,23 +3580,27 @@ HX_UNUSED static LONG hx_aar_set_log_sink(AARHandle *h, void (*sink)(void *, con
     return aar_core_set_log_sink(hx_aar, h, (AARLogSink)(uintptr_t)sink, (ULONG)(uintptr_t)user);
 }
 
-/* AARExt: the reference platform's ZZ9000 table, an older one that ends at
- * lease_pause (the member count is tested by the caller), or none. */
+/* Use the real allocator with a fake board copy; emulate older library tables
+ * by shortening the advertised prefix. */
 HX_UNUSED static const aar_client_ext_zz9000 *hx_aar_ext(void)
 {
-    static aar_client_ext_zz9000 older;
+    static aar_client_ext_zz9000 table;
     const aar_client_ext_zz9000 *ext;
 
     if (hx_surface_ext == 2)
         return NULL;
     ext = (const aar_client_ext_zz9000 *)aar_core_ext(hx_aar, AAR_PLATFORM_ZZ9000,
                                                       AAR_EXT_ZZ9000_CLIENT);
-    if (ext && hx_surface_ext == 1) {
-        older = *ext;
-        older.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
-        return &older;
-    }
-    return ext;
+    if (!ext)
+        return NULL;
+    table = *ext;
+    table.surface_can_copy = hx_surface_can_copy;
+    table.surface_copy = hx_surface_copy;
+    if (hx_surface_ext == 1)
+        table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
+    else if (hx_surface_ext == 3)
+        table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_can_copy);
+    return &table;
 }
 
 /* surface_alloc with a plain pointer: the stub header's APTR is a 32-bit word. */
@@ -3747,6 +3752,8 @@ HX_UNUSED static void hx_reset(void)
     hx_joydat[0] = hx_joydat[1] = 0;
     hx_ciaa_pra = 0xFF;
     hx_token_add = 0;
+    hx_token_xor = 0;
+    hx_token_fail_span = 0;
     hx_ll_present = hx_keymap_present = 1;
     hx_ll_open = hx_keymap_open = 0;
     hx_intuition_version = 47;
@@ -3877,7 +3884,6 @@ HX_UNUSED static void hx_reset(void)
 #define X_AAR_GET_MESSAGE(h, m) aar_core_get_message(hx_aar, (h), (m))
 #define X_AAR_EXT() hx_aar_ext()
 #define X_AAR_SURFACE_ALLOC(ext, bytes, handle, mem) hx_surface_alloc((ext), (bytes), (handle), (mem))
-#define X_AAR_SURFACE_FREE(ext, handle) ((ext)->surface_free(handle))
 
 #define X_GET_SYS_TIME(s, tv)                                                                  \
     do {                                                                                       \
@@ -3906,9 +3912,6 @@ HX_UNUSED static void hx_reset(void)
 #define X_BLT_BITMAP_RASTPORT(bm, sx, sy, rp, dx, dy, w, h, minterm) \
     hx_blt_bitmap_rastport((bm), (sx), (sy), (rp), (dx), (dy), (w), (h), (minterm))
 #define X_WAIT_BLIT() hx_wait_blit()
-#define X_ZZ9000_BLIT_AVAILABLE(board) hx_zz9000_blit_available((uintptr_t)(board))
-#define X_ZZ9000_BLIT_COPY(board, src, dst, row_bytes, rows) \
-    hx_zz9000_blit_copy((uintptr_t)(board), (src), (dst), (row_bytes), (rows))
 #define X_GET_VP_MODE_ID(vp) ((void)(vp), hx_pub_mode_id)
 #define X_NEXT_DISPLAY_INFO(id) hx_next_display_info(id)
 #define X_GET_DISPLAY_INFO(buf, size, tag, id) hx_get_display_info((buf), (size), (tag), (id))

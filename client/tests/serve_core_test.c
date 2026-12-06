@@ -2140,15 +2140,16 @@ struct fdisp {
 static uint32_t fd_features;    /* the AAR_DISPCAP_* bits the fake screen could provide */
 static struct fdisp fd_;
 
+/* Deliberately unrelated to pitch or page order. */
+static const uint32_t display_tokens[] = { 0x00400000u, 0x00132000u, 0xfedcb980u };
+
 static void d_open(void *ctx, const struct aar_serve_req *req, struct aar_serve_done *done)
 {
     (void)ctx;
     fd_.open_calls++;
-    /* 640x480 at 16 bit: pitch 1280, tokens at 0x00400000 */
-    aar_serve_display_opened(&serve.display, req, 1280u, 0x00400000u,
-                             fd_.have_two ? 0x00600000u :
-                             (fd_.have_pan ? 0x00400000u + 1280u * 480u : 0u),
-                             fd_.pan_count == 3u ? 0x00400000u + 2u * 1280u * 480u : 0u,
+    aar_serve_display_opened(&serve.display, req, 1280u, display_tokens[0],
+                             fd_.have_two || fd_.have_pan ? display_tokens[1] : 0u,
+                             fd_.pan_count == 3u ? display_tokens[2] : 0u,
                              fd_.have_two, fd_.have_pan, fd_.pan_count, fd_features, done);
 }
 
@@ -2250,9 +2251,9 @@ static void test_display_open_validates_and_reports_what_was_made(void)
     assert(d.out[AAR_R_DISPLAY_OPEN_ID] == AAR_SERVE_DISPLAY_ID);
     assert(d.out[AAR_R_DISPLAY_OPEN_PITCH] == 1280u);
     assert(d.out[AAR_R_DISPLAY_OPEN_LAYOUT] == AAR_LAYOUT_RGB565_BE);
-    assert(d.out[AAR_R_DISPLAY_OPEN_FRONT] == 0x00400000u);
-    assert(d.out[AAR_R_DISPLAY_OPEN_BACK] == 0x00400000u + 1280u * 480u);
-    assert(d.out[AAR_R_DISPLAY_OPEN_SPARE] == 0x00400000u + 2u * 1280u * 480u);
+    assert(d.out[AAR_R_DISPLAY_OPEN_FRONT] == display_tokens[0]);
+    assert(d.out[AAR_R_DISPLAY_OPEN_BACK] == display_tokens[1]);
+    assert(d.out[AAR_R_DISPLAY_OPEN_SPARE] == display_tokens[2]);
     /* async and CLUT8 are always granted, latest only when asked for */
     assert(d.flags == (AAR_DISPCAP_ASYNC | AAR_DISPCAP_CLUT8));
     /* a second open while one is open is refused */
@@ -2281,42 +2282,31 @@ static void test_display_open_validates_and_reports_what_was_made(void)
 
 static void test_pan_flips_rotate_the_pages_and_rely_on_the_card_vblank(void)
 {
-    struct aar_serve_req r;
-    struct aar_serve_done d;
-    const uint32_t page = 1280u * 480u;
-    const uint32_t base = 0x00400000u;
+    uint32_t pages;
 
-    display_fixture(0, 1, 3u);
-    display_open(640u, 480u, AAR_FMT_RGB565, 0u, AAR_OK);
-    r = flip_req();
-    assert(serve_one(&r, &d) == AAR_OK);
-    /* pan to page 1: it is the front, page 2 is the next to draw into */
-    assert(fd_.pans == 1 && fd_.last_page == 1u && fd_.tofs == 0);
-    assert(d.flags == AAR_CFLAG_FLIP_SUBMITTED);
-    assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == base + page);
-    assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == base + 2u * page);
-    assert(d.out[AAR_R_DISPLAY_FLIP_PITCH] == 1280u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_LAYOUT] == AAR_LAYOUT_RGB565_BE);
-    assert(d.out[AAR_R_DISPLAY_FLIP_DROPPED] == 0u);
-    r = flip_req();
-    assert(serve_one(&r, &d) == AAR_OK && fd_.last_page == 2u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == base + 2u * page);
-    assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == base);
-    r = flip_req();
-    assert(serve_one(&r, &d) == AAR_OK && fd_.last_page == 0u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == base);
-    assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == base + page);
-    assert(fd_.pans == 3 && sunk_n == 0);
+    for (pages = 2; pages <= 3; pages++) {
+        struct aar_serve_done d;
+        uint32_t flip;
 
-    /* double buffering by panning: two pages */
-    display_fixture(0, 1, 2u);
-    display_open(640u, 480u, AAR_FMT_RGB565, 0u, AAR_OK);
-    r = flip_req();
-    assert(serve_one(&r, &d) == AAR_OK && fd_.last_page == 1u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == base);
-    r = flip_req();
-    assert(serve_one(&r, &d) == AAR_OK && fd_.last_page == 0u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == base + page);
+        display_fixture(0, 1, pages);
+        display_open(640u, 480u, AAR_FMT_RGB565,
+                     pages == 2 ? AAR_DISPLAY_VSYNC : 0u, AAR_OK);
+        for (flip = 1; flip <= pages; flip++) {
+            struct aar_serve_req r = flip_req();
+            uint32_t front = flip % pages;
+            uint32_t back = (front + 1u) % pages;
+
+            assert(serve_one(&r, &d) == AAR_OK);
+            assert(fd_.pans == (int)flip && fd_.last_page == front);
+            assert(d.flags == AAR_CFLAG_FLIP_SUBMITTED);
+            assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == display_tokens[front]);
+            assert(d.out[AAR_R_DISPLAY_FLIP_BACK] == display_tokens[back]);
+            assert(d.out[AAR_R_DISPLAY_FLIP_PITCH] == 1280u);
+            assert(d.out[AAR_R_DISPLAY_FLIP_LAYOUT] == AAR_LAYOUT_RGB565_BE);
+            assert(d.out[AAR_R_DISPLAY_FLIP_DROPPED] == 0u);
+        }
+        assert(fd_.tofs == 0 && sunk_n == 0);
+    }
 }
 
 static void test_screen_buffer_flips_complete_on_the_safe_message(void)
@@ -2344,9 +2334,13 @@ static void test_screen_buffer_flips_complete_on_the_safe_message(void)
      * the second flip started back to the front buffer */
     assert(sunk_n == 1 && sunk[0].req.id == r1.id && sunk[0].done.result == AAR_OK);
     assert(sunk[0].done.flags == 0u);
+    assert(sunk[0].done.out[AAR_R_DISPLAY_FLIP_FRONT] == display_tokens[1]);
+    assert(sunk[0].done.out[AAR_R_DISPLAY_FLIP_BACK] == display_tokens[0]);
     assert(fd_.changes == 2 && fd_.last_to_back == 0);
     aar_serve_display_flip_safe(&serve.display);
     assert(sunk_n == 2 && sunk[1].req.id == r2.id && sunk[1].done.result == AAR_OK);
+    assert(sunk[1].done.out[AAR_R_DISPLAY_FLIP_FRONT] == display_tokens[0]);
+    assert(sunk[1].done.out[AAR_R_DISPLAY_FLIP_BACK] == display_tokens[1]);
     /* a stray SafeMessage completes nothing */
     aar_serve_display_flip_safe(&serve.display);
     assert(sunk_n == 2);
@@ -2386,8 +2380,8 @@ static void test_a_single_buffer_flip_waits_for_the_frame_only_when_asked(void)
     assert(serve_one(&r, &d) == AAR_OK);
     assert(fd_.tofs == 0 && fd_.pans == 0 && fd_.changes == 0);
     assert(d.flags == 0u);
-    assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == 0x00400000u &&
-           d.out[AAR_R_DISPLAY_FLIP_BACK] == 0x00400000u);
+    assert(d.out[AAR_R_DISPLAY_FLIP_FRONT] == display_tokens[0] &&
+           d.out[AAR_R_DISPLAY_FLIP_BACK] == display_tokens[0]);
 
     display_fixture(0, 0, 0u);
     display_open(640u, 480u, AAR_FMT_RGB565, AAR_DISPLAY_VSYNC, AAR_OK);

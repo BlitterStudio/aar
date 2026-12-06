@@ -25,7 +25,6 @@
 
 #include <libraries/aar.h>
 #include <libraries/aar_serve.h>
-#include <libraries/aar_zz9000.h>
 
 #include "aar_serve_core.h"
 
@@ -170,14 +169,6 @@
 #define X_AAR_POST_EVENT(...) AARPostEvent(__VA_ARGS__)
 #define X_AAR_AUDIO_READ(...) AARAudioRead(__VA_ARGS__)
 #define X_AAR_SHARED_TOKEN(...) AARSharedToken(__VA_ARGS__)
-/* The ZZ9000 extension table of the library, or NULL on another platform
- * (callers test AAR_CLIENT_EXT_ZZ9000_COVERS), and its surface calls. The
- * memory comes back as a plain pointer. */
-#define X_AAR_EXT() \
-    ((const aar_client_ext_zz9000 *)AARExt(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_CLIENT))
-#define X_AAR_SURFACE_ALLOC(ext, bytes, handle, mem) \
-    ((ext)->surface_alloc((bytes), (handle), (APTR *)(mem)))
-#define X_AAR_SURFACE_FREE(ext, handle) ((ext)->surface_free(handle))
 #define X_AAR_MESSAGE_SIGNAL(...) AARMessageSignal(__VA_ARGS__)
 #define X_AAR_SET_LOG_SINK(...) AARSetLogSink(__VA_ARGS__)
 #define X_AAR_QUERY(...) AARQuery(__VA_ARGS__)
@@ -380,6 +371,7 @@ struct aar_serve {
     /* ---- Loop: the handle, the configuration and the state of the run ------------------ */
     AARHandle *handle;                  /* the caller's; never opened or closed here */
     aar_serve_config cfg;               /* the caller's configuration with the defaults applied */
+    const struct aar_serve_surface_ops *surfaces; /* stable memory and optional window copy */
     const char *title;                  /* cfg.screen_title, or "aar-serve" */
     BPTR root;                          /* a duplicate of the ROOT lock; unlocked at destroy */
     int claim_lost;
@@ -462,7 +454,6 @@ struct aar_serve {
         ULONG surf_bytes;               /* its size */
         struct RenderInfo surf_ri;      /* what p96WritePixelArray reads: surf_mem, its pitch and format */
         struct BitMap *surf_stage;      /* P96-owned window blit source, never mapped to the app */
-        uintptr_t surf_board;           /* ZZ9000 register base for the staging copy */
         ULONG surf_rgb;                 /* its RGBFB_* */
         uint32_t surf_w, surf_h, surf_bpp;
         int scaled;                     /* flips show the surface scaled */

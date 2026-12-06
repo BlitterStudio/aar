@@ -1068,8 +1068,10 @@ the C calling convention.
 | `release_handle` | `LONG release_handle(ULONG handle)`: releases any claim by its card handle word; `AAR_E_STALE` when it is not live |
 | `stats` | `LONG stats(AARHandle *handle, AARZZ9000Stats *out)`: the library's counters of one handle |
 | `lease_pause` | `LONG lease_pause(AARHandle *handle, ULONG ms)`: stops renewing the lease for `ms` milliseconds, a test hook; 0 resumes |
-| `surface_alloc` | `LONG surface_alloc(ULONG bytes, ULONG *handle, APTR *ptr)`: a host-visible allocation of at least `bytes` bytes (padded to 4 KiB, zeroed) at an address that does not change until `surface_free`; `*handle` is nonzero, `*ptr` is the address, to be named for the app with [`AARSharedToken`](#aarsharedtoken); a negative `AAR_E_*` with both untouched on failure |
+| `surface_alloc` | `LONG surface_alloc(ULONG bytes, ULONG *handle, APTR *ptr)`: a host-visible allocation of at least `bytes` bytes (padded to 4 KiB, zeroed) at an address that does not change until `surface_free`; `*handle` is nonzero, `*ptr` is the address, to be named for the app with [`AARSharedToken`](#aarsharedtoken); a negative `AAR_E_*` with the provided outputs zeroed on failure |
 | `surface_free` | `LONG surface_free(ULONG handle)`: releases one allocation by its handle; `AAR_E_STALE` when it is not live |
+| `surface_can_copy` | qualify an allocated source against the screen bitmap's `P96BMA_BOARDMEMBASE`; `AAR_E_NOSYS` if the board or firmware cannot copy |
+| `surface_copy` | copy rows from that source to a locked bitmap on the same board. The caller checks that the pixel formats match and holds both allocations through the return. `AAR_OK` means the copy completed |
 
 `AARZZ9000List` is 64 bytes: `size`, `handle`, `state`, `committed`, `index`
 (pass `index + 1` as the next cursor), `cpu_ms`, `service_ms`, `block_reason`,
@@ -1080,13 +1082,10 @@ characters. `AARZZ9000Stats` is 68 bytes: `size`, `requests`, `replies`,
 `events_dropped`, `kicks`, `kicks_coalesced` and `maps`.
 
 The table has no log sink: the sink is set with
-[`AARSetLogSink`](#aarsetlogsink) on any platform. The table ends at
-`surface_free`; a table grows only at the end.
+[`AARSetLogSink`](#aarsetlogsink) on any platform. The table grows only at the end.
+Check both the table size and the function pointer for optional calls.
 
-A surface allocation belongs to the card, not to a claim: free it with
-`surface_free` whatever happened to the claim. The allocation is independent of
-the card's graphics hardware and does not use Picasso96. A program that wants a
-surface on a platform whose table does not cover `surface_free` has no stable
-host-visible memory to ask for; it may use public memory only if
-`AARSharedToken` accepts it. `aar_serve` does exactly that for the window and
-scaled displays.
+A surface allocation belongs to the card, not to a claim. Call `surface_free`
+after the runtime is done with it, even if the claim was revoked. The optional
+copy calls do not change who owns the surface and never hand a Picasso96 bitmap
+to the app. A caller that cannot use them can still draw from the same surface.

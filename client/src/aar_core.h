@@ -42,7 +42,6 @@
 #include <stdint.h>
 
 #include <libraries/aar.h>
-#include <libraries/aar_zz9000.h>
 
 #include "aar_plat.h"
 
@@ -128,6 +127,27 @@ typedef struct aar_outstanding {
 } aar_outstanding;
 
 struct aar_core;
+
+/* Size-first snapshot of one handle's counters. */
+struct aar_core_stats {
+    ULONG size;
+    ULONG requests;
+    ULONG replies;
+    ULONG reply_busy;
+    ULONG bad_buf;
+    ULONG bad_entries;
+    ULONG msgs_taken;
+    ULONG sq_blocked;
+    ULONG msgs_sent;
+    ULONG logs;
+    ULONG logs_unclaimed;
+    ULONG events_posted;
+    ULONG events_merged;
+    ULONG events_dropped;
+    ULONG kicks;
+    ULONG kicks_coalesced;
+    ULONG maps;
+};
 
 /*
  * Where a handle is on the way to a running app. Only AAR_LOAD_LOADED lets the
@@ -220,7 +240,7 @@ struct AARHandle {
     uint32_t last_signal_tick;
     AAREvent event;               /* the message L2 posts to the notify port */
 
-    AARZZ9000Stats stats;
+    struct aar_core_stats stats;
 };
 
 /* ---- The core ------------------------------------------------------------------------- */
@@ -400,16 +420,16 @@ int aar_core_read_profile(aar_core *c, AARHandle *h, void *buf, ULONG max_sample
 /* AARDebug: submit one command, collect its reply, or poll the stop signal. */
 int aar_core_debug(aar_core *c, AARHandle *h, struct AARDebugInfo *info);
 
-/* ---- The ZZ9000 extension functions that belong to the core --------------------------------- */
+/* ---- Diagnostics -------------------------------------------------------------------------- */
 
 /*
- * They take a handle and no core (the table of aar_client_ext_zz9000 has the
- * calling convention of a plain function), so they act on the core most
- * recently initialised. A platform's `ext` fills the table with them next to
- * its own `list` and `release_handle`. Owner and stale checks apply.
+ * These plain callbacks act on the core most recently initialised, so a
+ * platform can expose them through an extension table. Owner and stale
+ * checks apply. The snapshot writes only the requested prefix, up to the
+ * size of aar_core_stats, and reports `bytes` in its first word.
  */
-LONG aar_core_ext_stats(AARHandle *h, AARZZ9000Stats *out);
-LONG aar_core_ext_lease_pause(AARHandle *h, ULONG ms);
+LONG aar_core_read_stats(AARHandle *h, void *out, ULONG bytes);
+LONG aar_core_lease_pause(AARHandle *h, ULONG ms);
 
 /* ---- Interrupt, dispatcher ---------------------------------------------------------------- */
 

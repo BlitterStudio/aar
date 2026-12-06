@@ -11,34 +11,49 @@
  * SPDX-License-Identifier: MIT
  */
 
-/* Tokens are board offsets: AARSharedToken turns the address of a P96 bitmap
- * into the token the platform understands and refuses an address outside the
- * platform's shared aperture. */
+static unsigned char *bitmap_pixels(struct aar_serve *s, struct BitMap *bm,
+                                    ULONG *pitch)
+{
+    unsigned char *mem;
+
+    if (!bm)
+        return NULL;
+    mem = (unsigned char *)(uintptr_t)X_P96_BITMAP_ATTR(s, bm, P96BMA_MEMORY);
+    *pitch = (ULONG)X_P96_BITMAP_ATTR(s, bm, P96BMA_BYTESPERROW);
+    if (!*pitch)
+        *pitch = bm->BytesPerRow;
+    return mem ? mem : bm->Planes[0];
+}
 
 static int bitmap_token(struct aar_serve *s, struct BitMap *bm, ULONG *token,
                         ULONG *pitch)
 {
-    APTR mem;
-    ULONG bytes, rows;
-    if (!bm)
+    unsigned char *mem = bitmap_pixels(s, bm, pitch);
+    ULONG rows = bm && bm->Rows ? bm->Rows : 1u;
+
+    return mem && *pitch && *pitch <= UINT32_MAX / rows && claim_live(s) &&
+           claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem, *pitch * rows, token)) ==
+               AAR_OK;
+}
+
+/* Find the pages in the mapped bitmap, then ask the platform to name each
+ * span. A token need not be an address or a byte offset. */
+static int pan_tokens(struct aar_serve *s, struct BitMap *bm, ULONG rows,
+                      ULONG pages, ULONG *token, ULONG *pitch)
+{
+    unsigned char *mem = bitmap_pixels(s, bm, pitch);
+    ULONG total_rows = rows * pages;
+    ULONG page_bytes, i;
+
+    if (!mem || !*pitch || bm->Rows < total_rows ||
+        *pitch > UINT32_MAX / total_rows || !claim_live(s))
         return 0;
-    mem = (APTR)X_P96_BITMAP_ATTR(s, bm, P96BMA_MEMORY);
-    if (!mem)
-        mem = bm->Planes[0];
-    bytes = (ULONG)X_P96_BITMAP_ATTR(s, bm, P96BMA_BYTESPERROW);
-    if (!bytes)
-        bytes = bm->BytesPerRow;
-    if (!bytes)
-        return 0;
-    rows = bm->Rows ? (ULONG)bm->Rows : 1UL;
-    if (!claim_live(s) ||
-        claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem, bytes * rows, token)) !=
-            AAR_OK)
-        return 0;
-    /* The platform validates the spans of the front, back and spare buffers
-     * (it answers AAR_E_INVAL for a bad one), as the library does for an
-     * address outside the shared aperture. */
-    *pitch = bytes;
+    page_bytes = *pitch * rows;
+    for (i = 0; i < pages; i++) {
+        if (claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem + i * page_bytes,
+                                            page_bytes, &token[i])) != AAR_OK || !token[i])
+            return 0;
+    }
     return 1;
 }
 
@@ -156,53 +171,6 @@ static void write_scaled(struct aar_serve *s, const struct RenderInfo *ri,
     }
 }
 
-#ifndef AAR_SERVE_HOST
-/* Private ZZ9000 AAR staging registers, separate from the RTG driver's
- * blitter. Addresses are board-relative, as returned by AARSharedToken. */
-enum {
-    ZZ_AAR_BLIT_ARGS = 0x11c,
-    ZZ_AAR_BLIT_STATUS = 0x12c
-};
-#define ZZ_AAR_BLIT_SIGNATURE 0x41520000u
-
-static int zz9000_blit_available(uintptr_t board)
-{
-    uint32_t status = *(volatile uint32_t *)(board + ZZ_AAR_BLIT_STATUS);
-    return (status & 0xffff0000u) == ZZ_AAR_BLIT_SIGNATURE;
-}
-
-static int zz9000_blit_copy(uintptr_t board, const struct RenderInfo *src,
-                           const struct RenderInfo *dst, uint32_t row, uint32_t rows)
-{
-    uintptr_t from = (uintptr_t)src->Memory, to = (uintptr_t)dst->Memory;
-    volatile uint16_t *args = (volatile uint16_t *)(board + ZZ_AAR_BLIT_ARGS);
-    uint32_t status;
-
-    if (from < board || to < board || src->BytesPerRow <= 0 ||
-        dst->BytesPerRow <= 0 || row > (UWORD)src->BytesPerRow ||
-        row > (UWORD)dst->BytesPerRow)
-        return 0;
-    from -= board;
-    to -= board;
-    /* Serialize the register packet across launchers. No OS calls between
-     * the first store and the status read. The read fences the card copy. */
-    X_FORBID();
-    args[0] = (uint16_t)(from >> 16);
-    args[1] = (uint16_t)from;
-    args[2] = (uint16_t)(to >> 16);
-    args[3] = (uint16_t)to;
-    args[4] = (uint16_t)src->BytesPerRow;
-    args[5] = (uint16_t)dst->BytesPerRow;
-    args[6] = (uint16_t)row;
-    args[7] = (uint16_t)rows;
-    status = *(volatile uint32_t *)(board + ZZ_AAR_BLIT_STATUS);
-    X_PERMIT();
-    return status == ZZ_AAR_BLIT_SIGNATURE;
-}
-#define X_ZZ9000_BLIT_AVAILABLE(board) zz9000_blit_available(board)
-#define X_ZZ9000_BLIT_COPY(board, src, dst, row, rows) zz9000_blit_copy(board, src, dst, row, rows)
-#endif
-
 static void drop_window_blit(struct aar_serve *s)
 {
     if (s->gfx.surf_stage) {
@@ -211,22 +179,19 @@ static void drop_window_blit(struct aar_serve *s)
     }
 }
 
-static void prepare_window_blit(struct aar_serve *s, ULONG token)
+static void prepare_window_blit(struct aar_serve *s)
 {
     struct BitMap *screen_bm;
-    uintptr_t board;
+    const void *board;
 
-    if (!s->gfx.surf_handle || s->gfx.scaled)
+    if (!s->gfx.surf_handle || s->gfx.scaled || !s->surfaces->can_copy)
         return;
-    /* Only the ZZ9000 extension's stable allocation has a board token.
-     * Use a bitmap on that same board and in the window's exact format. */
-    board = (uintptr_t)s->gfx.surf_mem - token;
     screen_bm = s->gfx.pub->RastPort.BitMap;
-    if (X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_RGBFORMAT) != s->gfx.surf_rgb ||
-        X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_BOARDMEMBASE) != board + 0x10000u ||
-        !X_ZZ9000_BLIT_AVAILABLE(board))
+    if (X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_RGBFORMAT) != s->gfx.surf_rgb)
         return;
-    s->gfx.surf_board = board;
+    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_BOARDMEMBASE);
+    if (s->surfaces->can_copy(s->surfaces->ctx, s->gfx.surf_mem, board) != AAR_OK)
+        return;
     s->gfx.surf_stage = X_P96_ALLOC_BITMAP(s, s->gfx.surf_w, s->gfx.surf_h,
                                           s->gfx.surf_bpp * 8u, 0, screen_bm, s->gfx.surf_rgb);
 }
@@ -243,9 +208,10 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
         return 0;
     lock = X_P96_LOCK_BITMAP(s, bm, &dst);
     if (lock) {
-        if (dst.RGBFormat == s->gfx.surf_ri.RGBFormat)
-            copied = X_ZZ9000_BLIT_COPY(s->gfx.surf_board, &s->gfx.surf_ri,
-                                      &dst, w * s->gfx.surf_bpp, h);
+        if (dst.RGBFormat == s->gfx.surf_ri.RGBFormat && dst.BytesPerRow > 0)
+            copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_mem,
+                                       (ULONG)s->gfx.surf_ri.BytesPerRow, dst.Memory,
+                                       (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
         X_P96_UNLOCK_BITMAP(s, bm, lock);
     }
     if (!copied) {
@@ -543,18 +509,12 @@ struct staged_surface {
 };
 
 /* Gives a stable allocation back: to the platform by its handle, else to Exec. */
-static void free_stable(void *mem, ULONG handle, ULONG bytes)
+static void free_stable(struct aar_serve *s, void *mem, ULONG handle, ULONG bytes)
 {
-    if (!mem)
-        return;
-    if (handle) {
-        const aar_client_ext_zz9000 *ext = X_AAR_EXT();
-
-        if (AAR_CLIENT_EXT_ZZ9000_COVERS(ext, surface_free) && ext->surface_free)
-            (void)X_AAR_SURFACE_FREE(ext, handle);
-    } else {
+    if (handle)
+        s->surfaces->free(s->surfaces->ctx, handle);
+    else if (mem)
         X_FREE_MEM(mem, bytes);
-    }
 }
 
 /* The display's own surface goes: nothing reads its token any more. The
@@ -563,7 +523,7 @@ static void free_stable(void *mem, ULONG handle, ULONG bytes)
 static void release_surface(struct aar_serve *s)
 {
     drop_window_blit(s);
-    free_stable(s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);
+    free_stable(s, s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);
     s->gfx.surf_mem = NULL;
     s->gfx.surf_handle = 0;
     s->gfx.surf_bytes = 0;
@@ -999,16 +959,9 @@ static struct Screen *open_p96_screen(struct aar_serve *s, ULONG mode,
     return scr;
 }
 
-/* The pixels of a window or scaled surface, in the app's format and a pitch of
- * its own: a stable allocation that the app maps through its token and that
- * p96WritePixelArray reads from directly. Nothing is locked, copied or moved:
- * the address stays until the surface is replaced or the display is closed.
- * On the ZZ9000 the platform's surface extension makes it (host-visible,
- * zeroed, the address immutable); this needs no Picasso96 bitmap and is the
- * same on every board. Where the library has no such table, public memory is
- * used only if AARSharedToken names it; false when there is no such memory,
- * and nothing is held then (the display then falls back to a screen of its
- * own). */
+/* A window or scaled surface uses a stable allocation in the app's format.
+ * The platform can supply it. Otherwise try public memory; if AARSharedToken
+ * cannot name it, the display falls back to a screen of its own. */
 static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
                         uint32_t format, struct staged_surface *st,
                         ULONG *token, ULONG *pitch)
@@ -1016,7 +969,7 @@ static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
     ULONG row = w * (aar_serve_display_depth(format) / 8u);
     ULONG stride = (row + 15u) & ~15u;
     ULONG bytes, handle = 0;
-    const aar_client_ext_zz9000 *ext;
+    LONG rc;
     void *mem = NULL;
 
     memset(st, 0, sizeof(*st));
@@ -1025,25 +978,23 @@ static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
         stride > 32767u || !claim_check(s))
         return 0;
     bytes = stride * h;
-    ext = X_AAR_EXT();
-    if (AAR_CLIENT_EXT_ZZ9000_COVERS(ext, surface_free) && ext->surface_alloc &&
-        ext->surface_free) {
-        if (X_AAR_SURFACE_ALLOC(ext, bytes, &handle, &mem) != AAR_OK)
-            return 0;
+    rc = s->surfaces->alloc(s->surfaces->ctx, bytes, &handle, &mem);
+    if (rc == AAR_OK) {
         if (!handle || !mem) {
             if (handle)
-                (void)X_AAR_SURFACE_FREE(ext, handle);
+                s->surfaces->free(s->surfaces->ctx, handle);
             return 0;
         }
-        /* the platform's allocation is zeroed */
-    } else {
+    } else if (rc == AAR_E_NOSYS) {
         mem = X_ALLOC_MEM(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (!mem)
             return 0;
+    } else {
+        return 0;
     }
     if (!claim_live(s) ||
         claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem, bytes, token)) != AAR_OK) {
-        free_stable(mem, handle, bytes);
+        free_stable(s, mem, handle, bytes);
         return 0;
     }
     st->mem = mem;
@@ -1147,7 +1098,7 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
         WA_IDCMP, input ? input_idcmp(flags, size) | IDCMP_MENUPICK : 0UL,
         TAG_DONE);
     if (!win) {
-        free_stable(pin.mem, pin.handle, pin.bytes);
+        free_stable(s, pin.mem, pin.handle, pin.bytes);
         X_UNLOCK_PUB_SCREEN(NULL, pub);
         return 0;
     }
@@ -1157,7 +1108,7 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
         s->gfx.input_win = win;
     adopt_surface(s, &pin, w, h, format);
     s->gfx.scaled = (flags & AAR_DISPLAY_SCALE) != 0;
-    prepare_window_blit(s, *front);
+    prepare_window_blit(s);
     s->gfx.scr_w = (uint32_t)pub->Width;
     s->gfx.scr_h = (uint32_t)pub->Height;
     s->gfx.mode_id = X_GET_VP_MODE_ID(&pub->ViewPort);
@@ -1284,7 +1235,7 @@ static int open_screen(struct aar_serve *s, uint32_t w, uint32_t h,
     }
     if (!scale_screen && !s->gfx.have_two) {
         struct Screen *tall = NULL;
-        ULONG tall_front = 0, tall_pitch = 0;
+        ULONG page[3], tall_pitch = 0;
         struct DimensionInfo dim;
         uint32_t pan_base = 0, pan_width = w;
 
@@ -1318,13 +1269,13 @@ static int open_screen(struct aar_serve *s, uint32_t w, uint32_t h,
             pan_base && h <= (AAR_SERVE_SCREEN_MAX - pan_base) / 2u)
             tall = open_p96_screen(s, mode, pan_width, pan_base + h * 2u, depth, rgb);
         if (tall && tall->Height >= (WORD)(pan_base + h * 2u) &&
-            bitmap_token(s, tall->RastPort.BitMap, &tall_front, &tall_pitch)) {
+            pan_tokens(s, tall->RastPort.BitMap, h, 3u, page, &tall_pitch)) {
             X_P96_CLOSE_SCREEN(s, s->gfx.screen);
             s->gfx.screen = tall;
-            front = tall_front;
+            front = page[0];
+            back = page[1];
+            spare = page[2];
             pitch = tall_pitch;
-            back = front + pitch * h;
-            spare = back + pitch * h;
             s->gfx.have_pan = 1;
             s->gfx.pan_count = 3;
             launcher_say(s, "triple buffering by panning");
@@ -1335,12 +1286,12 @@ static int open_screen(struct aar_serve *s, uint32_t w, uint32_t h,
             if (pan_base && h <= AAR_SERVE_SCREEN_MAX - pan_base)
                 tall = open_p96_screen(s, mode, pan_width, pan_base + h, depth, rgb);
             if (tall && tall->Height >= (WORD)(pan_base + h) &&
-                bitmap_token(s, tall->RastPort.BitMap, &tall_front, &tall_pitch)) {
+                pan_tokens(s, tall->RastPort.BitMap, h, 2u, page, &tall_pitch)) {
                 X_P96_CLOSE_SCREEN(s, s->gfx.screen);
                 s->gfx.screen = tall;
-                front = tall_front;
+                front = page[0];
+                back = page[1];
                 pitch = tall_pitch;
-                back = front + pitch * h;
                 s->gfx.have_pan = 1;
                 s->gfx.pan_count = 2;
                 launcher_say(s, "double buffering by panning");
@@ -1417,12 +1368,11 @@ static void open_display(struct aar_serve *s, const struct aar_serve_req *req,
     aar_serve_display_opened(&s->core.display, req, pitch, front, back, spare,
                              s->gfx.have_two, s->gfx.have_pan, (uint32_t)s->gfx.pan_count,
                              features, done);
-    /* A window or scaled display on the card's surface allocation also names
-     * the scanout of the screen it is shown on, for the card to bind. It is the
-     * screen's own bitmap, read without a lock and never an app buffer: the
-     * display records spare 0 above, and the token goes only in this reply. */
-    scan = s->gfx.surf_handle ? (s->gfx.win ? s->gfx.pub :
-                                 (s->gfx.scaled ? s->gfx.screen : NULL)) : NULL;
+    /* Report the owning screen's scanout for timing only in the open reply,
+     * not as one of the app's buffers. */
+    scan = s->surfaces->report_scanout && s->gfx.surf_handle
+               ? (s->gfx.win ? s->gfx.pub : (s->gfx.scaled ? s->gfx.screen : NULL))
+               : NULL;
     if (scan && bitmap_token(s, scan->RastPort.BitMap, &scan_token, &scan_pitch) &&
         scan_token && scan_pitch) {
         done->out[AAR_R_DISPLAY_OPEN_SPARE] = scan_token;
@@ -1462,7 +1412,7 @@ static void display_op_resize(void *ctx, const struct aar_serve_req *req,
     }
     release_surface(s);
     adopt_surface(s, &pin, w, h, format);
-    prepare_window_blit(s, token);
+    prepare_window_blit(s);
     update_fit(s);
     done->result = AAR_OK;
     done->out[AAR_R_DISPLAY_OPEN_PITCH] = pitch;

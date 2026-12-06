@@ -124,6 +124,16 @@ typedef struct aar_client_ext_zz9000 {
     /* Releases one allocation by its handle. AAR_OK, or AAR_E_STALE for a
      * handle that is not live. */
     LONG (*surface_free)(ULONG handle);
+    /* AAR_OK if src can be staged on the Picasso96 screen's board.
+     * screen_board_mem_base is the screen bitmap's P96BMA_BOARDMEMBASE.
+     * AAR_E_NOSYS if the board or firmware cannot copy; AAR_E_INVAL for
+     * a source outside the board aperture. Qualify each new source. */
+    LONG (*surface_can_copy)(const void *src, const void *screen_board_mem_base);
+    /* Synchronous copy from that source to a locked bitmap on the same board.
+     * The caller checks that the pixel formats match and holds both allocations
+     * through the return. AAR_OK after the copy; a negative AAR_E_* on refusal. */
+    LONG (*surface_copy)(const void *src, ULONG src_pitch, void *dst,
+                         ULONG dst_pitch, ULONG row_bytes, ULONG rows);
 } aar_client_ext_zz9000;
 
 #define AAR_CLIENT_EXT_ZZ9000_COVERS(ext, field) \

@@ -87,8 +87,8 @@ struct aar_serve_done {
  * close work on a replacement table; an open that leaves no front token or no
  * pitch has opened nothing (AAR_E_IO, close is called). The mode follows the
  * table: change_buffer and a back token: two screen buffers; else pan and a
- * back token: pages of one bitmap at pitch * height (a third page with a spare
- * token); else one buffer. Everything but open is optional. The built-in table
+ * name the pages in order; the loop does not derive one from another. Otherwise
+ * the display has one buffer. Everything but open is optional. The built-in table
  * also shows the surface in a window on the public screen and scaled to the
  * screen or window (AAR_DISPLAY_WINDOW, AAR_DISPLAY_SCALE); a replacement
  * table is granted none of the AAR_DISPCAP_WINDOW, _RESIZE, _POINTER_ABS,
@@ -248,8 +248,29 @@ struct aar_serve_hooks {
      * allow it; any other value refuses it with AAR_E_ACCES. Synchronous, in
      * the task that runs the loop. Optional (NULL: allowed). */
     LONG (*net_policy)(APTR user, ULONG op, const aar_sockaddr *addr, const char *host);
+    /* Optional platform services for the built-in Picasso96 display. NULL
+     * leaves the default binding in place. The caller keeps the table alive. */
+    const struct aar_serve_surface_ops *surface;
 };
 typedef struct aar_serve_hooks aar_serve_hooks;
+
+struct aar_serve_surface_ops {
+    void *ctx;                      /* first argument of every call */
+    /* Required pair: allocate zeroed, stable memory, nameable by AARSharedToken,
+     * and return a nonzero handle and the pointer. AAR_E_NOSYS requests the
+     * Exec allocation fallback. free runs after the app is done, even if its
+     * claim was revoked. */
+    LONG (*alloc)(void *ctx, ULONG bytes, ULONG *handle, void **mem);
+    void (*free)(void *ctx, ULONG handle);
+    /* Optional pair for unscaled, same-format windows. AAR_OK from can_copy
+     * qualifies the source and the screen bitmap's P96BMA_BOARDMEMBASE. copy
+     * runs with the staging bitmap locked; return AAR_OK only after the rows
+     * are copied. Any decline uses p96WritePixelArray. */
+    LONG (*can_copy)(void *ctx, const void *src, const void *screen_board_mem_base);
+    LONG (*copy)(void *ctx, const void *src, ULONG src_pitch, void *dst,
+                 ULONG dst_pitch, ULONG row_bytes, ULONG rows);
+    ULONG report_scanout;           /* name the owning screen's bitmap if possible */
+};
 
 typedef struct aar_serve_config {
     ULONG size;                     /* sizeof; set by aar_serve_config_default; grows at the end only */

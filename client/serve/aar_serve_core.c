@@ -2550,8 +2550,6 @@ static uint32_t display_pages(const struct aar_serve_display *d)
 
 static uint32_t display_page_token(const struct aar_serve_display *d, uint32_t page)
 {
-    if (d->have_pan)
-        return d->front + page * d->pitch * d->height;
     return page == 0 ? d->front : (page == 1 ? d->back : d->spare);
 }
 
