@@ -7,6 +7,9 @@ as `fault.c`, `fpenv.c`, `membench.c` and `svcprobe.c`, select the instruction
 sequence at compile time. App code uses the app headers in `include/aar/`;
 the transport and debugger headers are for platform and client developers.
 
+For programs with a complete game or document workflow, see the
+[complete examples](../examples/README.md).
+
 Apps link against the PIC newlib from `build_pic_newlib.sh`, except freestanding
 apps (see "Freestanding" below). Stock newlib is not PIC and fails
 `aar-check`, and neither is the toolchain's `libstdc++`: C++ apps link the PIC

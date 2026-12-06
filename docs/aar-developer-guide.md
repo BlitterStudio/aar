@@ -524,6 +524,10 @@ chunk after a stop or timeout, may have reached disk. Wait for terminal
 collection before closing a normal transfer. `aar_msg_wait` does not wait
 for file tickets.
 
+[`examples/waveform/worker.c`](../examples/waveform/worker.c) reads its
+input this way and falls back to `aar_file_read` when the client answers
+`AAR_E_NOSYS`.
+
 ## Native message requester
 
 Use [`aar_requester`](aar-api.md#aar_requester) when the user needs to choose
@@ -555,6 +559,8 @@ keyboard-fed app, press Ctrl-C. If a line read is pending, aar-run prints
 `press Return to finish.` because it cannot cancel that read.
 
 ## Networking
+[`nettail`](../examples/README.md#network-tail) is a complete client, a TCP
+tail and a UDP listener, built on the calls of this section.
 
 The network group, `AAR_GROUP_NET`, gives an app TCP and UDP sockets over IPv4
 and IPv6 (the `aar_net_*` calls and, in the libc flavor, the BSD socket
@@ -1038,6 +1044,11 @@ handles, not one per handle.
 
 Use [`templates/echo.c`](../templates/echo.c) for a message peer and
 [`templates/ringflood.c`](../templates/ringflood.c) for queue load testing.
+The [waveform viewer](../examples/README.md#waveform-viewer) is a native
+Intuition window that runs an ARM worker through `aar_serve` and draws the
+peaks the worker publishes in a shared buffer.
+The [expander](../examples/README.md#expander) does the same and writes the
+file the worker produced while it polls a progress word.
 The [firmware SDK smoke guide](https://github.com/BlitterStudio/zz9000-firmware/blob/master/sdk/docs/zz9k-release-smoke.md)
 describes its ZZ9000 test tools.
 
@@ -1182,6 +1193,11 @@ a flip replaces a pending frame rather than waiting. When you need the
 outcome of a particular frame, check `AAR_DISPCAP_PRESENT_FEEDBACK` and use
 [`aar_display_present` and `aar_display_present_poll`](aar-api.md#aar_display_present).
 
+[Breakout](../examples/README.md#breakout) uses the asynchronous flip and
+present feedback when the display grants them, and
+[Fire](../examples/README.md#fire) uses an 8-bit palette with the
+latest-frame mode.
+
 Audio is interleaved S16LE stereo. Every platform with audio supports 22050 Hz
 and may also grant 44100 and 48000 Hz. Read the granted `rate` and `frames`
 from `aar_audio`. Write ahead of `*read_frame` and never more than `frames`
@@ -1192,6 +1208,9 @@ on GCC and Clang). `volatile` alone does not order the samples against the
 index. See `templates/tone.c`. The audio contract is in
 [spec section 8.4](../spec/aar.md#84-audio-aar_group_audio); AHI route behaviour is in the
 [aar-run manual](../client/run/README.md#console-and-audio-routes).
+
+The [audio player](../examples/README.md#audio-player) decodes FLAC, MP3 and
+Vorbis into this ring.
 
 **ZZ9000:** All three rates are supported. See
 [`aar_audio_open`](aar-api.md#aar_audio_open) for the ring sizes and card
@@ -1293,7 +1312,13 @@ memory until stopped and frees every block.
 
 ## Porting an SDL-style game loop
 
-The app's loop handles input, simulation, rendering and audio.
+The app's loop handles input, simulation, rendering and audio. See
+[Breakout](../examples/README.md#breakout) for a working software-rendered
+game and the [GLQuake case study](../examples/README.md#glquake-porting-case-study)
+for an existing GL game port.
+[Snake](../examples/README.md#snake-one-game-on-sdl2-and-on-aar) keeps one
+game core that builds against SDL2 for testing on a PC and against AAR for
+the Amiga.
 
 1. Declare `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT` in
    [the note](#the-note) if the game needs both. List audio or GL as optional
@@ -1340,6 +1365,9 @@ supports the same GL operations or reaches the same frame rate. If the game
 supports silent or software-rendered play, test those paths as well.
 
 ## Building a windowed productivity app
+
+See [Notes](../examples/README.md#notes) for a complete editor using this
+workflow.
 
 1. Open a surface with `AAR_DISPLAY_WINDOW`, and request
    `AAR_DISPLAY_RESIZABLE`, `AAR_DISPLAY_TEXT_INPUT` and
