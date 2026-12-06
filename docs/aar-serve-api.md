@@ -793,3 +793,13 @@ no input window, messages kept for `AARGetMessage`. `client/tests/m68k_check.sh`
 compiles it and links it against `libaarserve.a` (`aar_serve.o` and
 `aar_serve_core.o`). The ZZ9000 firmware SDK ships the archive in
 `Developer/Lib/` and the public header in `Developer/Include/`.
+
+[`examples/waveform/viewer.c`](../examples/waveform/viewer.c) embeds the loop
+the same way, in a window it redraws itself: it maps a shared buffer the
+worker fills, copies each published range and unmaps the buffer before it
+acknowledges the release or stops the worker. See
+[Waveform viewer](../examples/README.md#waveform-viewer).
+[`examples/expander/expander.c`](../examples/expander/expander.c) does the
+same without messages per slice: it polls a progress word the worker raises
+in the shared block and writes each new range to a file. See
+[Expander](../examples/README.md#expander).

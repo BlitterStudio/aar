@@ -66,6 +66,7 @@ struct host_options {
     int selftest;
     int no_gl;
     int net;
+    int no_async_files;
     const char *env_dir;
 };
 
@@ -81,7 +82,7 @@ void host_pump(void);
 void host_sleep_until(uint64_t deadline);
 void host_idle_slice(void);
 
-int host_files_init(const char *root, int abs_paths);
+int host_files_init(const char *root, int abs_paths, int no_async_files);
 void host_files_stop(void);
 void host_files_shutdown(void);
 void host_files_bind(aar_api *api);

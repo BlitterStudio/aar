@@ -221,6 +221,9 @@ static struct {
     uint32_t n;
 } async_file = { .slot = -1 };
 
+/* --no-async-files: every transfer completes with AAR_E_NOSYS. */
+static int async_files_declined;
+
 static int file_slot_busy(int slot)
 {
     return async_file.slot == slot &&
@@ -719,7 +722,12 @@ static int file_submit(int fd, const void *buf, uint32_t len, uint32_t *ticket,
     if (async_file.serial == UINT32_MAX)
         return AAR_E_NOSPC; /* Never recycle a ticket within this runner. */
 
-    if (!len) {
+    if (async_files_declined) {
+        /* Like a client without nonblocking file I/O: no transfer is done. */
+        async_file.status = AAR_E_NOSYS;
+        async_file.n = 0;
+        SDL_AtomicSet(&async_file.state, FILE_ASYNC_DONE);
+    } else if (!len) {
         async_file.status = AAR_OK;
         async_file.n = 0;
         SDL_AtomicSet(&async_file.state, FILE_ASYNC_DONE);
@@ -1555,9 +1563,10 @@ static int api_volume_info(const char *path, aar_volume_info *out)
     return AAR_OK;
 }
 
-int host_files_init(const char *root, int allow_abs)
+int host_files_init(const char *root, int allow_abs, int no_async_files)
 {
     struct stat st;
+    async_files_declined = no_async_files;
 
     abs_paths = allow_abs;
     if (!root)

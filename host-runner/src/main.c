@@ -131,6 +131,9 @@ static void usage(FILE *fp)
         "  --no-gl          do not offer the GL group\n"
         "  --net            allow the network calls (without it they are refused\n"
         "                   with AAR_E_ACCES)\n"
+        "  --no-async-files take a ticket for file_read_async and file_write_async\n"
+        "                   and complete it with AAR_E_NOSYS, as a client without\n"
+        "                   nonblocking file I/O does\n"
         "  --frames N       stop after N presented frames\n"
         "  --input FILE     scripted AAR_EV_* events\n"
         "  --audio-null     consume PCM on yield instead of SDL audio\n"
@@ -195,6 +198,8 @@ static int parse_args(int argc, char **argv, int *app_from)
             opt.net = 1;
         } else if (strcmp(a, "--no-gl") == 0) {
             opt.no_gl = 1;
+        } else if (strcmp(a, "--no-async-files") == 0) {
+            opt.no_async_files = 1;
         } else if (strcmp(a, "--abs") == 0) {
             opt.abs_paths = 1;
         } else if (strcmp(a, "--audio-null") == 0) {
@@ -451,7 +456,7 @@ int main(int argc, char **argv)
     }
     atexit(host_finish);
     host_memory_init();
-    if (host_files_init(opt.root, opt.abs_paths) != 0 || host_env_init() != 0)
+    if (host_files_init(opt.root, opt.abs_paths, opt.no_async_files) != 0 || host_env_init() != 0)
         return 10;
     if (host_display_init() != 0 || host_input_init() != 0 ||
         host_audio_init() != 0 || host_messages_init() != 0)

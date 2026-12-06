@@ -74,7 +74,7 @@ static void test_create_truncate_excl(void)
     char buf[8];
     int fd;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("flags.bin", "keep");
     rm_file("flags-new.bin");
     rm_file("flags-missing.bin");
@@ -140,7 +140,7 @@ static void test_create_keeps_file_when_slots_full(void)
     int fd[HOST_FD_COUNT];
     int i;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("victim.bin", "keep me");
     for (i = 0; i < HOST_FD_COUNT; i++) {
         snprintf(name, sizeof name, "f%02d.bin", i);
@@ -171,7 +171,7 @@ static void test_lists_have_their_own_table(void)
     int i;
 
     assert(HOST_FD_COUNT >= (int)AAR_MIN_FILES);
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("f00.bin", "x");
     for (i = 0; i < HOST_FD_COUNT; i++) {
         fd[i] = api_file_open("f00.bin", AAR_FILE_READ);
@@ -201,7 +201,7 @@ static void test_list_survives_a_rename(void)
     int dirs = 0;
     int files = 0;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     assert(api_dir_create("top") == AAR_OK);
     assert(api_dir_create("top/mid") == AAR_OK);
     assert(api_dir_create("top/mid/inner") == AAR_OK);
@@ -246,7 +246,7 @@ static void test_seek_out_pos_is_optional(void)
     int fd;
     int64_t pos = -1;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("seek.bin", "0123456789");
     fd = api_file_open("seek.bin", AAR_FILE_READ);
     assert(fd >= HOST_FD_BASE);
@@ -267,7 +267,7 @@ static void test_access_mode_is_kept_per_id(void)
     uint32_t n = 99;
     int ro, wo, rw;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("mode.bin", "abcdef");
     ro = api_file_open("mode.bin", AAR_FILE_READ);
     wo = api_file_open("mode.bin", AAR_FILE_WRITE);
@@ -303,7 +303,7 @@ static void test_close_reports_flush_failure(void)
 #ifndef _WIN32
     FILE *fp;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     fp = fopen("/dev/full", "wb");
     if (!fp)
         return; /* environment without /dev/full; nothing to assert */
@@ -324,7 +324,7 @@ static void test_map_file_is_a_runtime_block(void)
     uint64_t bytes = 0;
 
     host_memory_init();
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("map.bin", "mapped");
     assert(api_map_file("map.bin", &data, &bytes) == AAR_OK);
     assert(bytes == 6u && memcmp(data, "mapped", 6) == 0);
@@ -358,7 +358,7 @@ static void test_delete_and_dir_create(void)
     int fd;
     int list;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("del.txt", "x");
     assert(api_file_delete("del.txt") == AAR_OK);
     assert(file_size("del.txt") == -1);
@@ -431,7 +431,7 @@ static void test_rename(void)
 {
     char buf[8];
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("ra.txt", "aaa");
     put_file("rb.txt", "b");
     assert(api_file_rename("ra.txt", "rc.txt", 0) == AAR_OK);
@@ -533,7 +533,7 @@ static void test_truncate(void)
     int fd;
     int ro;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("tr.bin", "abcdef");
     fd = api_file_open("tr.bin", AAR_FILE_READ | AAR_FILE_WRITE);
     assert(fd >= HOST_FD_BASE);
@@ -589,7 +589,7 @@ static void test_protect_and_date(void)
 {
     aar_stat st;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("pm.txt", "x");
     assert(api_file_stat("pm.txt", &st) == AAR_OK);
     assert((st.protect & (AAR_PROT_WRITE | AAR_PROT_DELETE | AAR_PROT_READ)) == 0u);
@@ -697,7 +697,7 @@ static void test_volume_info(void)
     unsigned char big[sizeof(aar_volume_info) + 8];
     uint32_t i;
 
-    host_files_init(UNIT_ROOT, 0);
+    host_files_init(UNIT_ROOT, 0, 0);
     put_file("vol.txt", "x");
     memset(&vi, 0xaa, sizeof vi);
     vi.size = (uint32_t)sizeof vi;
@@ -755,7 +755,7 @@ static void test_async_files(void)
     int64_t pos = -1;
     int fd, other;
 
-    assert(host_files_init(UNIT_ROOT, 0) == 0);
+    assert(host_files_init(UNIT_ROOT, 0, 0) == 0);
     host_files_bind(&api);
     assert(api.file_read_async && api.file_write_async && api.file_collect);
     put_file("async.bin", "abcdef");
@@ -834,7 +834,7 @@ static void test_async_stop_while_native_read_is_pending(void)
     Uint32 start;
     int rc;
 
-    assert(host_files_init(UNIT_ROOT, 0) == 0);
+    assert(host_files_init(UNIT_ROOT, 0, 0) == 0);
     host_files_bind(&api);
     /* An empty pipe with a live writer holds the real fread until the test
      * releases it, regardless of when the SDL worker gets scheduled. */

@@ -22,11 +22,13 @@ The ZZ9000 is the reference platform (A32, Cortex-A9); see the
 
 | What you are building | Start here |
 | --- | --- |
-| First AAR app | [Build and launch the Hello template](docs/aar-developer-guide.md#first-app), then use the [template inventory](templates/README.md#templates) to pick an example. |
-| Game or emulator | [Porting an SDL-style game loop](docs/aar-developer-guide.md#porting-an-sdl-style-game-loop): input, software or GL rendering, audio and frame pacing. |
-| Editor, utility or other windowed app | [Building a windowed productivity app](docs/aar-developer-guide.md#building-a-windowed-productivity-app): Workbench documents, text input, menus, file operations and clipboard. |
+| First AAR app | [Build and launch the Hello template](docs/aar-developer-guide.md#first-app), then pick a [complete example](examples/README.md) or a [template](templates/README.md#templates). |
+| Game or emulator | [Snake](examples/README.md#snake-one-game-on-sdl2-and-on-aar), tested with SDL2 and run on AAR, [Breakout](examples/README.md#breakout), [GL scene](examples/README.md#gl-scene), [the game loop guide](docs/aar-developer-guide.md#porting-an-sdl-style-game-loop) and [the GLQuake case study](examples/README.md#glquake-porting-case-study). |
+| Editor, utility or other windowed app | [Notes](examples/README.md#notes), [SysInfo](examples/README.md#sysinfo) and [the windowed app guide](docs/aar-developer-guide.md#building-a-windowed-productivity-app). |
+| Media or files | [Image viewer](examples/README.md#image-viewer), [Audio player](examples/README.md#audio-player), [File copier](examples/README.md#file-copier) and [Expander](examples/README.md#expander). |
+| Network client | [Network tail](examples/README.md#network-tail) and [Networking](docs/aar-developer-guide.md#networking). |
 | Shell tool | [Porting a POSIX command-line tool](docs/aar-developer-guide.md#porting-a-posix-command-line-tool): arguments, console streams and files. |
-| Amiga launcher for an ARM app | [`aar.library`](docs/aar-client-api.md) and [the serving loop](docs/aar-serve-api.md). |
+| Amiga launcher for an ARM app | [Waveform viewer](examples/README.md#waveform-viewer), [Expander](examples/README.md#expander), [`aar.library`](docs/aar-client-api.md) and [the serving loop](docs/aar-serve-api.md). |
 
 ## Status
 
@@ -63,13 +65,14 @@ networking.
 | `docker/Dockerfile` | SDK image: Arm GNU Toolchain 15.3.rel2 for both profiles, PIC newlib and PIC C++ runtime for both, make, CMake, Python |
 | `tools/aar-check` | Checks a finished ELF against the load contract |
 | `tools/aar-symbolize`, `tools/aar-profile` | Name the code in an `aar-run` crash report, and print a flat profile from its sample file; see the developer guide, Debugging |
-| `templates/` | Example apps; `templates/README.md` describes each one |
+| `templates/` | Small programs that show one SDK feature; see the [template inventory](templates/README.md) |
+| `examples/` | [Complete apps and porting case studies](examples/README.md) |
 | `host-runner/` | An SDL2 runner for apps on a PC; see `host-runner/README.md` |
 | `spec/` | `aar.md`, the specification of the standard |
 | `conformance/` | The conformance suite: the test catalogue (`TESTS.md`), the payload apps, the `aar-conf` runner for the Amiga, and the scripts that check them; see `conformance/README.md` |
 | `tests/` | Tests for the checker, the debug tools, the headers and the transport model, the link map check, FP code generation, mode switching, the pair of linker scripts, and the C++ template under qemu. The client library's tests are in `client/tests/` |
 | `docs/` | The API reference, the developer guide, the porting guide, the transport contract, and the script that checks the reference covers every public symbol |
-| `Makefile` | Builds every template and runs the checks (`make check`) |
+| `Makefile` | Builds the apps and runs the checks (`make check`) |
 
 ## Building apps
 
@@ -90,8 +93,8 @@ available (`PROFILES=a32` limits the run):
 - crash symbolization and profile reporting (`check-debug-tools`);
 - the profile header layouts and note bytes (`check-abi`);
 - floating-point code generation (`check-fp-codegen`);
-- builds and `aar-check` for every template (the C++ template `cxx_hello` with
-  and without exceptions), `sbrk_smoke` and every conformance payload;
+- builds and `aar-check` for the templates, complete examples, `sbrk_smoke`
+  and every conformance payload; `cxx_hello` builds with and without exceptions;
 - fixed template notes (`check-expect-note`), libc/freestanding mode switching
   (`check-mode-switch`), rejection of a freestanding libc link
   (`check-freestanding-guard`) and of freestanding C++ (`check-cxx-guard`), and
@@ -107,7 +110,7 @@ Other root Makefile targets are separate from `check`:
 
 | Target | What it runs or builds | Extra requirements |
 |---|---|---|
-| `all` (default) | Templates and conformance payloads | Profile toolchains and PIC sysroots |
+| `all` (default) | Templates, examples and conformance payloads | Profile toolchains and PIC sysroots |
 | `check-runtime` | libaar tests, the C++ template, marked conformance payloads and the negative-image corpus under qemu | qemu-user and Linux cross GCC per profile; missing tools skip that profile |
 | `check-abi-host` | Host header layouts and transport model, including 32-bit and C++ | GCC, G++, multilib |
 | `check-loader-host` | Reference loader placement, corpora and mutation tests, including 32-bit and sanitizers | Host GCC and Python 3; optional compiler features are probed |
@@ -185,6 +188,7 @@ target.
 - [client/run/README.md](client/run/README.md): the aar-run manual, including
   Shell arguments, Workbench ToolTypes, exit codes and platform requirements.
 - [templates/README.md](templates/README.md): example apps and how to build them.
+- [examples/README.md](examples/README.md): complete programs, with a table of where each feature is shown, and the GLQuake porting case study.
 - [host-runner/README.md](host-runner/README.md): native PC builds, options and
   differences from a target.
 - [loader/aar_load.h](loader/aar_load.h) and [loader/aar_image.h](loader/aar_image.h):

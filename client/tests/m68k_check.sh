@@ -131,6 +131,14 @@ check_source client/examples/aar-embed.c "."
 test -e "$OUT/aar-embed"
 echo "libaarserve.a builds and client/examples/aar-embed.c links against it, 0 warnings"
 
+"$CC" -std=gnu11 -noixemul -m68030 -O2 -Wall -Wextra -Werror -Iclient/include -Iinclude \
+    examples/waveform/viewer.c -L"$OUT" -laarserve -lamiga -o "$OUT/waveform-viewer"
+echo "examples/waveform/viewer.c links against libaarserve.a for m68k, 0 warnings"
+
+"$CC" -std=gnu11 -noixemul -m68030 -O2 -Wall -Wextra -Werror -Iclient/include -Iinclude \
+    examples/expander/expander.c -L"$OUT" -laarserve -lamiga -o "$OUT/expander"
+echo "examples/expander/expander.c links against libaarserve.a for m68k, 0 warnings"
+
 # The conformance runner (conformance/runner): the program that runs the suite on
 # a platform. It uses only aar.library and libaarserve.a and is built here like
 # any other client program, no warning allowed. The core is aar-conf.c; each area
