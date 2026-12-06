@@ -1,8 +1,7 @@
 # Writing the tests of an area
 
-Read [README.md](README.md) first for the suite, result format and payload/runner
-protocol. This guide is for the author of one test area, for example C-FILE. It
-covers the files and interfaces used to implement it.
+Read [README.md](README.md) for the suite, result format and payload protocol.
+Use this guide to add tests to an area such as C-FILE.
 
 ## What an area author owns
 
@@ -19,18 +18,25 @@ For an area `C-<AREA>` (file names use the area in lower case, `<area>`):
 | `payloads/conf_<area>.freestanding` | Optional marker: the payload builds with `AAR_FREESTANDING=1` (no libc), as `conf_free` does |
 | `runner/r_<area>.c` | Runner-judged tests, peer keywords, payload variants and observers; every area has a file |
 
-Under qemu the loader enters the payload as the runtime would (`ENTRY_CONTRACT=1`, set by `tests/qemu_run.sh`): a fresh stack, every register 0 except `r0`/`x0` to `r2`/`x2`, a table with every core slot filled and a complete `aar_info`, 2 MiB of heap committed. The environment variables `ENTRY_ARGS` (more arguments, for example `conf:variant=lowmem`), `HEAP_CAP_MIB` (a cap on the heap, like `AAR_TAG_PRIVATE_MIB`) and `CPU_FEATURES` (the `cpu_features` word) change it. See the comments of `libaar/tests/loader.c`. It prints the peer messages a payload sends (`[loader] message <keyword> <words>`) and takes them, so the payload's variants can be run by hand.
+Under qemu, `tests/qemu_run.sh` sets `ENTRY_CONTRACT=1`. The loader starts
+the payload on a fresh stack with registers zeroed except for the entry
+arguments in `r0`–`r2` or `x0`–`x2`, a table with all core slots filled, a
+complete `aar_info` and 2 MiB of committed heap. Set `ENTRY_ARGS` to pass
+more arguments (for example `conf:variant=lowmem`), `HEAP_CAP_MIB` to cap
+the heap as `AAR_TAG_PRIVATE_MIB` does, or `CPU_FEATURES` to set the
+`cpu_features` word. For manual runs the loader can accept peer messages
+and prints the messages the payload sends as
+`[loader] message <keyword> <words>`. See `libaar/tests/loader.c`.
 
-Everything else is shared and is not edited for a normal area: `runner/aar-conf.c`
-and `runner/aar-conf.h` (the core), `runner/r_areas.h` (the list of areas: a new area adds
-its one line), `payloads/conf.h` and `payloads/conf_proto.h` (the payload protocol),
-`tools/`, `tests/`, the `Makefile`, `host-runner/CMakeLists.txt`,
-`client/tests/m68k_check.sh`, the CI workflow. None of them lists areas. The
-`Makefile` and CMake find payloads and markers by file name, the m68k build compiles
-every `.c` file of `runner/`, and `conf_catalogue.py` finds the rest. If you need
-a change in a shared file (a new helper in the core, a field in `struct conf_run`),
-make it small, keep it additive, and say so in the commit message.
-`runner/conf_catalogue.h` is generated from `TESTS.md` and is not in git.
+Area-specific tests belong in the payload and runner files above. Shared
+code includes `runner/aar-conf.c` and `runner/aar-conf.h` (runner core),
+`payloads/conf.h` and `payloads/conf_proto.h` (payload protocol), the tools,
+tests and build files. Add one line to `runner/r_areas.h` only for a new
+area. The Makefile and CMake find payloads and markers by file name. The
+m68k build compiles every `.c` file in `runner/` and generates
+`runner/conf_catalogue.h` from `TESTS.md`; do not check it in. If you need
+to change shared code, keep the change small and additive and explain it
+in the commit message.
 
 ## Rows and impl
 
@@ -146,12 +152,11 @@ every run).
 
 Slow output and scripted input are in the core, in `run->con`:
 
-- `write_hold_ticks` delays the completion of each console write (the output backs
-  up in the app, which parks).
+- `write_hold_ticks` delays each console write completion. The app parks
+  when its output backs up.
 - `input` and `input_len` script what `console_read` returns.
 - `input_hold_ticks` delays the first read.
-- `input_block` makes the read after the script wait for ever so that only a stop
-  ends it.
+- `input_block` keeps the read after the script waiting until a stop.
 
 A C-CON author sets these in a variant's `prepare`. If a mode is missing, add it in
 `aar-conf.c` (`con_write_start`, `con_read_start` and `console_pump`) and say so in
@@ -169,8 +174,9 @@ person). `review` may print what the app saw and return 1 to offer one repeat;
 C-INPUT.11, is the example). A row with no entry is a procedure done before the run,
 asked at the start (C-LIFE.24). `ONLY=<operator id>` runs only that variant: payload
 variants that do not belong to a selected test are skipped.
-Set `exact_only` to 1 for a test that opts into driving a physical port. The
-runner skips that test unless `ONLY` names the exact id, even with `INTERACTIVE`.
+Set `exact_only` to 1 when a test must run alone and with the operator's
+explicit selection, for example when it drives a physical port. The runner
+then requires `ONLY` to name the exact id, even with `INTERACTIVE`.
 
 ### Observers
 
@@ -211,26 +217,33 @@ nothing.
 
 ## Running the checks
 
-From the repository root, with the SDK image (`docker build -f docker/Dockerfile -t
-aar-sdk .`), mounting the tree read-only and working in a copy:
+From the repository root, build the SDK image with
+`docker build -f docker/Dockerfile -t aar-sdk .`. Mount the checkout
+read-only and run the checks in a copy:
 
 ```sh
 docker run --rm -v "$PWD:/src:ro" aar-sdk sh -c \
-  'cp -r /src /w && cd /w && make AAR_SDK=/w check-conf-payloads check-conf-catalogue'
+  'cp -r /src /w && cd /w && make check-conf-payloads check-conf-catalogue'
 ```
 
-This builds every payload for A32 and A64, runs `aar-check` on it, and runs the catalogue
-check and the tests of the scripts. For qemu user mode, install `qemu-user`,
+The first target builds the payloads and runs `aar-check` for both profiles
+in the SDK image. The second checks the catalogue, its scripts and the
+negative image corpus. For qemu user mode, install `qemu-user`,
 `gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu
-libc6-dev-arm64-cross` in the container and run `make AAR_SDK=/w check-runtime`;
-only payloads with a `.qemu` marker run there.
+libc6-dev-arm64-cross` in the container and run `make check-runtime` in the
+copy. Only payloads with a `.qemu` marker run there.
 
-For the host runner (SDL2, CMake):
+From the repository root, build the host runner with SDL2 and CMake:
 
 ```sh
 cmake -S host-runner -B build-host && cmake --build build-host
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ctest --test-dir build-host -R conf
+ctest --test-dir build-host -R '^conf_' --output-on-failure
 ```
+
+CTest configures the SDL test drivers and passes `--headless` to marked
+payloads. For the strict GL pixel fixture use `-R '^glpixels$'` instead;
+it requires an offscreen GL context. See the
+[host runner build guide](../host-runner/README.md#build).
 
 For the runner on m68k, in the pinned image (this compiles every `runner/*.c` with
 warnings as errors and links `aar-conf`):

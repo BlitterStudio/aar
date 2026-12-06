@@ -1,16 +1,17 @@
 # MiniGL conformance probe
 
-`mgl-conformance.elf` exercises the in-process Arm MiniGL API through
-`aar_gl_bind` and the `gl*` wrappers. It requires `AAR_GROUP_DISPLAY` and
-`AAR_GROUP_GL` in its note, so a runtime without GL refuses to load it with
-`AAR_E_NOGROUP`. The host runner has the group when the host has OpenGL and
-draws the matrix through it; its GL is not MiniGL, so it reports the cases
-where the two differ (see the GL section of the host-runner manual). With
-`--no-gl`, or on a host without GL, the template exits with 2. The matching 68k
-executable is `mgl-conformance` from the
-`amiberry-minigl-library` checkout. Both compile the one shared matrix in
-`mgl_conformance_matrix.h`; set `MGL_CONFORMANCE_MATRIX_DIR` when the two
-repositories are not sibling checkouts.
+`mgl-conformance.elf` tests texture environments, alpha testing and blending
+through `aar_gl_bind` and the `gl*` wrappers. Its note requires
+`AAR_GROUP_DISPLAY` and `AAR_GROUP_GL`; a runtime without either group refuses
+the load with `AAR_E_NOGROUP`. The [host runner](../host-runner/README.md#gl)
+executes the probe against the host's OpenGL implementation. It reports
+pixel differences from MiniGL, and exits 2 with `--no-gl` or if it cannot
+open a display and bind GL.
+
+The matching 68k executable is `mgl-conformance` from
+`amiberry-minigl-library`. Both probes compile the shared
+`mgl_conformance_matrix.h`. Set `MGL_CONFORMANCE_MATRIX_DIR` to the AAR
+checkout's `templates` directory if the repositories are not siblings.
 
 Build the Arm app with the normal SDK build, then copy it to the Amiga. The
 `AAR_SYSROOT_A32` variable names the PIC newlib sysroot (the SDK image sets it):
@@ -23,27 +24,40 @@ aar-run RAM:mgl-conformance.elf
 The ELF is `build/a32/mgl-conformance.elf`; `build-a64-mgl-conformance` builds
 the A64 image for a platform that runs one.
 
-Build the 68k app with the installed-kit library contract and run it from an
-Amiga CLI after installing `minigl.library` and `MINIGL.ZZM`:
+From the AAR repository root with `amiberry-minigl-library` checked out beside
+it, build the 68k app against the installed-kit library. Run it from an Amiga
+Shell after installing `minigl.library` and `MINIGL.ZZM`.
 
 ```text
-make -C D:/Github/amiberry-minigl-library \
-  MGL_CONFORMANCE_MATRIX_DIR=D:/Github/aar/templates \
+make -C ../amiberry-minigl-library \
+  MGL_CONFORMANCE_MATRIX_DIR="$(pwd)/templates" \
   all importlib mgl-conformance
 mgl-conformance
 ```
 
-By default, each probe writes one `MGL` line for every texture-environment,
-format, and draw-path group, followed by `MGL summary`. `pass` and `fail` are
-the 112 cases in that group; `first-fail` records its first mismatched input
-and observed/expected RGBA result. The Arm app also writes `MGL identity` and
-`MGL start` first and spaces each log line by 150 ms. The identity line carries
-the firmware and GL module revisions from the ZZ9000 extension table
-(`aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)`) and says `unavailable`
-where there is none. Use `-v` to print every failing case, or `-vv` to print
-every case. `--surface-readback` also reads one pixel of the surface after the
-swap. RGB565 readback is accepted within 8 per component; a nonzero exit
-status means at least one case failed.
+Each probe writes one `MGL` line for each combination of texture environment,
+format and draw path, followed by `MGL summary`. The `pass` and `fail`
+counts add up to 112 cases per group. `first-fail` gives the first
+mismatched input and its actual and expected RGBA values. The Arm app
+prints `MGL identity` and `MGL start` first and waits 150 ms after each log
+line. It reads the firmware and GL module revisions from the ZZ9000
+extension table (`aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)`) and
+reports `unavailable` for an absent revision. Use `-v` to print every failure
+or `-vv` to print every case. The Arm probe returns 1 for a mismatch, 2 if
+it cannot open the display or bind GL, and 0 if all matrix cases pass.
+
+On the Arm probe, `--surface-readback` also logs one RGB565 surface pixel
+after the swap. This is diagnostic output; the matrix compares pixels
+returned by `glReadPixels`. To log a GL pixel from the SDL surface on the
+host, enable `--dump-front` and pass the probe flag after `--`:
+
+```sh
+./build-host/mgl-conformance --headless --dump-front frame.bin -- --surface-readback
+```
+
+Use the [raster and display-list fixture](../conformance/README.md#raster-and-display-list-fixture)
+to check raster positions, bitmaps, pixel uploads and display lists. The
+texture-environment matrix does not exercise those calls.
 
 ## Probe profile
 
@@ -72,8 +86,8 @@ the same result.
 
 ### RGB565 alpha
 
-The Arm app reads back from an `AAR_FMT_RGB565` target. A
-framebuffer without alpha returns A as 1.0 (section 4.3.2), so the expected
-alpha is 255 after the fragment alpha has been used for the alpha test and
-the blend, including for a discarded fragment. The comparison itself stays
-RGBA. The 68k probe does not change: it does not declare its pixel format.
+The Arm app reads from an `AAR_FMT_RGB565` framebuffer, which has no alpha
+channel. `glReadPixels` returns A as 1.0 (section 4.3.2), so the probe expects
+255 for alpha even when a fragment was discarded. Fragment alpha still
+affects the alpha test and blending. The 68k probe does not declare its pixel
+format.

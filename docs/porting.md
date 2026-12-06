@@ -5,14 +5,9 @@ SPDX-License-Identifier: MIT
 
 # Porting AAR to a platform
 
-This page is for the people who make a platform run AAR apps: an emulator that
-can run ARM code next to AmigaOS, a card with its own ARM cores, a bridge to a
-single-board computer. An app author does not need it. It says what the
-platform has to provide, which parts of this repository it can take as they
-are, how the app is entered, and how to run the conformance suite and report
-the result. It links to the documents that hold the details and does not
-repeat them. The normative text is the [specification](../spec/aar.md); where
-this guide and the specification differ, the specification is right.
+Use this guide to implement AAR on a platform, such as an ARM-capable emulator
+or an add-on with its own ARM cores. The [specification](../spec/aar.md)
+defines the requirements.
 
 A platform implements one or more profiles, **A32** and **A64**, and the two
 are treated alike here. Where the text says "the profile", read it once for
@@ -32,22 +27,19 @@ The standard (section 10.7) splits a port into three parts:
 
 ### The ARM runtime
 
-The runtime has to do the following, in this order of dependence:
-
-1. **Load** an app image: check it against the image rules, place it in memory,
-   relocate it (the next section).
-2. **Build the table** and enter the app with the register state of the entry
-   contract (the section after next). Every core slot of the table is
-   non-NULL; the groups the platform declares in `groups` have all their slots
-   filled. [aar-api.md](aar-api.md) lists every call and its rules.
-3. **Enforce the limits and the lifecycle**: the private heap and its cap, the
-   shared-memory limit, the stop request and its grace period, the watchdog,
-   the fault report, the release of everything on every end. The rules are in
-   the standard, sections 4 and 5; the conformance tests (`conformance/TESTS.md`,
-   areas C-MEM, C-SHARED, C-LIFE) are the checklist.
-4. **Serve the transport**: post the app's requests (files, console, display,
-   audio) to the submission queue and take the client's completions, messages
-   and events from the completion queue.
+1. Validate, place and relocate the app image (see
+   [the image rules](#the-image-rules-and-loader)).
+2. Build the table and enter the app with the register state of the
+   [entry contract](#the-entry-contract). Every core slot is non-NULL.
+   The groups the platform declares in `groups` have all required slots
+   filled. The [app API reference](aar-api.md) lists the calls and their rules.
+3. Enforce the private heap and shared-memory limits, handle stop requests,
+   run the watchdog, report faults and release resources when the app ends.
+   Sections 4 and 5 of the specification give the rules.
+   The [conformance catalogue](../conformance/TESTS.md) covers them in
+   C-MEM, C-SHARED and C-LIFE.
+4. Post service requests to the submission queue and take client completions,
+   messages and events from the completion queue.
 
 ### The network group (optional)
 
@@ -63,13 +55,13 @@ the [reference](aar-api.md#network-group). The runtime has to do this:
   up, so that an id never names a file and a socket at once. A file call on
   a socket id and a network call on a file id return `AAR_E_BADF`. Choose the
   id of an accepted socket before posting `AAR_OP_NET_ACCEPT`
-  (`AAR_A_NET_NEW_ID`). Free an id when `net_close` returns, whatever the
-  client replied, and free every id when the app ends.
-- Post one request for each call, ops `0x60` to `0x6D`. The runtime does not
-  track the state of a socket. Whether a call may wait is the client's
-  decision, from the socket's `AAR_SO_NONBLOCK` and the call's
-  `AAR_NETF_DONTWAIT`, so forward every option change and every call. A poll
-  of no records needs no request: it only waits for its timeout.
+  (`AAR_A_NET_NEW_ID`). Once `net_close` has been submitted, free its id
+  regardless of the client's result. If it returns `AAR_E_BUSY` before
+  submitting, keep the id open. Free all ids at app end.
+- Post requests using ops `0x60` to `0x6D`. The client tracks socket state and
+  decides whether a call may wait, using `AAR_SO_NONBLOCK` and, for send and
+  receive, `AAR_NETF_DONTWAIT`. Forward each call, including option changes.
+  The runtime can wait out a poll of zero records without posting a request.
 - Park the app on a network request until the client completes it, however
   long that takes. Apply no timeout of your own, because the 30 second file
   deadline does not apply, and do not count the wait as a stall. A stop ends
@@ -77,11 +69,11 @@ the [reference](aar-api.md#network-group). The runtime has to do this:
   buffers borrowed until the completion arrives (spec 9.6); the client
   completes waiting network requests with `AAR_E_IO` when the app is stopped.
 - Move data through staging storage of your own size. A send or receive may
-  return fewer bytes than asked, and an address record travels in front of
-  the data when the entry flag `AAR_NET_ENTRY_ADDR` is set. The staging has
-  to hold a poll of `AAR_NET_POLL_MAX` records of 8 bytes and a resolve
-  answer of `AAR_NET_RESOLVE_MAX` records of 24 bytes, which replaces the
-  host name.
+  return fewer bytes than asked. An address record comes before the data when
+  the entry flag `AAR_NET_ENTRY_ADDR` is set. The staging buffer must hold a
+  poll of `AAR_NET_POLL_MAX` records of 8 bytes each. For resolve it must hold
+  the host name and have room for the requested number of 24-byte address
+  records, up to `AAR_NET_RESOLVE_MAX`. The records replace the host name.
 
 The client side comes with `aar_serve`. It serves the ops with
 `bsdsocket.library`, keeps every native socket non-blocking, runs name lookups
@@ -133,7 +125,7 @@ interface, `client/src/aar_plat.h`, which a platform fills in:
 
 | Operation | Purpose |
 |---|---|
-| `claim`, `release` | admission of an app (the handle, the tokens of the control block and the queues, or a refusal with a reason) and the release of all of it |
+| `claim`, `release` | claim an instance and return its handle and control block token, or refuse with a reason; the core reads the queue descriptors from that block. `release` frees the claim |
 | `load_begin`, `load_chunk`, `load_end` | move the image to the ARM side with progress in the control block |
 | `start`, `stop` | the control calls; the core reads status from the control block |
 | `map`, `token` | tokens and 68k pointers |
@@ -256,13 +248,13 @@ the relocations. On `AAR_OK`, `*entry` is `app_base` plus the entry offset.
 | `AAR_E_INVAL` | the plan is not one `aar_load_plan` makes, or the image does not fit the address space at `app_base` |
 | `AAR_E_IO` | the callback failed |
 
-After `AAR_E_INVAL` or `AAR_E_IO` the memory holds a partly loaded image and
-must not be used.
+On failure, discard the destination. A failure during placement can leave
+parts of the image there.
 
-The platform does the rest of what loading means: it maps the segments with the
-permissions of the plan (read and execute for code and read-only data, read
-and write for data and the BSS), makes the instruction and data caches agree
-over the code, and enters the app.
+The runtime maps each segment with the permissions in the plan: readable,
+writable only with `AAR_LOAD_W` and executable only with `AAR_LOAD_X`. It
+synchronizes the instruction and data caches over the loaded code before
+entering the app.
 
 A minimal use, for a platform that keeps the file in memory:
 
@@ -294,10 +286,9 @@ int load_app(const struct image *img, void *window, uint64_t app_base,
 }
 ```
 
-The module offers random access through the callback, not a streaming
-interface. A runtime that receives the image in pieces keeps it where the
-callback can read it (a staging buffer or a file) until the plan and the
-placing are done.
+The callback must allow random access. If the image arrives in pieces, keep
+it in a buffer or file that the callback can read until planning and placement
+are done.
 
 **Tests.** The corpus `conformance/negative/` holds an image for every rule in
 both profiles, and `MANIFEST` says which refusals each may give. A port tests
@@ -364,9 +355,9 @@ decide whether a port works:
 
 - Every word has one writer, and the layouts are byte offsets in big-endian.
   Use the accessors of the header.
-- The producer runs an acquire barrier after it reads the consumer's index and
-  a release barrier before it writes its own. The consumer runs a release
-  barrier before it writes the head. On the 68k side the barriers are no-ops.
+- The producer acquires after reading the head, then releases before writing
+  the tail. The consumer acquires after reading the tail, then releases before
+  writing the head. On the 68k side the barriers are no-ops.
 - The doorbell is a hint. A missed or merged ring must not lose an entry.
 - A claim must reply, and every resource reserved at admission is released on
   every failure path.
@@ -374,6 +365,11 @@ decide whether a port works:
 
 `include/aar/transport.h` is complete in itself, and `tests/transport_model_test.c`
 and the host tests of the library core show how the two sides use it.
+
+The [optional A32 debug channel](transport.md#live-debugger-optional) also
+uses the control block. A port without this channel leaves its version word
+at zero. A port that implements the channel advertises breakpoint and
+single-step support separately.
 
 ## Running the conformance suite
 
@@ -420,13 +416,11 @@ payloads in the bundle are not used. `ONLY` runs one area or one test
 debugging, not for a report. The options are in
 [conformance/README.md](../conformance/README.md).
 
-**Operator tests.** Four tests need a person: C-LIFE.24 (reset the machine,
-a MUST), C-DISPLAY.17 (a picture), C-INPUT.11 (keys, mouse and joystick) and
-C-AUDIO.12 (a tone). Without `INTERACTIVE` the runner skips them with the
-reason `manual`. Because C-LIFE.24 is a MUST, a run without an operator cannot
-say `CONFORMS`. Do the procedure of C-LIFE.24 before the run, then start it
-with `INTERACTIVE` and follow the prompts. `conformance/README.md` says what
-each prompt shows and what the evidence rule is for C-INPUT.11.
+C-LIFE.24, the reset procedure, is required for `CONFORMS`. Do it before the
+run, then start `aar-conf` with `INTERACTIVE` and follow the prompts. The
+[conformance manual](../conformance/README.md#what-passing-means) lists the
+other operator tests and their evidence requirements. Native requesters and
+menus have separate runs with `INTERACTIVE` and an exact `ONLY` test ID.
 
 ### What `CONFORMS` needs
 

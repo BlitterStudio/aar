@@ -56,7 +56,7 @@ structure is size-first and grows at the end only.
 | `screen_mode` | the Picasso96 DisplayID to force; 0 chooses by size and format |
 | `screen_title` | title of the screen and launcher diagnostics; NULL: `aar-serve` |
 | `console_in`, `console_out` | the streams of the console; 0: `Input()` and `Output()`, each default independent of the other (an output stream alone leaves reads on `Input()`). A stream the caller gives is the caller's to close |
-| `console_spec` | opened at the first console use when `console_out` is 0 (a Workbench start, for example `CON:0/0/640/160/aar-run/CLOSE/WAIT`). That window is one bidirectional console: with `console_in` 0 it is the input as well. NULL: none, console I/O then fails as `AAR_E_IO` |
+| `console_spec` | the loop opens this console on first use when no `console_out` handle was supplied, for example `CON:0/0/640/160/aar-run/CLOSE/WAIT`. With `console_in` 0, the new window is also the input. NULL: use the configured streams or the defaults above. I/O fails with `AAR_E_IO` if the needed stream is unavailable |
 | `audio_route` | `AAR_AUDIO_ROUTE_PLATFORM` or `AAR_AUDIO_ROUTE_AHI`: what this loop serves; it must equal the `AAR_TAG_AUDIO_ROUTE` the handle was given |
 | `groups` | `AAR_GROUP_*` to serve; display, audio and network ops of a group not in the mask complete with `AAR_E_NOSYS`. 0: every group |
 | `joy_ports` | bit 0 port 0, bit 1 port 1; default `AAR_SERVE_DEFAULT_JOY_PORTS` (port 1 only). These ports are read from `JOYxDAT` and the CIA: the axes and one fire button |
@@ -80,15 +80,25 @@ the app's reads of environment variables are refused with `AAR_E_ACCES`.
 (the default), served network requests return `AAR_E_ACCES`. See
 [Network](#network).
 
-The loop serves [`aar_requester`](aar-api.md#aar_requester) through Intuition.
-The default title is `Message`. The loop converts the UTF-8 title, text and
-labels to ISO-8859-1 for display, replacing unrepresentable characters with
-`?`. An unavailable Intuition requester service gives `AAR_E_NOSYS`.
-
 `display_strategy`: `AAR_SERVE_DISPLAY_BUFFERS` tries two screen buffers, then a
 three page tall screen that is panned, then a two page one, then a single buffer
 that the platform copies. `AAR_SERVE_DISPLAY_PAN3`, `AAR_SERVE_DISPLAY_PAN2` and
 `AAR_SERVE_DISPLAY_SINGLE` start later in that list.
+
+## Native requesters
+
+The loop serves [`aar_requester`](aar-api.md#aar_requester) through Intuition
+V36 or later. The default title is `Message`. The loop converts valid UTF-8
+title, text and labels to ISO-8859-1 and substitutes `?` for unrepresentable
+characters. Malformed UTF-8 returns `AAR_E_INVAL`.
+
+[`aar_file_request`](aar-api.md#aar_file_request) runs an Open or Save As
+dialog in a worker process using `asl.library` V44 or later. The loop checks
+the initial and selected paths against its file policy. Both dialogs let the
+loop continue to serve the app's other requests, and it closes them on stop.
+Only one native requester can be active per serving loop. A second request
+returns `AAR_E_BUSY`. If the native service is unavailable, the loop returns
+`AAR_E_NOSYS`.
 
 ## Hooks
 
@@ -103,7 +113,7 @@ owner task with `user`.
 | `stop_wanted` | the loop wants the app stopped, with a reason `AAR_SERVE_WHY_*`. Default: stop it |
 | `display` | a `struct aar_serve_display_ops` replacing the Picasso96 screen |
 | `console` | a `struct aar_serve_console_ops` replacing the console |
-| `net_policy` | `AAR_OP_NET_CONNECT`, `AAR_OP_NET_BIND`, `AAR_OP_NET_SEND` with a destination, or `AAR_OP_NET_RESOLVE`, when `AAR_SERVEF_NET` is set. Return `AAR_OK` to allow it or `AAR_E_ACCES` to refuse it. A missing hook allows the request. |
+| `net_policy` | `AAR_OP_NET_CONNECT`, `AAR_OP_NET_BIND`, `AAR_OP_NET_SEND` with a destination, or `AAR_OP_NET_RESOLVE`, when `AAR_SERVEF_NET` is set. Return `AAR_OK` to allow it. Any other return value refuses it with `AAR_E_ACCES`. A missing hook allows the request. |
 
 `net_policy` takes `user`, the operation, a pointer to an `aar_sockaddr` in
 app byte order (port in host order, address bytes in network order), and a
@@ -304,11 +314,11 @@ program with no window of ours has nothing to set it on and the call answers
 display must have granted `AAR_DISPCAP_WINDOW` and its display and input
 windows must be the same. Both display and input must be served. Private or
 borderless screens, no-input-window and headless launches, redirected
-displays and host-owned windows do not get a strip. The loop validates the
-whole strip and its UTF-8 labels before touching the attached one. It builds
-Intuition menus with GadTools and converts labels to ISO-8859-1
-(unrepresentable characters become `?`). It owns the native resources; no
-transport buffer is retained as native menu storage.
+displays and host-owned windows do not get a strip. The built-in service
+requires Intuition and GadTools V36 or later. It validates the strip and its
+UTF-8 labels before changing any attached menu. It converts labels to
+ISO-8859-1, using `?` for unrepresentable characters. The loop owns the menu
+objects and does not keep the transport buffer.
 
 The loop translates Intuition menu picks to app command IDs, including
 native shortcut picks. It ignores disabled picks and does not use native
@@ -526,12 +536,24 @@ calls for it. Socket readiness therefore adds up to 2 ms of timer wait
 Display, input, audio and other requests continue to be served. A stop
 completes waiting network requests with `AAR_E_IO`.
 
-IPv4 sockets and DNS are supported. IPv6 socket creation and IPv6 DNS lookups
-return `AAR_E_NOSYS` on the Amiga. A numeric IPv4 or IPv6 address is parsed
-without DNS. A hostname lookup runs in a separate process with its own
-`bsdsocket.library` base. Only one lookup per serving loop can be in flight.
-At destroy the loop asks the worker to stop and waits for it to leave; a stack
-that does not interrupt a lookup may take until its DNS timeout.
+The native stack is used for IPv4 sockets and DNS. The loop replies
+`AAR_E_NOSYS` to IPv6 socket creation and IPv6 hostname lookups. Numeric IPv4
+and IPv6 addresses are parsed without DNS. A hostname lookup runs in a
+separate process with its own `bsdsocket.library` base. If a lookup is
+already in flight for this loop, another returns `AAR_E_BUSY`. At destroy the
+loop waits for the worker to exit, which can take until the stack's DNS
+timeout.
+
+The loop saves socket errors it reads while checking readiness, so the app
+can still retrieve them with `AAR_SO_ERROR`. After a non-blocking connect
+reports `AAR_POLL_OUT`, read `AAR_SO_ERROR` to distinguish success from
+failure. See the [app-side call reference](aar-api.md#network-group).
+
+## AHI audio
+
+The AHI backend submits stereo `CMD_WRITE` requests at the runtime's granted
+sample rate. AHI can resample to its output mode. The serving loop does not
+convert the samples to a new rate.
 
 ## Calls
 
@@ -561,9 +583,9 @@ the app has ended. Returns `AAR_SERVE_ENDED` or `AAR_SERVE_LOST`.
 
 `ULONG aar_serve_sigmask(const aar_serve *s)`: every signal the loop waits on
 now: the break signals of `break_mask`, the timer, the console packet port, the
-file reply port while a transfer is pending, signals from pending native
-requesters, the input window, the SafeMessage port of a flip, the AHI port,
-and the library signal with `AAR_SERVEF_USE_SIGNAL`. It changes while the
+file reply port, ports for native requesters and DNS replies, the input
+window, the SafeMessage port of a flip, the AHI port, and the library signal
+with `AAR_SERVEF_USE_SIGNAL`. It changes while the
 app runs, so ask again before each `Wait`. The heartbeat timer is armed
 whenever it is in the mask. `aar_serve_create`, the end of every step and every call that
 waits on DOS (`aar_serve_locate` included) arm it again, so a program may call
@@ -732,9 +754,9 @@ program's own window signals are not lost.
   linked to the other while that one is queued, and a request is sent again as
   soon as it has finished (`io_Offset` is set to 0 every time, because the
   device trashes it). AHI is started when the reserve holds the size of two
-  requests (about 120 ms). After that every request is whole. When the app stops
-  writing for 30 ms the rest is played as a last, short request. At
-  `AUDIO_CLOSE` the queued audio plays out before AHI is closed
+  requests (about 120 ms). It then sends full-size requests until the app
+  stops writing for 30 ms, when it plays the remaining frames in a shorter
+  request. At `AUDIO_CLOSE` the queued audio plays out before AHI is closed
   (`aar_serve_destroy` cuts it). If AHI runs dry while the app is still
   writing, `ahi_gaps` counts it, the empty ring is read once (a ring underrun)
   and the stream is buffered again. The added latency is about 120 ms (240 ms in

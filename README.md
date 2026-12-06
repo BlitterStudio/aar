@@ -1,11 +1,11 @@
 # AAR (Amiga ARM Runtime)
 
 AAR is a standard way to run native ARM apps from AmigaOS. An app is a
-position-independent ARM ELF that talks to its runtime through one function
-table (`aar/app.h`). The runtime loads the ELF, checks it, and gives it a
-display, input, audio, files, a console, a message queue, a heap and shared
-buffers, and, in an optional group, network sockets. An AmigaOS client library
-starts apps and watches them.
+position-independent ARM ELF that uses the function table in `aar/app.h`.
+The runtime checks and loads the image. Through the table, apps use core
+services such as files, a console, messages and memory, plus optional groups
+for display, input, audio, GL, data processing and networking. An AmigaOS
+client starts apps and serves requests that need AmigaOS.
 
 There are two profiles: **A32** (ARMv7-A, hard-float, VFPv3 and NEON, ILP32)
 and **A64** (ARMv8-A AArch64, LP64). An image belongs to exactly one profile.
@@ -18,6 +18,16 @@ loader, docs, transport contract and a host runner for native PC builds.
 The ZZ9000 is the reference platform (A32, Cortex-A9); see the
 [porting guide](docs/porting.md) for the parts a platform supplies.
 
+## Start developing
+
+| What you are building | Start here |
+| --- | --- |
+| First AAR app | [Build and launch the Hello template](docs/aar-developer-guide.md#first-app), then use the [template inventory](templates/README.md#templates) to pick an example. |
+| Game or emulator | [Porting an SDL-style game loop](docs/aar-developer-guide.md#porting-an-sdl-style-game-loop): input, software or GL rendering, audio and frame pacing. |
+| Editor, utility or other windowed app | [Building a windowed productivity app](docs/aar-developer-guide.md#building-a-windowed-productivity-app): Workbench documents, text input, menus, file operations and clipboard. |
+| Shell tool | [Porting a POSIX command-line tool](docs/aar-developer-guide.md#porting-a-posix-command-line-tool): arguments, console streams and files. |
+| Amiga launcher for an ARM app | [`aar.library`](docs/aar-client-api.md) and [the serving loop](docs/aar-serve-api.md). |
+
 ## Status
 
 Version 0.x. The app API is **0.6**, and 0.5 was the first AAR version. It may still
@@ -29,23 +39,20 @@ welcome as issues in this repository.
 The firmware in [BlitterStudio/zz9000-firmware](https://github.com/BlitterStudio/zz9000-firmware)
 pins the commit of this repository it builds against in `sdk/AAR_REF`.
 
-The native Amiga client can put [app-defined menus](docs/aar-developer-guide.md#native-menus)
-on its public display windows. Apps can fall back to their own controls where
-the native menu service is unavailable.
+The app API includes optional native menus and requesters, asynchronous file
+transfers, and [TCP and UDP sockets](docs/aar-developer-guide.md#networking).
+Check for optional features at run time. The user must enable app networking
+with `NET` in aar-run or `--net` in the host runner.
 
-The optional network group (`AAR_GROUP_NET`) gives apps TCP and UDP sockets
-over IPv4 and IPv6, served by the client with its network stack: the
-`aar_net_*` calls, and the BSD socket functions over them in the libc flavor.
-A client gives an app no network unless it is asked to: `aar-run` needs its
-`NET` switch, and the host runner needs `--net`. See
-[Networking](docs/aar-developer-guide.md#networking) and
-[spec section 8.9](spec/aar.md#89-network-aar_group_net).
+aar-run also supports [live GDB debugging](client/run/README.md#live-gdb) on
+an A32 runtime with the live debug channel. This is separate from app
+networking.
 
 ## Layout
 
 | Path | Content |
 | --- | --- |
-| `include/aar/` | `app.h` (the table, types and wrappers), `note.h` (`AAR_NOTE()`), `gl.h`, `transport.h`, `ext_zz9000.h` |
+| `include/aar/` | App headers (`app.h`, `note.h`, `gl.h`, `ext_zz9000.h`) and platform headers (`transport.h`, `debug.h`) |
 | `client/` | `aar.library`, the Amiga client library: `include/` (the public headers and the generated call headers), `fd/aar_lib.fd`, `src/` (the platform interface and the image probe), `tools/fdgen.py`, `tests/` |
 | `libaar/` | `src/` (the `aar_*` and `gl*` wrappers, the libc glue, the freestanding `mem*` routines, the C++ start-up support), `posix/` (the socket headers of the libc flavor), and per profile `a32/` and `a64/` with `crt0.S`, `aar.ld` and `aar-cxx.ld` (the script for an app that has C++) |
 | `loader/` | Portable reference ELF validator and loader; [`aar_load.h`](loader/aar_load.h) is its interface |
@@ -80,6 +87,7 @@ docker run --rm -v "$PWD:/src:ro" aar-sdk sh -c \
 available (`PROFILES=a32` limits the run):
 
 - the image checker's synthetic-image tests (`check-tool`);
+- crash symbolization and profile reporting (`check-debug-tools`);
 - the profile header layouts and note bytes (`check-abi`);
 - floating-point code generation (`check-fp-codegen`);
 - builds and `aar-check` for every template (the C++ template `cxx_hello` with
@@ -165,9 +173,8 @@ target.
   constant.
 - [docs/aar-client-api.md](docs/aar-client-api.md): the Amiga client library,
   `aar.library`. It lists every call, structure, tag and error, for launchers and tools.
-- [docs/aar-developer-guide.md](docs/aar-developer-guide.md): how an app is
-  built, loaded and run, with the rules for shared buffers, messages, events
-  and network sockets.
+- [docs/aar-developer-guide.md](docs/aar-developer-guide.md): build, port, test
+  and distribute games, windowed apps and Shell tools.
 - [docs/transport.md](docs/transport.md): the transport contract for platform
   implementers.
 - [docs/porting.md](docs/porting.md): the guide for a platform implementer. It

@@ -1,7 +1,8 @@
 # AAR conformance suite
 
-This directory holds the tests that decide whether a platform implements the
-AAR standard ([specification section 11](../spec/aar.md)). Version 0.2 of the suite tests API 0.6.
+This suite checks whether a platform implements the AAR standard
+([specification section 11](../spec/aar.md#11-conformance)). Version 0.2
+of the suite tests API 0.6.
 
 | Path | Content |
 |---|---|
@@ -21,21 +22,24 @@ A platform conforms to a profile at an API major.minor when (spec 11.1):
 3. the suite ran with the platform's own `aar.library` and the unmodified
    payloads, and the results are in the standard format (below), with the
    suite version and the platform's `AARInfo` dump;
-4. every SKIP has a reason, and a SKIP is only for a test of an undeclared
-   group or a SHOULD test, or for a MUST row that the catalogue lets skip for an
-   optional route. An example is C-AUDIO.1 to C-AUDIO.9 with the reason
-   `no PLATFORM route`, when the platform has no mixer of its own and refuses the
-   route PLATFORM with `AAR_E_NOSYS` (spec 8.4).
+4. every SKIP has a reason and is for an undeclared group or a SHOULD test,
+   or for a MUST audio test that covers the optional `PLATFORM` route.
+   The catalogue lists C-AUDIO.1 through C-AUDIO.9 and C-AUDIO.16 through
+   C-AUDIO.18 for this exception. The reason starts with `no PLATFORM route`
+   when opening that route returns `AAR_E_NOSYS` (spec 8.4).
 
-The host runner (`host-runner/`) passes the payloads that build for it and is the
-reference for app semantics. It does not count as a platform. A test that needs a
-client or a platform prints `SKIP host: ...` there; such a line is allowed in the
-host run and in the qemu run and never in a platform's report.
+The [host runner](../host-runner/README.md) checks app semantics with the
+payloads that build for it. It does not count as a platform. Checks that need
+a real client, such as retiring shared views before the app frees a block
+(C-SHARED.29), print `SKIP host: ...` there. The qemu fixture allows that
+reason too. A platform report never allows it. Use the actual target for
+native menus and dialogs, hardware input, and platform-specific rendering
+and playback. Live GDB is an optional launcher feature outside this suite;
+see the [`aar-run` manual](../client/run/README.md#live-gdb).
 
-Tests that need a person (reset the machine, hear a sound, see a picture, use the
-keyboard and mouse) are `operator` tests. By default the runner skips them with the
-reason `manual`. With `INTERACTIVE` the runner takes the operator through them while
-the run goes on:
+Tests that ask a person to reset the machine, listen, look or provide input
+are judged by `operator`. The runner skips them with reason `manual` unless
+you pass `INTERACTIVE`:
 
 - A test that shows something prints what to look for or do, and waits for Return,
   so that you are looking when it starts. It runs, and the question (`y/n`) comes
@@ -59,10 +63,9 @@ operator test that is skipped does not affect the verdict. A MUST operator test
 (C-LIFE.24) that is skipped does, so a platform's report must include the operator's
 run of it.
 
-The native requester tests also need an operator, but the runner judges their
-results from what the app returns. They run only with `INTERACTIVE` and an
-exact `ONLY` id. See [C-FILE](TESTS.md#c-file-files-section-71) for the file
-and message requester commands.
+The native file chooser and message dialog tests also need an operator.
+The runner judges them from the app's result; run each with `INTERACTIVE`
+and its exact `ONLY` id. See [C-FILE](TESTS.md#c-file-files-section-71).
 
 ### Native menus
 
@@ -132,14 +135,15 @@ any missing presses and any observed presses with no matching release.
 
 ### Unimplemented tests
 
-A test marked `todo` in `TESTS.md` is not written yet. The runner prints
-`SKIP suite: not implemented` for it, which is not allowed for a MUST test, so a
-full run of a suite that is not complete says `DOES-NOT-CONFORM` whatever the
-platform does. Look at the PASS and FAIL lines in that case.
+A test judged by `none` has no result line; the catalogue records why the
+suite does not run it. An applicable `todo` test with another judge reports
+`SKIP suite: not implemented in this version`. A full report with such a
+skip for a MUST test of a declared group or core cannot say `CONFORMS`.
 
 ## Building
 
-The payloads are built by `mk/aar.mk` like any app. In the SDK image:
+From the repository root in the SDK image, use these targets to build the
+Arm payloads through `mk/aar.mk`:
 
 ```sh
 make                  # build/a32/conf_*.elf, and build/a64/conf_*.elf with the A64 compiler
@@ -147,8 +151,8 @@ make check            # also runs aar-check on every payload and checks the cata
 make check-runtime    # runs the payloads under qemu user mode (needs qemu and Linux cross gcc)
 ```
 
-The runner needs the m68k cross compiler of the firmware SDK. It is built, with
-no warning, by `client/tests/m68k_check.sh`:
+The runner needs the m68k cross compiler from the firmware SDK. From the
+repository root, build it with [`client/tests/m68k_check.sh`](../client/tests/m68k_check.sh):
 
 ```sh
 docker run --rm -v "$PWD:/src:ro" \
@@ -156,13 +160,15 @@ docker run --rm -v "$PWD:/src:ro" \
   sh -c 'cp -r /src /w && cd /w && sh client/tests/m68k_check.sh'
 ```
 
-To build it by hand against `libaarserve.a`, use the last compile line of that
-script (`m68k-amigaos-gcc -noixemul -m68030 ... conformance/runner/aar-conf.c
--L<dir with libaarserve.a> -laarserve -lamiga`).
+The script generates `conf_catalogue.h` and links every `conformance/runner/*.c`
+against `libaarserve.a`. Set `AAR_CONF_OUT` to keep the executable; otherwise
+the script removes it with its temporary build files. See the bundle steps below
+for the copy-out command.
 
-The host runner builds the payloads that make sense on a PC and runs them under
-CTest with a checker (`cmake -S host-runner -B build-host && cmake --build
-build-host && ctest --test-dir build-host -R conf`).
+Build and run the [host tests](../host-runner/README.md#build) from the
+repository root. Use `ctest --test-dir build-host -R '^conf_'` for the
+marked payloads and catalogue checks, or `-R '^glpixels$'` for the GL
+pixel fixture.
 
 ## The bundle
 
@@ -196,8 +202,8 @@ To make the bundle yourself:
 3. Run `python3 conformance/tools/conf_bundle.py manifest <dir> --commit <sha>`. It
    writes the manifest.
 
-`tests/bundle_test.py` tests the assembly. [docs/porting.md](../docs/porting.md) is
-the guide for the platform that runs it.
+[`tests/bundle_test.py`](tests/bundle_test.py) tests the assembly. The
+[porting guide](../docs/porting.md) explains how to qualify a platform.
 
 ## Running on a platform
 
@@ -233,8 +239,11 @@ aar-conf DIR=<directory that holds a32 and a64> PROFILE=a32 TO=RAM:conf-a32.txt
 | `ROOT` | The directory the payloads' relative file paths resolve under and where the runner prepares fixtures. Default `T:aar-conf` |
 | `INTERACTIVE` | Ask the operator for the operator tests |
 
-The runner returns 0 when the verdict is `CONFORMS` and 10 otherwise. The payloads
-take a few minutes in all; the watchdog and timeout tests take most of it.
+A full report returns 0 for `CONFORMS` and 10 for `DOES-NOT-CONFORM`.
+An `ONLY` run returns 10 if a selected MUST test fails, otherwise 0.
+Read the row's result even when the command returns 0: a skipped test or a
+failed SHOULD test in a partial run does not cause a nonzero return.
+The watchdog and timeout tests account for most of the full run's several minutes.
 
 ### Network group
 
@@ -248,6 +257,20 @@ If the platform does not declare `AAR_GROUP_NET`, the runner reports
 `SKIP group not declared`. A standalone `conf_net` payload also reports
 `SKIP` when the group is absent. To run it with the SDL host runner, use
 `conf_net --headless --net`.
+
+The host can also exercise IPv6 when its socket stack supports it. The
+reference Amiga client uses an IPv4 stack, so the suite accepts
+`AAR_E_NOSYS` for an IPv6 socket there. Run the platform test to check its
+actual client stack and policy.
+
+### Audio routes
+
+The standard run checks PCM on the AHI route and measures consumption on the
+optional `PLATFORM` route. The rate tests request 44100 and 48000 Hz, inspect
+the actual grant, and check reopening after a 22050 Hz stream. See
+[C-AUDIO](TESTS.md#c-audio-audio-group-sections-84-96) for the accepted
+fallbacks and skips. The host runner checks its SDL stream. It cannot
+qualify AHI playback or a platform mixer.
 
 ### Optional ZZ9000 stencil fixture
 
@@ -271,20 +294,22 @@ neither variant runs in the default suite.
 ### Raster and display-list fixture
 
 Build `conf_gl.elf` as above and run `aar-run RAM:conf_gl.elf conf:variant=pixels`
-to qualify the optional raster and list tail. This runs only C-GL.18–C-GL.23:
-raster position and bitmap advance, RGBA and luminance colour, depth-only
-upload, bitmap data captured in a list, and list lifetime. Unlike the default
-suite, a missing slot fails the fixture. Expect
-`AAR-CONF-END C-GL pass=6 fail=0 skip=0`.
+on the platform whose renderer you want to check. This runs only C-GL.18
+through C-GL.23: raster position and bitmap advance, RGBA and luminance
+colour, depth-only upload, bitmap data captured in a list, and list lifetime.
+The default run accepts missing optional slots; this fixture fails if any
+slot it needs is missing. Expect `AAR-CONF-END C-GL pass=6 fail=0 skip=0`.
 
-The host runner uses the same fixture in the `glpixels` CTest.
+The host runner runs the same fixture against the host OpenGL driver in the
+`glpixels` CTest. A pass there does not establish that the target implements
+these slots or draws the same pixels.
 
 ## Reading the result
 
 The report is plain text, one fact per line. Lines that start with `#` are
 comments: the console output of the payloads and diagnostics.
 
-An excerpt of a report from a platform while the suite is half written (the numbers are an example):
+Example report excerpt:
 
 ```
 AAR-CONF-SUITE 0.2 a32
@@ -300,13 +325,13 @@ AAR-CONF-SUMMARY pass=41 fail=0 skip=359 verdict=DOES-NOT-CONFORM
 - `AAR-CONF-SUITE <version> <profile>` is the first line.
 - `AAR-CONF-INFO key=value` is the `AARInfo` of the platform (`AARQuery`), plus the
   library version.
-- `AAR-CONF <id> PASS|FAIL|SKIP <detail>`: one line for every test of the
-  profile, in the order of `TESTS.md`. The detail says what was measured or why
-  the test failed or was skipped.
-- `AAR-CONF-SUMMARY pass=N fail=N skip=N verdict=CONFORMS|DOES-NOT-CONFORM`
-  ends it. The verdict follows the rules under [What passing means](#what-passing-means),
-  including catalogue-approved skips for an optional route.
-  A filtered run (`ONLY`) says `PARTIAL`.
+- `AAR-CONF <id> PASS|FAIL|SKIP <detail>`: one line for every selected test of
+  the profile, in the order of `TESTS.md`. Rows judged by `none` have no
+  result line. The detail says what was measured or why the test failed or
+  was skipped.
+- `AAR-CONF-SUMMARY pass=N fail=N skip=N verdict=CONFORMS|DOES-NOT-CONFORM|PARTIAL`
+  ends the report. The verdict follows [What passing means](#what-passing-means).
+  An `ONLY` run always says `PARTIAL`.
 
 `python3 conformance/tools/check_results.py report <file>` validates a report: the
 suite line, the `AARInfo` lines, one line per test, a summary whose counts match,
@@ -350,10 +375,7 @@ interface.
 
 ## Adding tests
 
-[`CONTRIBUTING.md`](CONTRIBUTING.md) is the guide for the author of an area. It
-covers which files the area owns, how to mark rows `impl yes`, how to add peer
-keywords, payload variants and console modes to the runner, what to do about gaps
-in the spec, and how to run the host, qemu and m68k checks. The rows are in
-`TESTS.md`. A payload test is printed by `payloads/conf_<area>.c`, a runner test is
-listed in `runner/r_<area>.c`, and `python3 conformance/tools/conf_catalogue.py
-check` keeps the catalogue and the sources in step.
+Use [CONTRIBUTING.md](CONTRIBUTING.md) to add a payload test, a runner-judged
+test or an operator procedure. Add its row to [TESTS.md](TESTS.md) and run
+`python3 conformance/tools/conf_catalogue.py check` to check the catalogue
+against the sources.
