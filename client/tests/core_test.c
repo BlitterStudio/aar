@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <libraries/aar_zz9000.h>
+
 #include "../src/aar_core.h"
 #include "../src/refplat.h"
 
@@ -159,12 +161,12 @@ static void on_release(void *user, uint32_t handle)
     }
 }
 
-static void setup(const char *name)
+static void setup_with(const char *name, void (*reset)(void))
 {
     cur_test = name;
     printf("== %s\n", name); /* the mutation run names a crashing test by this line */
     fflush(stdout);
-    refplat_reset();
+    reset();
     memset(pool_used, 0, sizeof(pool_used));
     pool_live = 0;
     alloc_live_bytes = 0;
@@ -187,6 +189,11 @@ static void setup(const char *name)
     CHECK(aar_core_init(&core, aar_plat_get(), &env) == AAR_OK);
     CHECK(aar_core_attach(&core) == AAR_OK);
     CHECK(((uint64_t)(uintptr_t)refplat_ptr(REFPLAT_TOKEN_BASE) >> 32) == 0); /* link with -no-pie */
+}
+
+static void setup(const char *name)
+{
+    setup_with(name, refplat_reset);
 }
 
 static void finish(void)
@@ -370,7 +377,6 @@ static void test_owner_stale(void)
     AARServiceReq req;
     struct AARSharedMap map;
     aar_event ev;
-    AARZZ9000Stats stats;
     char buf[4];
     const char *argv[1] = { "x" };
     int pass;
@@ -383,11 +389,9 @@ static void test_owner_stale(void)
     memset(&req, 0, sizeof(req));
     memset(&map, 0, sizeof(map));
     memset(&ev, 0, sizeof(ev));
-    memset(&stats, 0, sizeof(stats));
     st.size = sizeof(st);
     req.size = sizeof(req);
     map.size = sizeof(map);
-    stats.size = sizeof(stats);
     aar_core_tags_init(&t);
     (void)token;
     (void)chunk;
@@ -423,8 +427,8 @@ static void test_owner_stale(void)
         CHECK(aar_core_service_reply(&core, h, &req) == expect);
         CHECK(aar_core_post_event(&core, h, &ev) == expect);
         CHECK(aar_core_audio_read(&core, h, buf, 1, &got) == expect);
-        CHECK(aar_core_ext_stats(h, &stats) == expect);
-        CHECK(aar_core_ext_lease_pause(h, 10) == expect);
+        CHECK(aar_core_read_stats(h, NULL, 0) == expect);
+        CHECK(aar_core_lease_pause(h, 10) == expect);
         CHECK(aar_core_set_log_sink(&core, h, NULL, 0) == expect);
         if (pass == 0) {
             /* AARMessageSignal is for any task. */
@@ -1008,6 +1012,10 @@ static void test_service(void)
 {
     AARHandle *h;
     AARServiceReq req, small;
+    AARInfo info = { .size = sizeof(info) };
+    AARMessage msg = { { 0xa5 } }, got;
+    struct AARSharedMap map = { .size = sizeof(map) };
+    struct aar_core_stats stats;
     aar_completion c;
     uint8_t entry[AAR_ENTRY_BYTES];
     uint32_t arg[6] = { 11, 22, 33, 44, 55, 66 };
@@ -1016,7 +1024,12 @@ static void test_service(void)
     int slot;
     unsigned i;
 
-    setup("service");
+    setup_with("service", refplat_reset_neutral);
+    CHECK(aar_core_query(&core, &info) == AAR_OK && info.platform_id == REFPLAT_PLATFORM_NEUTRAL);
+    for (i = 0; i < sizeof(info.platform) / sizeof(info.platform[0]); i++)
+        CHECK(info.platform[i] == 0);
+    CHECK(aar_core_ext(&core, AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_CLIENT) == NULL);
+    CHECK(aar_core_ext(&core, info.platform_id, AAR_EXT_ZZ9000_CLIENT) == NULL);
     h = open1(1);
     slot = slot_of(h);
     tok = refplat_buf_token(slot, 0x2000);
@@ -1026,6 +1039,7 @@ static void test_service(void)
     /* A request with a payload buffer: the library maps it and lends the pointer. */
     for (i = 0; i < 16; i++)
         p[0x100 + i] = (uint8_t)(0x40 + i);
+    CHECK(refplat_app_message(slot, msg.bytes) == AAR_OK);
     CHECK(refplat_app_request(slot, AAR_OP_FILE_READ, 0x5, 777, arg, tok, 0x100, 16) == AAR_OK);
     memset(&req, 0xEE, sizeof(req));
     req.size = sizeof(req);
@@ -1041,6 +1055,8 @@ static void test_service(void)
     ((volatile uint8_t *)(uintptr_t)req.ptr)[0] = 0x99;
     CHECK(p[0x100] == 0x99);
     CHECK(h->stats.requests == 1);
+    CHECK(aar_core_get_message(&core, h, &got) == AAR_OK);
+    CHECK(memcmp(got.bytes, msg.bytes, sizeof(got.bytes)) == 0);
     /* Not yet answered: a reply for another id is refused, so is a second one. */
     {
         AARServiceReq other = req;
@@ -1060,7 +1076,15 @@ static void test_service(void)
     aar_entry_get_completion(entry, &c);
     CHECK(c.op == AAR_OP_FILE_READ && c.id == 777 && c.result == AAR_OK && c.out[0] == 16);
     CHECK(c.flags == AAR_CFLAG_FLIP_SUBMITTED);
-    CHECK(h->stats.replies == 1);
+    CHECK(aar_core_read_stats(h, &stats, sizeof(stats)) == AAR_OK);
+    CHECK(stats.size == sizeof(stats) && stats.replies == 1);
+    CHECK(aar_core_send_message(&core, h, &msg) == AAR_OK);
+    CHECK(refplat_app_cq_pop(slot, entry) == 1);
+    CHECK(aar_get_be16(entry + AAR_ENTRY_OP) == AAR_OP_MSG);
+    CHECK(memcmp(entry + AAR_ENTRY_MSG, msg.bytes, sizeof(msg.bytes)) == 0);
+    CHECK(aar_core_shared_map(&core, h, tok, 0x110, 0, &map) == AAR_OK);
+    CHECK(((const volatile uint8_t *)(uintptr_t)map.base)[0x100] == 0x99);
+    CHECK(aar_core_shared_unmap(&core, h, &map) == AAR_OK);
     /* No buffer: ptr is NULL. A smaller structure gets what fits. */
     CHECK(refplat_app_request(slot, AAR_OP_CONSOLE_WRITE, 0, 5, arg, 0, 0, 0) == AAR_OK);
     memset(&small, 0xEE, sizeof(small));
@@ -1164,14 +1188,23 @@ static void test_logs_and_stats(void)
     CHECK(aar_core_ext(&core, AAR_PLATFORM_NONE, AAR_EXT_ZZ9000_CLIENT) == NULL);
     if (ext) {
         AARZZ9000List list;
+        struct { AARZZ9000Stats stats; ULONG guard; } wide;
 
         memset(&stats, 0xEE, sizeof(stats));
         stats.size = sizeof(stats);
         CHECK(ext->stats(h, &stats) == AAR_OK);
         CHECK(stats.requests == 0 && stats.logs == 1 && stats.logs_unclaimed == 1);
         CHECK(stats.maps >= 3); /* control block, two rings, a buffer */
+        memset(&stats, 0xEE, sizeof(stats));
         stats.size = 8;
         CHECK(ext->stats(h, &stats) == AAR_OK && stats.size == 8);
+        CHECK(stats.requests == 0 && stats.replies == 0xEEEEEEEEu);
+        stats.size = 3;
+        CHECK(ext->stats(h, &stats) == AAR_E_INVAL);
+        memset(&wide, 0xEE, sizeof(wide));
+        wide.stats.size = sizeof(wide);
+        CHECK(ext->stats(h, &wide.stats) == AAR_OK && wide.stats.size == sizeof(wide));
+        CHECK(wide.stats.logs == 1 && wide.guard == 0xEEEEEEEEu);
         list.size = sizeof(list);
         CHECK(ext->list(0, &list) == 1 && list.handle == h->claim.handle && list.index == 0);
         CHECK(ext->list(list.index + 1u, &list) == 0);
@@ -1186,7 +1219,7 @@ static void test_logs_and_stats(void)
             CHECK(aar_core_post_event(&core, h, &ev) == AAR_OK); /* the queues are gone from the card, not yet known */
             CHECK(aar_core_stop(&core, h) == AAR_E_STALE);
             CHECK(aar_core_post_event(&core, h, &ev) == AAR_E_STALE);
-            CHECK(aar_core_status(&core, h, (AARStatusInfo *)&stats) == AAR_E_INVAL || 1);
+            CHECK(ext->stats(h, &stats) == AAR_E_STALE);
         }
     }
     finish();
@@ -1513,7 +1546,7 @@ static void test_lease(void)
     CHECK(lease_of(hs[2]) != c0);
     hs[2]->busy = 0;
     /* The test hook: no renewal for a while, then again. */
-    CHECK(aar_core_ext_lease_pause(hs[3], 1000) == AAR_OK);
+    CHECK(aar_core_lease_pause(hs[3], 1000) == AAR_OK);
     c0 = lease_of(hs[3]);
     for (t = 0; t < 45; t++) {
         dispatch_once();
@@ -1526,9 +1559,9 @@ static void test_lease(void)
         aar_core_vblank(&core);
     }
     CHECK(lease_of(hs[3]) != c0);
-    CHECK(aar_core_ext_lease_pause(hs[3], 100000) == AAR_OK);
+    CHECK(aar_core_lease_pause(hs[3], 100000) == AAR_OK);
     c0 = lease_of(hs[3]);
-    CHECK(aar_core_ext_lease_pause(hs[3], 0) == AAR_OK); /* 0 resumes */
+    CHECK(aar_core_lease_pause(hs[3], 0) == AAR_OK); /* 0 resumes */
     for (t = 0; t < 5; t++) {
         dispatch_once();
         aar_core_vblank(&core);

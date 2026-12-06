@@ -114,12 +114,22 @@ owner task with `user`.
 | `display` | a `struct aar_serve_display_ops` replacing the Picasso96 screen |
 | `console` | a `struct aar_serve_console_ops` replacing the console |
 | `net_policy` | `AAR_OP_NET_CONNECT`, `AAR_OP_NET_BIND`, `AAR_OP_NET_SEND` with a destination, or `AAR_OP_NET_RESOLVE`, when `AAR_SERVEF_NET` is set. Return `AAR_OK` to allow it. Any other return value refuses it with `AAR_E_ACCES`. A missing hook allows the request. |
+| `surface` | a `struct aar_serve_surface_ops` for the built-in Picasso96 display |
 
 `net_policy` takes `user`, the operation, a pointer to an `aar_sockaddr` in
 app byte order (port in host order, address bytes in network order), and a
 NUL-terminated host name. A resolve has a host name and a null address; the
 other operations have an address and a null host name. Both pointers are
 valid only during the call. Set `size` to cover the field to install it.
+
+A `struct aar_serve_surface_ops` supplies `alloc` and `free` for the built-in
+Picasso96 display. `alloc` returns zeroed memory whose address stays fixed
+until `free`. It must be nameable with `AARSharedToken`. It returns `AAR_OK`
+with a nonzero allocation handle and its address, or `AAR_E_NOSYS` to let the
+loop try public memory. The optional `can_copy` and `copy` callbacks must be
+supplied together. They qualify the source against the screen's board and copy
+into a locked staging bitmap, respectively. All four calls receive the table's
+`ctx`. Set `report_scanout` if the runtime can use the owning screen's token.
 
 Reasons: `AAR_SERVE_WHY_BREAK` (Ctrl-C, also the raw key in the display window),
 `AAR_SERVE_WHY_WINDOW` (the input window was closed), `AAR_SERVE_WHY_CONSOLE`,
@@ -194,20 +204,16 @@ owns the window.
 The surface is then a stable allocation of its own in the requested format, with
 a pitch of the row padded to 16 bytes, named by a token like any other surface.
 No Picasso96 bitmap is made or locked for it, so it does not depend on the
-public screen's pixel format or on the board. On the ZZ9000 the allocation
-comes from the library's `surface_alloc` call (see the ZZ9000 extension of the
-client API): host-visible, zeroed, at an address that does not change until
-`surface_free`, which is called when the surface is replaced by a resize or the
-display is closed, also when the claim was revoked meanwhile. When the library
-has no such call (another platform, or an older library whose table ends before
-it), the client allocates public memory and uses it only if `AARSharedToken`
-names it; otherwise the surface cannot be made and the display falls back to a
-screen of its own. The app maps the token and writes into it; the client never
-locks or copies it. There is one buffer, and each flip draws it into the window
-with `p96WritePixelArray` from a `RenderInfo` of that memory (the app's format
-and pitch), at the top left of the inner area and clipped to it. The window has
-a drag bar, a depth gadget and a close gadget, the title of `screen_title`, and
-the inner size of the surface. The cap `AAR_DISPCAP_WINDOW` is granted when the
+public screen's pixel format. It comes from the platform's surface allocator
+where available, or from public memory when `AARSharedToken` can name it.
+The loop frees the allocation when the display closes or a resize replaces it,
+even if the runtime revoked the app's claim. If no suitable memory can be
+named, the display falls back to a screen of its own. The app maps the token
+and writes to it. Each flip draws from that stable allocation at the top left
+of the window's inner area,
+clipped to the area. The window has a drag bar, a depth gadget and a close
+gadget, the title of `screen_title`, and the inner size of the surface.
+The cap `AAR_DISPCAP_WINDOW` is granted when the
 public screen is a Picasso96 screen of at least 16 bits per pixel and the
 surface could be made and named. Otherwise the display opens as it does without
 the flag, on a screen of its own, and none of the caps that need a window are
@@ -215,12 +221,21 @@ granted. A CLUT8 surface always takes a screen of its own, because its palette
 would change the public screen's. A scaled display on a screen has a surface of
 its own in the same way.
 
-With the ZZ9000 allocation, the reply of `DISPLAY_OPEN` of a window or scaled
-display also names the scanout of the screen the display is shown on (the public
-screen's bitmap for a window, the display's own screen for a scaled display), read
-with `P96BMA_MEMORY` and `AARSharedToken` and never locked. It is in the spare
-word with the reply flag `AAR_DISP_REPLY_SCANOUT`; it is no buffer of the app, the
-display records no spare, and a resize does not repeat it.
+For an unscaled window whose format matches the public screen, an optional
+copy callback can stage a frame in a separate Picasso96 bitmap. The serving
+loop locks that bitmap for the copy, then unlocks it before drawing into the
+window. Picasso96 handles clipping and refresh. The app still maps the same
+stable surface. If the callback is missing or declines, or staging fails, the
+loop draws with `p96WritePixelArray`.
+
+A platform that requests scanout reporting can get the owning screen's bitmap
+token in the spare word of `DISPLAY_OPEN`, with `AAR_DISP_REPLY_SCANOUT`. The
+loop names the bitmap with `AARSharedToken` without locking it. This token is
+not an app buffer, and a resize does not replace it.
+
+**ZZ9000 note.** With no `surface` hook, the reference binding uses the library's
+[ZZ9000 extension](aar-client-api.md#zz9000-extension) if available. It requests
+scanout reporting and uses on-card staging on compatible Zorro III firmware.
 
 `AAR_DISPLAY_RESIZABLE` needs `AAR_DISPLAY_WINDOW`: the window gets a size gadget
 in its border and the input window's `IDCMP_NEWSIZE` becomes `AAR_EV_RESIZE` with

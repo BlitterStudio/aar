@@ -17,6 +17,7 @@
 #define AAR_SHELL_HOST 1
 #include "../src/aar_shell.c"
 #include "../src/refplat.h"
+#include <libraries/aar_zz9000.h>
 
 static char names[HX_TASKS][8];
 

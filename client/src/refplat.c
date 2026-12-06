@@ -6,10 +6,7 @@
 
 #include <string.h>
 
-#include <libraries/aar.h>
-#include <libraries/aar_zz9000.h>
-
-#include "aar_core.h"
+#include "aar_diag_zz9000.h"
 #include "refplat.h"
 
 struct refplat_state refplat;
@@ -156,9 +153,10 @@ uint32_t refplat_live(void)
 
 static int op_query(struct aar_plat *p, struct aar_plat_query *q)
 {
-    (void)p;
     q->groups = 0u;
     q->queue_depth = REFPLAT_DEPTH;
+    if (p->info->platform_id != AAR_PLATFORM_ZZ9000)
+        return AAR_OK;
     q->platform[AAR_ZZ9000_INFO_RECORDS_FREE] = refplat.max_claims - live_count();
     q->platform[AAR_ZZ9000_INFO_TABLES_FREE] = 3871u;
     q->platform[AAR_ZZ9000_INFO_TABLES_TOTAL] = 3871u;
@@ -599,15 +597,17 @@ static const aar_client_ext_zz9000 ext_table = {
     ext_list,
     ext_release_handle,
     aar_core_ext_stats,
-    aar_core_ext_lease_pause,
+    aar_core_lease_pause,
     ext_surface_alloc,
-    ext_surface_free
+    ext_surface_free,
+    NULL,
+    NULL
 };
 
 static const void *op_ext(struct aar_plat *p, uint32_t ext_id)
 {
-    (void)p;
-    return ext_id == AAR_EXT_ZZ9000_CLIENT ? &ext_table : NULL;
+    return p->info->platform_id == AAR_PLATFORM_ZZ9000 && ext_id == AAR_EXT_ZZ9000_CLIENT
+        ? &ext_table : NULL;
 }
 
 static const struct aar_plat_ops ops = {
@@ -654,6 +654,12 @@ void refplat_reset(void)
     refplat.attach_rc = AAR_OK;
     refplat.map_mapf = AAR_MAPF_UNCACHED;
     refplat.load_end_rc = AAR_OK;
+}
+
+void refplat_reset_neutral(void)
+{
+    refplat_reset();
+    refplat.info.platform_id = REFPLAT_PLATFORM_NEUTRAL;
 }
 
 /* ---- The app side ----------------------------------------------------------------- */

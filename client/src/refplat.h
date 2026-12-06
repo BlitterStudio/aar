@@ -3,9 +3,8 @@
  * reference transport model of <aar/transport.h>, for the host tests of the
  * library core and shell. Claims, control blocks, queue pairs, the load
  * buffer and the service buffers are plain memory in one static arena that
- * stands for the board's shared memory; a token is an offset into it. It is
- * a platform of the ZZ9000 kind (AAR_PLATFORM_ZZ9000), so the extension table
- * of aar_zz9000.h works.
+ * stands for shared memory; a token is an offset into it. The fixture can act
+ * as a neutral platform or simulate the ZZ9000 info words and client extension.
  *
  * The test plays the app side with the refplat_app_* functions: it posts
  * requests, messages and logs on the SQ and takes completions, messages and
@@ -28,6 +27,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Unrelated platform ID for tests that exercise the generic client API. */
+#define REFPLAT_PLATFORM_NEUTRAL 0x524546u
 
 /* The claims and the two areas behind the control block may be changed by a build
  * (-D) that never loads an image or serves a buffer: the scale test has 240 claims. */
@@ -164,8 +166,10 @@ void refplat_events_post(uint32_t record);
 /* Writes word `word` (0: global, 1..15: groups) of the event block: a test sets a count close to wrap. */
 void refplat_events_set(uint32_t word, uint32_t value);
 
-/* Back to a clean platform: no claims, default knobs, arena zeroed. */
+/* Reset to a clean simulated ZZ9000, with its platform info and extension. */
 void refplat_reset(void);
+/* Reset to the same generic transport, without any board-specific features. */
+void refplat_reset_neutral(void);
 
 /* ---- The app side ------------------------------------------------------------- */
 

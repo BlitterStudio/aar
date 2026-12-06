@@ -248,6 +248,7 @@ static void timer_reap(struct aar_serve *s)
 #include "aar_serve_dos.c"
 #include "aar_serve_con.c"
 #include "aar_serve_ahi.c"
+#include "aar_serve_zz9000.c"
 #include "aar_serve_gfx.c"
 #include "aar_serve_input.c"
 
@@ -560,6 +561,12 @@ static int hooks_valid(const aar_serve_config *cfg)
         h->console &&
         (!h->console->write_start || !h->console->read_start || !h->console->live))
         return 0;
+    if (h->size >= offsetof(aar_serve_hooks, surface) + sizeof(h->surface) &&
+        h->surface &&
+        (!h->surface->alloc || !h->surface->free ||
+         ((h->surface->can_copy != NULL) != (h->surface->copy != NULL))))
+        return 0;
+ 
     return 1;
 }
 
@@ -629,6 +636,7 @@ LONG aar_serve_create(AARHandle *h, const aar_serve_config *cfg,
     s->handle = h;
     s->cfg = *cfg;
     s->cfg.size = sizeof(s->cfg);
+    s->surfaces = AAR_SERVE_HOOK(s, surface) ? cfg->hooks->surface : &zz_surface_ops;
     s->title = cfg->screen_title ? (const char *)cfg->screen_title : "aar-serve";
     /* The handle's owner and generation are checked by the first call. */
     memset(&st, 0, sizeof(st));

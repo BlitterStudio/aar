@@ -32,7 +32,7 @@ typedef char aar_handle_isr_in_two_lines[
     offsetof(AARHandle, renew) + 1u - offsetof(AARHandle, cb) <= 32u ? 1 : -1];
 #endif
 
-/* AARExt functions take a handle and no core: they use this one. */
+/* Plain diagnostic callbacks take a handle and no core: they use this one. */
 static aar_core *g_ext_core;
 
 /* ---- Small helpers --------------------------------------------------------------- */
@@ -819,7 +819,6 @@ int aar_core_open(aar_core *c, uint32_t signal_mask, void *notify, void *opener,
     h->armed = notify != NULL;
     h->scan = 1u; /* opened or armed: scanned at least once */
     h->opts.lease_extended = 1u;
-    h->stats.size = (ULONG)sizeof(h->stats);
     h->claim.priv = o->claim_priv_bytes ?
         (void *)((uint8_t *)h + ROUND8((uint32_t)sizeof(*h))) : NULL;
 
@@ -2310,7 +2309,7 @@ const void *aar_core_ext(aar_core *c, ULONG platform_id, ULONG ext_id)
     return o->ext(c->plat, ext_id);
 }
 
-LONG aar_core_ext_stats(AARHandle *h, AARZZ9000Stats *out)
+LONG aar_core_read_stats(AARHandle *h, void *out, ULONG bytes)
 {
     aar_core *c = g_ext_core;
     uint32_t n;
@@ -2321,23 +2320,19 @@ LONG aar_core_ext_stats(AARHandle *h, AARZZ9000Stats *out)
     rc = require_live(c, h);
     if (rc != AAR_OK)
         return rc;
-    if (!out || out->size < 4u) {
+    if (!out || bytes < sizeof(bytes)) {
         leave(h);
         return AAR_E_INVAL;
     }
-    n = out->size < sizeof(h->stats) ? out->size : (uint32_t)sizeof(h->stats);
-    {
-        AARZZ9000Stats local = h->stats;
-
-        local.size = out->size;
-        memcpy(out, &local, n);
-        out->size = local.size;
-    }
+    n = bytes < sizeof(h->stats) ? bytes : (uint32_t)sizeof(h->stats);
+    memcpy(out, &bytes, sizeof(bytes));
+    memcpy((uint8_t *)out + sizeof(bytes), (const uint8_t *)&h->stats + sizeof(bytes),
+           n - sizeof(bytes));
     leave(h);
     return AAR_OK;
 }
 
-LONG aar_core_ext_lease_pause(AARHandle *h, ULONG ms)
+LONG aar_core_lease_pause(AARHandle *h, ULONG ms)
 {
     aar_core *c = g_ext_core;
     uint32_t t;

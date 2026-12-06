@@ -41,11 +41,13 @@
 #define SERVE_HOST_H
 
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <libraries/aar_zz9000.h>
 #include "../src/aar_core.h"
 #include "../src/refplat.h"
 
@@ -220,6 +222,7 @@
 #define INVALID_ID ((ULONG)~0UL)
 #define RGBFB_CLUT 0
 #define RGBFB_R5G6B5 3
+#define RGBFB_R5G6B5PC 4
 #define RGBFB_B8G8R8A8 11
 #define RGBFF_CLUT (1UL << RGBFB_CLUT)
 #define RGBFF_R5G6B5 (1UL << RGBFB_R5G6B5)
@@ -231,6 +234,7 @@
 #define P96BMA_ISP96 5
 #define P96IDA_ISP96 6
 #define P96IDA_COMPATIBLEFORMATS 7
+#define P96BMA_BOARDMEMBASE 8
 #define BMF_CLEAR 1UL
 #define BMF_DISPLAYABLE 2UL
 #define DTAG_DISP 0x80000000UL
@@ -449,6 +453,7 @@ struct BitMap {
     UWORD Rows;
     UWORD BytesPerRow;
     int hx_rgb;
+    ULONG hx_width;
 };
 struct RasInfo {
     WORD RyOffset;
@@ -2506,7 +2511,8 @@ HX_UNUSED static void hx_p96_close_screen(struct Screen *s)
 
 HX_UNUSED static struct Screen hx_pub_screen;        /* the default public screen (hx_lock_pub_screen) */
 HX_UNUSED static int hx_pub_is_p96 = 1;              /* it is a Picasso96 screen */
-HX_UNUSED static ULONG hx_p96_bitmap_attr(struct BitMap *bm, ULONG attr)
+HX_UNUSED static uintptr_t hx_pub_board_mem_base;
+HX_UNUSED static uintptr_t hx_p96_bitmap_attr(struct BitMap *bm, ULONG attr)
 {
     if (attr == P96BMA_MEMORY)
         return (ULONG)(uintptr_t)bm->Planes[0];
@@ -2518,6 +2524,8 @@ HX_UNUSED static ULONG hx_p96_bitmap_attr(struct BitMap *bm, ULONG attr)
         return hx_bpp(bm->hx_rgb);
     if (attr == P96BMA_ISP96)
         return bm == &hx_pub_screen.bm ? (ULONG)hx_pub_is_p96 : 1UL;
+    if (attr == P96BMA_BOARDMEMBASE && bm == &hx_pub_screen.bm)
+        return hx_pub_board_mem_base;
     return 0;
 }
 
@@ -2612,8 +2620,16 @@ HX_UNUSED static unsigned long hx_pwa_calls, hx_rectfills;
 HX_UNUSED static int hx_pwa_last_rgb = -1;
 HX_UNUSED static const void *hx_pwa_last_mem;       /* RenderInfo.Memory of the last p96WritePixelArray */
 HX_UNUSED static int hx_bitmaps_live, hx_pointers_live;
-/* The library's ZZ9000 table (X_AAR_EXT): 0 the reference platform's, with real
- * stable surface allocations; 1 an older table that ends at lease_pause; 2 none. */
+HX_UNUSED static struct BitMap *hx_p96_locked, *hx_blit_pending, *hx_zz9000_refused;
+HX_UNUSED static unsigned long hx_p96_allocs, hx_p96_frees, hx_zz9000_copy_attempts;
+HX_UNUSED static bool hx_zz9000_blitter, hx_zz9000_copy_fail;
+
+HX_UNUSED static void hx_enable_zz9000_window_blit(void)
+{
+    hx_pub_board_mem_base = 0x40100000u;
+    hx_zz9000_blitter = true;
+}
+/* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free. */
 HX_UNUSED static int hx_surface_ext;
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
@@ -3107,26 +3123,130 @@ HX_UNUSED static void hx_free_bitmap(struct BitMap *bm)
 }
 
 
-HX_UNUSED static void hx_p96_write_pixel_array(struct RenderInfo *ri, UWORD sx, UWORD sy,
-                                               struct RastPort *rp, UWORD dx, UWORD dy,
-                                               UWORD w, UWORD h)
+HX_UNUSED static struct BitMap *hx_p96_alloc_bitmap(ULONG w, ULONG h, ULONG depth, ULONG flags,
+                                                    struct BitMap *friend, RGBFTYPE rgb)
+{
+    struct BitMap *bm;
+    uint32_t bpp = hx_bpp((int)rgb), pitch = ((w * bpp + 15u) & ~15u) + 16u;
+
+    if (!w || !h || depth != bpp * 8u || friend != &hx_pub_screen.bm ||
+        rgb != (RGBFTYPE)friend->hx_rgb)
+        HX_FAIL("p96AllocBitMap without a matching public screen friend");
+    bm = hx_alloc(sizeof(*bm), 1);
+    if (!bm)
+        return NULL;
+    bm->Planes[0] = hx_gfx_mem(pitch * h);
+    bm->Rows = (UWORD)h;
+    bm->BytesPerRow = (UWORD)pitch;
+    bm->hx_rgb = (int)rgb;
+    bm->hx_width = w;
+    if (flags & BMF_CLEAR)
+        memset(bm->Planes[0], 0, pitch * h);
+    hx_p96_allocs++;
+    return bm;
+}
+
+HX_UNUSED static void hx_p96_free_bitmap(struct BitMap *bm)
+{
+    if (bm == hx_p96_locked || bm == hx_blit_pending)
+        HX_FAIL("freeing a P96 bitmap while locked or in use by a blit");
+    if (bm == hx_zz9000_refused)
+        hx_zz9000_refused = NULL;
+    hx_free(bm);
+    hx_p96_frees++;
+}
+
+#define HX_P96_LOCK_COOKIE 73
+HX_UNUSED static LONG hx_p96_lock_bitmap(struct BitMap *bm, struct RenderInfo *ri)
+{
+    if (!bm->hx_width || hx_p96_locked || hx_blit_pending)
+        HX_FAIL("locking a P96 bitmap while another lock or blit is active");
+    hx_p96_locked = bm;
+    ri->Memory = bm->Planes[0];
+    ri->BytesPerRow = (WORD)bm->BytesPerRow;
+    ri->RGBFormat = (RGBFTYPE)bm->hx_rgb;
+    return HX_P96_LOCK_COOKIE;
+}
+
+HX_UNUSED static void hx_p96_unlock_bitmap(struct BitMap *bm, LONG lock)
+{
+    if (bm != hx_p96_locked || lock != HX_P96_LOCK_COOKIE)
+        HX_FAIL("unlocking a P96 bitmap with the wrong lock");
+    hx_p96_locked = NULL;
+}
+
+HX_UNUSED static LONG hx_surface_can_copy(const void *src, const void *board)
+{
+    return src && hx_zz9000_blitter && (uintptr_t)board == hx_pub_board_mem_base
+        ? AAR_OK : AAR_E_NOSYS;
+}
+
+HX_UNUSED static LONG hx_surface_copy(const void *src, ULONG src_pitch, void *dst,
+                                      ULONG dst_pitch, ULONG row_bytes, ULONG rows)
+{
+    uint32_t y;
+
+    if (!hx_zz9000_blitter || !hx_p96_locked || !src || dst != hx_p96_locked->Planes[0] ||
+        dst_pitch != hx_p96_locked->BytesPerRow ||
+        !row_bytes || row_bytes > src_pitch || row_bytes > dst_pitch ||
+        !rows || rows > hx_p96_locked->Rows)
+        HX_FAIL("surface copy without a compatible source and locked destination");
+    hx_zz9000_copy_attempts++;
+    if (hx_zz9000_copy_fail) {
+        hx_zz9000_refused = hx_p96_locked;
+        return AAR_E_INVAL;
+    }
+    for (y = 0; y < rows; y++)
+        memcpy((uint8_t *)dst + y * dst_pitch, (const uint8_t *)src + y * src_pitch, row_bytes);
+    return AAR_OK;
+}
+
+static void hx_canvas_draw(const struct RenderInfo *ri, UWORD sx, UWORD sy,
+                           UWORD dx, UWORD dy, UWORD w, UWORD h)
 {
     uint32_t bpp = hx_bpp((int)ri->RGBFormat), y;
 
-    (void)rp;
     if (!ri->Memory)
-        HX_FAIL("p96WritePixelArray from no memory");
+        HX_FAIL("drawing from no memory");
     if ((uint32_t)dx + w > HX_CANVAS_W || (uint32_t)dy + h > HX_CANVAS_H)
-        HX_FAIL("p96WritePixelArray outside the fake drawing area");
-    hx_pwa_calls++;
-    hx_pwa_last_rgb = (int)ri->RGBFormat;
-    hx_pwa_last_mem = ri->Memory;
+        HX_FAIL("drawing outside the fake drawing area");
     hx_canvas_bpp = bpp;
     for (y = 0; y < h; y++)
         memcpy(hx_canvas + (uint32_t)(dy + y) * HX_CANVAS_W * 4u + (uint32_t)dx * bpp,
                (const uint8_t *)ri->Memory + (uint32_t)(sy + y) * (uint32_t)(UWORD)ri->BytesPerRow +
                    (uint32_t)sx * bpp,
                (uint32_t)w * bpp);
+}
+
+HX_UNUSED static void hx_blt_bitmap_rastport(struct BitMap *bm, UWORD sx, UWORD sy,
+                                             struct RastPort *rp, UWORD dx, UWORD dy,
+                                             UWORD w, UWORD h, ULONG minterm)
+{
+    struct RenderInfo ri = { bm->Planes[0], (WORD)bm->BytesPerRow, 0, (RGBFTYPE)bm->hx_rgb };
+
+    if (hx_p96_locked || hx_blit_pending || minterm != 0xc0u || rp->BitMap != &hx_pub_screen.bm ||
+        bm->hx_rgb != rp->BitMap->hx_rgb || (ULONG)sx + w > bm->hx_width || (ULONG)sy + h > bm->Rows)
+        HX_FAIL("BltBitMapRastPort without unlocked compatible source");
+    hx_canvas_draw(&ri, sx, sy, dx, dy, w, h);
+    hx_blit_pending = bm;
+}
+
+HX_UNUSED static void hx_wait_blit(void)
+{
+    hx_blit_pending = NULL;
+}
+
+HX_UNUSED static void hx_p96_write_pixel_array(struct RenderInfo *ri, UWORD sx, UWORD sy,
+                                               struct RastPort *rp, UWORD dx, UWORD dy,
+                                               UWORD w, UWORD h)
+{
+    (void)rp;
+    if (hx_p96_locked || hx_blit_pending || hx_zz9000_refused)
+        HX_FAIL("p96WritePixelArray before the staged blit was cleaned up");
+    hx_pwa_calls++;
+    hx_pwa_last_rgb = (int)ri->RGBFormat;
+    hx_pwa_last_mem = ri->Memory;
+    hx_canvas_draw(ri, sx, sy, dx, dy, w, h);
 }
 
 HX_UNUSED static void hx_p96_rect_fill(struct RastPort *rp, UWORD x0, UWORD y0, UWORD x1,
@@ -3435,6 +3555,8 @@ HX_UNUSED static UBYTE hx_ciaa_pra = 0xFF;
 HX_UNUSED static aar_core *hx_aar;
 HX_UNUSED static ULONG hx_token_add;       /* added to every token: a platform whose tokens lie elsewhere */
 HX_UNUSED static int hx_token_fail;        /* the next n AARSharedToken calls answer AAR_E_INVAL */
+HX_UNUSED static ULONG hx_token_xor;        /* opaque names, not linear byte offsets */
+HX_UNUSED static ULONG hx_token_fail_span;  /* refuse individual pages, not whole bitmaps */
 
 HX_UNUSED static LONG hx_aar_shared_token(AARHandle *h, const void *p, ULONG n, ULONG *t)
 {
@@ -3444,10 +3566,12 @@ HX_UNUSED static LONG hx_aar_shared_token(AARHandle *h, const void *p, ULONG n, 
         hx_token_fail--;
         return AAR_E_INVAL;
     }
+    if (n == hx_token_fail_span && hx_cur_screen && p != hx_cur_screen->bm.Planes[0])
+        return AAR_E_INVAL;
     rc = aar_core_shared_token(hx_aar, h, p, n, t);
 
     if (rc == AAR_OK)
-        *t += hx_token_add;
+        *t = (*t + hx_token_add) ^ hx_token_xor;
     return rc;
 }
 
@@ -3456,23 +3580,27 @@ HX_UNUSED static LONG hx_aar_set_log_sink(AARHandle *h, void (*sink)(void *, con
     return aar_core_set_log_sink(hx_aar, h, (AARLogSink)(uintptr_t)sink, (ULONG)(uintptr_t)user);
 }
 
-/* AARExt: the reference platform's ZZ9000 table, an older one that ends at
- * lease_pause (the member count is tested by the caller), or none. */
+/* Use the real allocator with a fake board copy; emulate older library tables
+ * by shortening the advertised prefix. */
 HX_UNUSED static const aar_client_ext_zz9000 *hx_aar_ext(void)
 {
-    static aar_client_ext_zz9000 older;
+    static aar_client_ext_zz9000 table;
     const aar_client_ext_zz9000 *ext;
 
     if (hx_surface_ext == 2)
         return NULL;
     ext = (const aar_client_ext_zz9000 *)aar_core_ext(hx_aar, AAR_PLATFORM_ZZ9000,
                                                       AAR_EXT_ZZ9000_CLIENT);
-    if (ext && hx_surface_ext == 1) {
-        older = *ext;
-        older.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
-        return &older;
-    }
-    return ext;
+    if (!ext)
+        return NULL;
+    table = *ext;
+    table.surface_can_copy = hx_surface_can_copy;
+    table.surface_copy = hx_surface_copy;
+    if (hx_surface_ext == 1)
+        table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
+    else if (hx_surface_ext == 3)
+        table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_can_copy);
+    return &table;
 }
 
 /* surface_alloc with a plain pointer: the stub header's APTR is a 32-bit word. */
@@ -3624,6 +3752,8 @@ HX_UNUSED static void hx_reset(void)
     hx_joydat[0] = hx_joydat[1] = 0;
     hx_ciaa_pra = 0xFF;
     hx_token_add = 0;
+    hx_token_xor = 0;
+    hx_token_fail_span = 0;
     hx_ll_present = hx_keymap_present = 1;
     hx_ll_open = hx_keymap_open = 0;
     hx_intuition_version = 47;
@@ -3640,6 +3770,10 @@ HX_UNUSED static void hx_reset(void)
     hx_pub_scanout = 0;
     hx_token_fail = 0;
     hx_bitmaps_live = hx_pointers_live = 0;
+    hx_p96_allocs = hx_p96_frees = hx_zz9000_copy_attempts = 0;
+    hx_p96_locked = hx_blit_pending = hx_zz9000_refused = NULL;
+    hx_zz9000_blitter = hx_zz9000_copy_fail = false;
+    hx_pub_board_mem_base = 0;
     hx_pwa_calls = hx_rectfills = 0;
     hx_pwa_last_rgb = -1;
     hx_pwa_last_mem = NULL;
@@ -3750,7 +3884,6 @@ HX_UNUSED static void hx_reset(void)
 #define X_AAR_GET_MESSAGE(h, m) aar_core_get_message(hx_aar, (h), (m))
 #define X_AAR_EXT() hx_aar_ext()
 #define X_AAR_SURFACE_ALLOC(ext, bytes, handle, mem) hx_surface_alloc((ext), (bytes), (handle), (mem))
-#define X_AAR_SURFACE_FREE(ext, handle) ((ext)->surface_free(handle))
 
 #define X_GET_SYS_TIME(s, tv)                                                                  \
     do {                                                                                       \
@@ -3762,6 +3895,11 @@ HX_UNUSED static void hx_reset(void)
 #define X_P96_OPEN_SCREEN(s, ...) ((void)(s), hx_p96_open_screen(__VA_ARGS__))
 #define X_P96_CLOSE_SCREEN(s, scr) ((void)(s), hx_p96_close_screen(scr))
 #define X_P96_BITMAP_ATTR(s, bm, attr) ((void)(s), hx_p96_bitmap_attr((bm), (attr)))
+#define X_P96_ALLOC_BITMAP(s, w, h, depth, flags, friend, rgb) \
+    ((void)(s), hx_p96_alloc_bitmap((w), (h), (depth), (flags), (friend), (rgb)))
+#define X_P96_FREE_BITMAP(s, bm) ((void)(s), hx_p96_free_bitmap(bm))
+#define X_P96_LOCK_BITMAP(s, bm, ri) ((void)(s), hx_p96_lock_bitmap((bm), (ri)))
+#define X_P96_UNLOCK_BITMAP(s, bm, lock) ((void)(s), hx_p96_unlock_bitmap((bm), (lock)))
 #define X_JOYDAT(port) hx_joydat[(port) ? 1 : 0]
 #define X_CIAA_PRA() hx_ciaa_pra
 #define X_SET_WINDOW_TITLES(win, wt, st) hx_set_window_titles((win), (wt), (st))
@@ -3771,6 +3909,9 @@ HX_UNUSED static void hx_reset(void)
 #define X_GET_PREFS(prefs, size) hx_get_prefs((prefs), (size))
 #define X_ALLOC_BITMAP(w, h, depth, flags, friend) hx_alloc_bitmap((w), (h), (depth), (flags), (friend))
 #define X_FREE_BITMAP(bm) hx_free_bitmap(bm)
+#define X_BLT_BITMAP_RASTPORT(bm, sx, sy, rp, dx, dy, w, h, minterm) \
+    hx_blt_bitmap_rastport((bm), (sx), (sy), (rp), (dx), (dy), (w), (h), (minterm))
+#define X_WAIT_BLIT() hx_wait_blit()
 #define X_GET_VP_MODE_ID(vp) ((void)(vp), hx_pub_mode_id)
 #define X_NEXT_DISPLAY_INFO(id) hx_next_display_info(id)
 #define X_GET_DISPLAY_INFO(buf, size, tag, id) hx_get_display_info((buf), (size), (tag), (id))

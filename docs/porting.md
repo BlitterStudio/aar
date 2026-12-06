@@ -142,6 +142,11 @@ the library and need no change for a new platform. They serve the app's files,
 console, display, input and audio through it, and the network ops when the
 user allows it.
 
+A platform that needs its own stable memory or copy path for the built-in
+Picasso96 display can supply the optional [`surface` hook](aar-serve-api.md#hooks).
+Keep board access in the binding. For a panned bitmap, ask the platform to
+name each page separately: do not add byte offsets to a token.
+
 ## The image rules and `loader/`
 
 An app is a position-independent ELF of one profile. Apply the
