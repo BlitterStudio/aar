@@ -53,22 +53,25 @@ static int read_some(struct reader *r, void *buf, uint32_t bytes, uint32_t *got)
 
     if (r->async_ok) {
         rc = aar_file_read_async(r->fd, buf, bytes, &ticket);
-        if (rc == AAR_E_NOSYS) {
-            static const char note[] =
-                "waveform-worker: no asynchronous reads here; reading synchronously";
-            r->async_ok = 0;
-            aar_log(note, sizeof note - 1u);
-        } else if (rc != AAR_OK) {
-            return rc;
-        } else {
+        if (rc == AAR_OK) {
             /* Collect to the end, on stop too: the buffer is borrowed until then. */
             while ((rc = aar_file_collect(ticket, &status, &n)) == AAR_E_BUSY)
                 aar_sleep_us(500u);
-            if (rc != AAR_OK)
-                return rc;
-            *got = n;
-            return status == AAR_OK && n == 0 ? AAR_E_INVAL : status;
+            if (rc == AAR_OK && status != AAR_E_NOSYS) {
+                *got = n;
+                return status == AAR_OK && n == 0 ? AAR_E_INVAL : status;
+            }
+            if (rc == AAR_OK)
+                rc = status;
         }
+        /* A runtime without the slots answers the submission with AAR_E_NOSYS;
+         * a client without nonblocking file I/O answers the collection. */
+        if (rc != AAR_E_NOSYS)
+            return rc;
+        r->async_ok = 0;
+        static const char note[] =
+            "waveform-worker: no asynchronous reads here; reading synchronously";
+        aar_log(note, sizeof note - 1u);
     }
     rc = aar_file_read(r->fd, buf, bytes, got);
     return rc == AAR_OK && *got == 0 ? AAR_E_INVAL : rc;

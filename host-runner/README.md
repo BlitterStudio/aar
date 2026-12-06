@@ -101,6 +101,7 @@ runner options, or after `--`, are the app's arguments.
 | `--headless` | No visible window. SDL's dummy audio driver, and the offscreen video driver when GL is wanted (see "GL"), else the dummy video driver. |
 | `--no-gl` | Leave the GL group out, as on a host without GL. |
 | `--net` | Allow the network calls. Without it every `aar_net_*` call returns `AAR_E_ACCES`. |
+| `--no-async-files` | Take a ticket for `aar_file_read_async` and `aar_file_write_async` and complete it with `AAR_E_NOSYS`, as a client without nonblocking file I/O does. Use it to test an app's synchronous fallback. |
 | `--frames N` | Set the stop flag after N presented frames. |
 | `--input FILE` | Scripted input events, injected before `aar_main`. |
 | `--audio-null` | Consume PCM on `aar_yield` instead of opening SDL audio. |

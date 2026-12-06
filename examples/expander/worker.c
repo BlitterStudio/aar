@@ -91,11 +91,14 @@ static int read_file(const char *path, uint8_t **data, size_t *bytes)
     return rc;
 }
 
+/* gzip (RFC 1952) by its magic; zlib (RFC 1950) by a valid header: method 8,
+ * a window of at most 32 KiB, and a 16-bit value that is a multiple of 31. */
 static uint32_t get_algorithm(const uint8_t *data)
 {
     if (data[0] == 0x1f && data[1] == 0x8b)
         return AAR_COMPRESS_GZIP;
-    if (data[0] == 0x78 && (data[1] == 0x01 || data[1] == 0x9c || data[1] == 0xda))
+    uint32_t cmf = data[0], flg = data[1];
+    if ((cmf & 0x0fu) == 8u && (cmf >> 4) <= 7u && ((cmf << 8) | flg) % 31u == 0u)
         return AAR_COMPRESS_ZLIB;
     return AAR_COMPRESS_NONE;
 }

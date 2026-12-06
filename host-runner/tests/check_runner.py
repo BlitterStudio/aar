@@ -1148,6 +1148,16 @@ def check_waveform(exe):
                 show(proc)
                 raise SystemExit("Waveform CSV does not match the PCM peaks")
 
+        # A client without nonblocking file I/O completes each transfer with
+        # AAR_E_NOSYS: the worker reads synchronously from then on.
+        proc = run(exe, ["--no-async-files", *args])
+        expect_ok(proc)
+        lines = proc.stdout.decode("ascii").splitlines()
+        note = "waveform-worker: no asynchronous reads here; reading synchronously"
+        if lines[:1] != [note] or lines[1:] != expected:
+            show(proc)
+            raise SystemExit("Waveform did not fall back to synchronous reads when asynchronous ones were declined")
+
         for malformed in (wav(stereo)[:-2], wav(stereo, tag=3)):
             path.write_bytes(malformed)
             proc = run(exe, args)
@@ -1402,9 +1412,13 @@ def check_expander(exe):
         plain = b"AAR expander\n"
         (root / "sample.gz").write_bytes(gzip.compress(plain, mtime=0))
         (root / "sample.z").write_bytes(zlib.compress(plain))
+        # zlib headers of other levels and window sizes are valid streams too.
+        (root / "level4.z").write_bytes(zlib.compress(plain, 4))
+        small_window = zlib.compressobj(6, zlib.DEFLATED, 9)
+        (root / "window.z").write_bytes(small_window.compress(plain) + small_window.flush())
         (root / "plain.bin").write_bytes(plain)
         base = ["--headless", "--no-gl", "--root", tmp, "--", "--check"]
-        for name in ("sample.gz", "sample.z"):
+        for name in ("sample.gz", "sample.z", "level4.z", "window.z"):
             proc = run(exe, [*base, name])
             if proc.returncode != 20 or b"decompressor unavailable (AAR -7)" not in proc.stderr:
                 show(proc)

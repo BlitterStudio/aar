@@ -250,15 +250,36 @@ static int decode(struct image *im, const aar_surface *surface)
     if (surface)
         (void)aar_display_pointer(surface->id, AAR_POINTER_BUSY, NULL);
     uint64_t start = aar_time_us();
-    rc = aar_image_decode(session, im->input, im->file_bytes, IMAGE_EOF, &result);
+    /* Spec 8.6: submit what the decoder left over, then drain with empty
+     * calls, until a call with the end flag consumed all input and reports
+     * no pending output. */
+    const uint8_t *input = im->input;
+    uint32_t left = im->file_bytes;
+    for (unsigned calls = 0;; ++calls) {
+        rc = aar_image_decode(session, input, left, IMAGE_EOF, &result);
+        if (rc != AAR_OK)
+            break;
+        if (result.bytes_consumed > left) {
+            rc = AAR_E_IO;
+            break;
+        }
+        input += result.bytes_consumed;
+        left -= result.bytes_consumed;
+        if (!left && !(result.flags & IMAGE_MORE_OUTPUT))
+            break;
+        if (calls == 4096u) {
+            rc = AAR_E_IO;
+            break;
+        }
+    }
     im->decode_ms = (aar_time_us() - start) / 1000u;
     if (surface)
         (void)aar_display_pointer(surface->id, AAR_POINTER_DEFAULT, NULL);
     int close_rc = aar_image_close(session);
     if (rc != AAR_OK)
         return rc;
-    if (result.image_width != im->width || result.image_height != im->height ||
-        result.bytes_consumed != im->file_bytes || (result.flags & IMAGE_MORE_OUTPUT))
+    if (left || (result.flags & IMAGE_MORE_OUTPUT) ||
+        result.image_width != im->width || result.image_height != im->height)
         return AAR_E_IO;
     return close_rc;
 }
