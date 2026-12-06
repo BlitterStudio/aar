@@ -1181,17 +1181,17 @@ mutant("clut8-in-a-window", "display_window_fallback", SG,
 mutant("surface-token-not-checked", "display_window_fallback", SG,
        ("    if (!claim_live(s) ||\n        claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem, bytes, token)) != AAR_OK) {",
         "    if (!claim_live(s) ||\n        (claim_note(s, X_AAR_SHARED_TOKEN(s->handle, mem, bytes, token)), 0)) {"))
-mutant("surface-calls-of-an-older-table-are-used", "display_window_fallback", SG,
-       ("    if (AAR_CLIENT_EXT_ZZ9000_COVERS(ext, surface_free) && ext->surface_alloc &&\n        ext->surface_free) {",
-        "    if (ext != NULL && ext->surface_alloc && ext->surface_free) {"))
+mutant("surface-calls-of-an-older-table-are-used", "display_window_fallback", "client/serve/aar_serve_zz9000.c",
+       ("    if (!AAR_CLIENT_EXT_ZZ9000_COVERS(ext, surface_free) || !ext->surface_alloc ||",
+        "    if (!ext || !ext->surface_alloc ||"))
 mutant("scaled-flip-draws-unscaled", "display_scale_window", SG,
        ("    if (s->gfx.scaled)\n        write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);",
         "    if (0)\n        write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);"))
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
-       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);\n    update_fit(s);\n",
-        "    adopt_surface(s, &pin, w, h, format);\n    update_fit(s);\n"))
+       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);",
+        "    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);"))
 mutant("failed-resize-drops-the-old-surface", "display_resize", SG,
        ("    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        done->result = AAR_E_NOMEM;",
         "    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        release_surface(s);\n        done->result = AAR_E_NOMEM;"))
@@ -1200,11 +1200,11 @@ mutant("surface-pitch-is-the-unpadded-row", "display_resize", SG,
 mutant("close-keeps-the-surface", "display_window", SG,
        ("    s->gfx.win = NULL;\n    release_surface(s);\n", "    s->gfx.win = NULL;\n"))
 mutant("surface-kept-with-a-lost-claim", "display_surface_revoked", SG,
-       ("    free_stable(s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);\n    s->gfx.surf_mem = NULL;",
-        "    if (claim_live(s))\n        free_stable(s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);\n    s->gfx.surf_mem = NULL;"))
+       ("    free_stable(s, s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);\n    s->gfx.surf_mem = NULL;",
+        "    if (claim_live(s))\n        free_stable(s, s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);\n    s->gfx.surf_mem = NULL;"))
 mutant("scanout-named-without-the-platform-surface", "display_window_surface", SG,
-       ("    scan = s->gfx.surf_handle ? (s->gfx.win ? s->gfx.pub :\n                                 (s->gfx.scaled ? s->gfx.screen : NULL)) : NULL;",
-        "    scan = s->gfx.win ? s->gfx.pub : (s->gfx.scaled ? s->gfx.screen : NULL);"))
+       ("    scan = s->surfaces->report_scanout && s->gfx.surf_handle",
+        "    scan = s->surfaces->report_scanout"))
 mutant("new-size-not-reported", "display_scale_window", SG,
        ("    if (s->gfx.caps & AAR_DISPCAP_RESIZE)\n        push_event(s, AAR_EV_RESIZE, 0, (int16_t)iw, (int16_t)ih, 0);",
         "    if (0)\n        push_event(s, AAR_EV_RESIZE, 0, (int16_t)iw, (int16_t)ih, 0);"))
