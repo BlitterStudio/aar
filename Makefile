@@ -1,10 +1,10 @@
-# Builds every template through mk/aar.mk, the include a third party uses, for
+# Builds apps through mk/aar.mk, the include a third party uses, for
 # profile A32 and, when its toolchain is installed, profile A64. Set
 # AAR_SYSROOT_A32 and AAR_SYSROOT_A64 to the outputs of build_pic_newlib.sh and
 # build_pic_libstdcxx.sh (the SDK image sets them). The freestanding template
 # builds with AAR_FREESTANDING=1 and needs no sysroot.
 #
-#   make                build every template for every available profile
+#   make                build templates, examples and payloads for all available profiles
 #   make check          build, run aar-check on every ELF, run the tests
 #   make check-runtime  run libaar, the C++ template and the conformance payloads
 #                       under qemu (needs qemu and Linux cross gcc)
@@ -58,6 +58,19 @@ cxx_hello_SRCS := templates/cxx_hello.cpp
 cxx_hello_noexc_SRCS := templates/cxx_hello.cpp
 cxx_hello_noexc_CXX_EXCEPTIONS := 0
 
+notes_SRCS := examples/notes/notes.c
+breakout_SRCS := examples/breakout/breakout.c
+waveform-worker_SRCS := examples/waveform/worker.c
+sysinfo_SRCS := examples/sysinfo/sysinfo.c
+filecopy_SRCS := examples/filecopy/filecopy.c
+nettail_SRCS := examples/nettail/nettail.c
+snake_SRCS := examples/sdlport/main.c examples/sdlport/game.c examples/sdlport/platform_aar.c
+imageview_SRCS := examples/imageview/imageview.c
+player_SRCS := examples/player/player.c
+expander-worker_SRCS := examples/expander/worker.c
+glscene_SRCS := examples/glscene/glscene.c
+fire_SRCS := examples/fire/fire.c
+
 # The conformance payloads (conformance/): apps that judge one area of the
 # standard from the inside, built per profile as build/<profile>/conf_<area>.elf.
 # There is no list to edit: an area is a file conformance/payloads/conf_<area>.c,
@@ -76,7 +89,8 @@ $(foreach a,$(CONF_AREAS),$(if $(wildcard $(CONF_DIR)/conf_$(a).ldlibs),$(eval c
 $(foreach a,$(CONF_AREAS),$(if $(wildcard $(CONF_DIR)/conf_$(a).freestanding),$(eval conf_$(a)_FREESTANDING := 1)))
 
 TEMPLATES := hello pixels fault tone echo console membench isolate spin svcbench memhog svcprobe mgl-conformance filter freestanding fpenv ringflood cxx_hello
-CHECK_APPS := $(TEMPLATES) sbrk_smoke cxx_hello_noexc $(CONF_APPS)
+EXAMPLES := notes breakout waveform-worker sysinfo filecopy nettail snake imageview player expander-worker glscene fire
+CHECK_APPS := $(TEMPLATES) $(EXAMPLES) sbrk_smoke cxx_hello_noexc $(CONF_APPS)
 
 # One target pair per profile and app: build-<profile>-<app> and
 # check-<profile>-<app> (build, then aar-check).
@@ -98,7 +112,7 @@ check-$(1)-$(2):
 endef
 $(foreach p,$(PROFILES),$(foreach a,$(CHECK_APPS),$(eval $(call APP_RULES,$(p),$(a)))))
 
-BUILD_TARGETS := $(foreach p,$(PROFILES),$(foreach a,$(TEMPLATES) $(CONF_APPS),build-$(p)-$(a)))
+BUILD_TARGETS := $(foreach p,$(PROFILES),$(foreach a,$(TEMPLATES) $(EXAMPLES) $(CONF_APPS),build-$(p)-$(a)))
 CHECK_TARGETS := $(foreach p,$(PROFILES),$(foreach a,$(CHECK_APPS),check-$(p)-$(a)))
 EXPECT_TARGETS := $(foreach p,$(PROFILES),expect-note-$(p))
 FP_TARGETS := $(foreach p,$(PROFILES),check-fp-codegen-$(p))

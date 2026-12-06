@@ -127,6 +127,21 @@ aar_host_executable(conshort SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tests/conshort.
 aar_host_executable(mailbox SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tests/mailbox.c)
 aar_host_executable(api06 SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tests/api06.c)
 
+set(AAR_EXAMPLE_DIR ${AAR_ROOT}/examples)
+aar_host_executable(notes SOURCES ${AAR_EXAMPLE_DIR}/notes/notes.c)
+aar_host_executable(breakout SOURCES ${AAR_EXAMPLE_DIR}/breakout/breakout.c)
+aar_host_executable(waveform-worker SOURCES ${AAR_EXAMPLE_DIR}/waveform/worker.c)
+aar_host_executable(sysinfo SOURCES ${AAR_EXAMPLE_DIR}/sysinfo/sysinfo.c)
+aar_host_executable(filecopy SOURCES ${AAR_EXAMPLE_DIR}/filecopy/filecopy.c)
+aar_host_executable(nettail SOURCES ${AAR_EXAMPLE_DIR}/nettail/nettail.c)
+aar_host_executable(snake SOURCES ${AAR_EXAMPLE_DIR}/sdlport/main.c
+  ${AAR_EXAMPLE_DIR}/sdlport/game.c ${AAR_EXAMPLE_DIR}/sdlport/platform_aar.c)
+aar_host_executable(imageview SOURCES ${AAR_EXAMPLE_DIR}/imageview/imageview.c)
+aar_host_executable(player SOURCES ${AAR_EXAMPLE_DIR}/player/player.c)
+aar_host_executable(expander-worker SOURCES ${AAR_EXAMPLE_DIR}/expander/worker.c)
+aar_host_executable(glscene SOURCES ${AAR_EXAMPLE_DIR}/glscene/glscene.c)
+aar_host_executable(fire SOURCES ${AAR_EXAMPLE_DIR}/fire/fire.c)
+
 # Conformance payloads (conformance/payloads) that make sense on the host. The
 # host runner is the reference for app semantics (spec 11.1): the core group
 # must pass. A test that needs a client or a platform prints "SKIP host: ..."
@@ -254,6 +269,20 @@ if(BUILD_TESTING)
   aar_host_test(hello)
   aar_host_test(console)
   aar_host_test(filter)
+  aar_host_test(notes)
+  aar_host_test(waveform EXE waveform-worker)
+  aar_host_test(sysinfo)
+  aar_host_test(filecopy)
+  aar_host_test(nettail)
+  aar_host_test(snake)
+  aar_host_test(imageview)
+  aar_host_test(player)
+  aar_host_test(expander EXE expander-worker)
+  aar_host_test(breakout)
+  aar_host_test(fire)
+  # Needs a GL context; exits 77 where the host has none.
+  aar_host_test(glscene)
+  set_tests_properties(glscene PROPERTIES SKIP_RETURN_CODE 77)
   aar_host_test(freestanding)
   aar_host_test(ringflood)
   aar_host_test(echo)

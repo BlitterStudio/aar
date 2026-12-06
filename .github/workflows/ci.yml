@@ -291,6 +291,17 @@ jobs:
           SDL_AUDIODRIVER: dummy
           AAR_TEST_REQUIRE_GL: "1"
         run: ctest --test-dir build-aar-host --output-on-failure
+      # Snake's SDL2 backend is a plain SDL2 program: the same game core that
+      # the AAR host runner tests above. The demo line does not depend on the
+      # backend, so both builds must print it.
+      - name: Build and run Snake with SDL2
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          cmake -S examples/sdlport -B build-snake-sdl
+          cmake --build build-snake-sdl --parallel
+          build-snake-sdl/snake --demo | grep -x 'snake score=2 length=5 steps=360'
 
   # Pushes ghcr.io/blitterstudio/aar-sdk on a v* tag and on a manual run only,
   # after every check passed. It is the only job that can write packages.

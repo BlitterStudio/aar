@@ -8,8 +8,8 @@ import struct
 import subprocess
 import sys
 import tempfile
-
 import threading
+from pathlib import Path
 
 def run(exe, args, *, input_bytes=None, env=None, cwd=None, timeout=30):
     merged = os.environ.copy()
@@ -1081,12 +1081,390 @@ def check_api06_window(exe):
                 raise SystemExit(f"api06 {' '.join(mode)} in a window: exit {proc.returncode}")
 
 
+def check_notes(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        document = root / "notes.txt"
+        script = root / "input.txt"
+        document.write_bytes(b"")
+
+        def edit(*events):
+            script.write_text("\n".join(events) + "\n", encoding="ascii")
+            proc = run(exe, ["--headless", "--no-gl", "--root", tmp, "--frames", "1",
+                             "--input", str(script), "--", document.name])
+            expect_ok(proc)
+            return proc
+
+        def save_as(path):
+            return ["key down 0x52", *(f"text {ord(ch)}" for ch in path), "key down 0x44"]
+
+        edit("text 65", "key down 0x51", *save_as("copy.txt"))
+        if document.read_bytes() != b"A" or (root / "copy.txt").read_bytes() != b"A":
+            raise SystemExit("Notes did not save the edit and the Save As copy")
+
+        occupied = root / "occupied.txt"
+        occupied.write_bytes(b"keep this document\n")
+        edit("text 66", *save_as(occupied.name))
+        if document.read_bytes() != b"A" or occupied.read_bytes() != b"keep this document\n":
+            raise SystemExit("Notes overwrote a file during a refused Save As")
+
+        document.chmod(0o400)
+        try:
+            refused = edit("text 67", "key down 0x51")
+            if document.read_bytes() != b"A" or b"access denied or file protected" not in refused.stdout:
+                raise SystemExit("Notes did not refuse to save a protected document")
+        finally:
+            document.chmod(0o600)
+
+
+def check_waveform(exe):
+    def chunk(name, data):
+        return name + struct.pack("<I", len(data)) + data + b"\0" * (len(data) % 2)
+
+    def wav(frames, tag=1):
+        channels = len(frames[0])
+        block_bytes = 2 * channels
+        fmt = struct.pack("<HHIIHH", tag, channels, 8000, 8000 * block_bytes, block_bytes, 16)
+        samples = b"".join(struct.pack("<" + "h" * channels, *frame) for frame in frames)
+        return chunk(b"RIFF", b"WAVE" + chunk(b"JUNK", b"xyz") + chunk(b"fmt ", fmt) +
+                     chunk(b"data", samples))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "input.wav"
+        args = ["--headless", "--no-gl", "--root", tmp, "--", "--csv", path.name]
+        stereo = [(100 + 11 * i, (-1 if i % 3 else 1) * (400 + 17 * i)) for i in range(1031)]
+        for frames in ([(1234,)], stereo):
+            path.write_bytes(wav(frames))
+            proc = run(exe, args)
+            expect_ok(proc)
+            columns = min(len(frames), 512)
+            expected = ["min,max"]
+            for col in range(columns):
+                group = frames[col * len(frames) // columns:(col + 1) * len(frames) // columns]
+                samples = [v for frame in group for v in frame]
+                expected.append(f"{min(samples)},{max(samples)}")
+            if proc.stdout.decode("ascii").splitlines() != expected:
+                show(proc)
+                raise SystemExit("Waveform CSV does not match the PCM peaks")
+
+        for malformed in (wav(stereo)[:-2], wav(stereo, tag=3)):
+            path.write_bytes(malformed)
+            proc = run(exe, args)
+            if proc.returncode != 10 or proc.stdout:
+                show(proc)
+                raise SystemExit("Waveform exported an invalid WAV")
+
+        path.write_bytes(wav(stereo))
+        stop = root / "stop.txt"
+        stop.write_text("stop\n", encoding="ascii")
+        proc = run(exe, ["--input", str(stop), *args])
+        if proc.returncode != 5 or proc.stdout:
+            show(proc)
+            raise SystemExit("Waveform did not honour stop before exporting")
+
+        # Stop after MAP, one READY and END, before the receiver acknowledges.
+        path.write_bytes(wav([(1234,)]))
+        stop.write_text('"unrelated"\n' * 3 + "stop\n", encoding="ascii")
+        messages = root / "messages.txt"
+        proc = run(exe, ["--headless", "--no-gl", "--root", tmp, "--msg-script", str(stop),
+                         "--msg-out", str(messages), "--", path.name])
+        packets = [struct.unpack(">8I", bytes.fromhex(line))
+                   for line in messages.read_text(encoding="ascii").splitlines()]
+        if proc.returncode != 5 or len(packets) != 3:
+            show(proc)
+            raise SystemExit("Waveform did not retire on stop after its final message")
+        magic, token = 0x57415631, packets[0][2]
+        if packets != [
+            (magic, 1, token, 1, 8000, 1, 1, 0),  # MAP
+            (magic, 2, token, 1, 0, 0, 0, 0),     # READY
+            (magic, 3, token, 0, 0, 0, 0, 0),     # END
+        ]:
+            raise SystemExit(f"Waveform sent invalid progress messages: {packets!r}")
+
+
+def check_sysinfo(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "sub").mkdir()
+        (root / "sample.txt").write_bytes(b"test")
+        proc = run(exe, ["--headless", "--no-gl", "--root", tmp, "--", "--text", "SYSINFO_PROBE"],
+                   env={"TZ": "UTC0", "SYSINFO_PROBE": "demo"})
+        expect_ok(proc)
+        lines = proc.stdout.decode("utf-8", "replace").splitlines()
+        for wanted in ("Platform", "Display", "Locale", "Clock", "Files",
+                       'ENV:"SYSINFO_PROBE" = "demo"', '[DIR] "sub"', '"sample.txt"',
+                       "Monotonic clock:", "Volume free:", "UTC time:"):
+            if not any(wanted in line for line in lines):
+                show(proc)
+                raise SystemExit(f"sysinfo report lacks {wanted!r}")
+        proc = run(exe, ["--headless", "--no-gl", "--root", tmp, "--frames", "2", "--",
+                         "--text", "NOSUCH"])
+        expect_ok(proc)
+        if b'ENV:"NOSUCH" = unknown' not in proc.stdout:
+            show(proc)
+            raise SystemExit("sysinfo did not report an undefined variable")
+
+
+def check_filecopy(exe):
+    stamp = 1577926800
+    data = bytes((i * 7 + 3) & 255 for i in range(300 * 1024))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "source.bin"
+        source.write_bytes(data)
+        os.chmod(source, 0o700)
+        os.utime(source, (stamp, stamp))
+        held = root / "held.bin"
+        held.write_bytes(b"original\n")
+
+        def copy(*args, more=()):
+            return run(exe, ["--headless", "--no-gl", "--root", tmp, *more, "--", *args])
+
+        def same(path):
+            st = path.stat()
+            return path.read_bytes() == data and int(st.st_mtime) == stamp and st.st_mode & 0o600 == 0o600
+
+        expect_ok(copy("source.bin", "copy.bin"))
+        if not same(root / "copy.bin"):
+            raise SystemExit("filecopy did not copy the bytes, the date and the protection")
+        proc = copy("source.bin", "held.bin")
+        if proc.returncode != 10 or held.read_bytes() != b"original\n":
+            show(proc)
+            raise SystemExit("filecopy replaced an existing target without REPLACE")
+        expect_ok(copy("source.bin", "inbox/"))
+        if not same(root / "inbox" / "source.bin"):
+            raise SystemExit("filecopy did not create the destination folder")
+        proc = copy("source.bin", "inbox")
+        if proc.returncode != 10:
+            show(proc)
+            raise SystemExit("filecopy accepted a destination that already holds the file")
+        expect_ok(copy("source.bin", "held.bin", "REPLACE"))
+        if not same(held):
+            raise SystemExit("filecopy did not replace the target with REPLACE")
+        esc = root / "esc.input"
+        esc.write_text("key down 0x45\n", encoding="ascii")
+        proc = copy("source.bin", "partial.bin", more=["--input", str(esc)])
+        if proc.returncode != 5 or (root / "partial.bin").exists():
+            show(proc)
+            raise SystemExit("filecopy did not cancel and remove the partial copy")
+        proc = copy("source.bin", "held.bin", "REPLACE", more=["--input", str(esc)])
+        left = sorted(p.name for p in root.iterdir())
+        if proc.returncode != 5 or not same(held) or left != ["copy.bin", "esc.input", "held.bin", "inbox", "source.bin"]:
+            show(proc)
+            raise SystemExit(f"filecopy left the replaced target or a temporary behind: {left}")
+
+
+def check_nettail(exe):
+    import signal
+    import socket
+    import time
+
+    wire = b"one\nsplit" + b" line\r\n" + b"x" * 256 + b"\ntail"
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    port = server.getsockname()[1]
+
+    def serve():
+        for _ in range(2):
+            conn, _ = server.accept()
+            with conn:
+                try:
+                    conn.sendall(wire[:9])
+                    time.sleep(0.15)
+                    conn.sendall(wire[9:])
+                except OSError:
+                    pass
+        server.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    proc = run(exe, ["--net", "--", "--console", f"localhost:{port}"])
+    expect_ok(proc)
+    got = [line.rstrip("\r") for line in proc.stdout.decode("ascii", "replace").splitlines()]
+    if got[:3] != ["one", "split line", "x" * 256] or got[3:] != ["tail"]:
+        show(proc)
+        raise SystemExit(f"nettail did not rebuild the sent lines: {got[:4]!r}")
+    proc = run(exe, ["--headless", "--net", "--frames", "2", "--", f"127.0.0.1:{port}"])
+    if proc.returncode != 5:
+        show(proc)
+        raise SystemExit("nettail window mode did not reach its frame limit")
+    proc = run(exe, ["--", "--console", f"127.0.0.1:{port}"])
+    if proc.returncode != 20 or b"NET" not in proc.stderr:
+        show(proc)
+        raise SystemExit("nettail did not explain the missing network permission")
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    udp_port = probe.getsockname()[1]
+    probe.close()
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    listener = subprocess.Popen([exe, "--net", "--", "--udp", "--console", str(udp_port)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        time.sleep(1.0)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.sendto(b"udp one\nudp two", ("127.0.0.1", udp_port))
+        time.sleep(0.5)
+    finally:
+        listener.send_signal(signal.SIGINT)
+        out, err = listener.communicate(timeout=30)
+    if listener.returncode != 5 or b"127.0.0.1:" not in out or b"udp one" not in out or b"udp two" not in out:
+        show(subprocess.CompletedProcess([exe], listener.returncode, out, err))
+        raise SystemExit("nettail did not receive the datagram or did not stop cleanly")
+
+
+def check_snake(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        dump = os.path.join(tmp, "snake.pcm")
+        proc = run(exe, ["--headless", "--no-gl", "--audio-null", "--audio-dump", dump, "--", "--demo"])
+        expect_ok(proc)
+        if b"snake score=2 length=5 steps=360" not in proc.stdout:
+            show(proc)
+            raise SystemExit("snake demo did not play the scripted game")
+        pcm = Path(dump).read_bytes()
+        if len(pcm) != 5511 * 4 or not any(pcm):
+            raise SystemExit(f"snake demo sound has {len(pcm)} bytes")
+
+
+def test_png(path, width, height):
+    import struct
+    import zlib
+
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xffffffff)
+
+    rows = b"".join(b"\0" + bytes(v for x in range(width) for v in (x * 4 % 256, y * 8 % 256, 128, 255))
+                    for y in range(height))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def check_imageview(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        picture = root / "smile.png"
+        test_png(picture, 64, 32)
+        (root / "notes.txt").write_bytes(b"not a picture")
+        base = ["--headless", "--no-gl", "--root", tmp, "--"]
+        proc = run(exe, [*base, "--check", "smile.png"])
+        out = proc.stdout.decode("utf-8", "replace")
+        if (proc.returncode != 20 or f"format PNG 64x32 {picture.stat().st_size} bytes" not in out
+                or b"decoder unavailable (AAR -7)" not in proc.stderr):
+            show(proc)
+            raise SystemExit("imageview --check did not report the header and the missing decoder")
+        proc = run(exe, [*base, "--check", "notes.txt"])
+        if proc.returncode != 10:
+            show(proc)
+            raise SystemExit("imageview accepted a file that is not an image")
+        proc = run(exe, [*base, "smile.png"])
+        if proc.returncode != 20 or b"decoder" not in proc.stderr:
+            show(proc)
+            raise SystemExit("imageview window mode did not explain the missing decoder")
+
+
+def check_player(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "song.flac").write_bytes(b"fLaC" + bytes(100))
+        (root / "song.bin").write_bytes(b"nope")
+        base = ["--headless", "--no-gl", "--root", tmp, "--"]
+        proc = run(exe, [*base, "--check", "song.flac"])
+        if proc.returncode != 20 or b"codec FLAC" not in proc.stdout or b"decoder unavailable (AAR -7)" not in proc.stderr:
+            show(proc)
+            raise SystemExit("player --check did not name the codec and the missing decoder")
+        proc = run(exe, [*base, "--check", "song.bin"])
+        if proc.returncode != 10:
+            show(proc)
+            raise SystemExit("player accepted an unrecognized file")
+
+
+def check_glscene(exe):
+    proc = run(exe, ["--headless", "--", "--check"])
+    if proc.returncode == 77:
+        gl_missing(proc, "glscene")
+    expect_ok(proc)
+    if b"glscene: frames=3 error=0" not in proc.stdout:
+        show(proc)
+        raise SystemExit("glscene did not render three frames without a GL error")
+    proc = run(exe, ["--headless", "--frames", "4"])
+    if proc.returncode != 5 or b"flips=4" not in proc.stderr:
+        show(proc)
+        raise SystemExit("glscene did not present its frames")
+
+
+def check_expander(exe):
+    import gzip
+    import zlib
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        plain = b"AAR expander\n"
+        (root / "sample.gz").write_bytes(gzip.compress(plain, mtime=0))
+        (root / "sample.z").write_bytes(zlib.compress(plain))
+        (root / "plain.bin").write_bytes(plain)
+        base = ["--headless", "--no-gl", "--root", tmp, "--", "--check"]
+        for name in ("sample.gz", "sample.z"):
+            proc = run(exe, [*base, name])
+            if proc.returncode != 20 or b"decompressor unavailable (AAR -7)" not in proc.stderr:
+                show(proc)
+                raise SystemExit(f"expander-worker did not report the missing decompressor for {name}")
+        proc = run(exe, [*base, "plain.bin"])
+        if proc.returncode != 10:
+            show(proc)
+            raise SystemExit("expander-worker accepted a file that is not compressed")
+
+
+def check_breakout(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        front = Path(tmp) / "breakout.bin"
+        proc = run(exe, ["--headless", "--no-gl", "--frames", "4", "--dump-front", str(front)])
+        if proc.returncode != 5 or not front.exists() or front.stat().st_size != 320 * 240 * 4:
+            show(proc)
+            raise SystemExit("breakout did not present its frames")
+        frame = front.read_bytes()
+        colors = {frame[i:i + 4] for i in range(0, len(frame), 16)}
+        if len(colors) < 4:
+            raise SystemExit(f"breakout frame shows {len(colors)} colours only")
+        script = Path(tmp) / "input.txt"
+        script.write_text("key down 0x45\n", encoding="ascii")
+        proc = run(exe, ["--headless", "--no-gl", "--input", str(script)])
+        expect_ok(proc)
+
+
+def check_fire(exe):
+    proc = run(exe, ["--headless", "--no-gl", "--", "--check"])
+    expect_ok(proc)
+    if b"fire: layout " not in proc.stdout or b"palette set 109 colours" not in proc.stdout:
+        show(proc)
+        raise SystemExit("fire --check did not report its layout and palette")
+    with tempfile.TemporaryDirectory() as tmp:
+        front = Path(tmp) / "fire.bin"
+        proc = run(exe, ["--headless", "--no-gl", "--frames", "3", "--dump-front", str(front)])
+        if proc.returncode != 5 or not front.exists() or front.stat().st_size != 320 * 240:
+            show(proc)
+            raise SystemExit("fire did not present its frames")
+        frame = front.read_bytes()
+        low = sum(frame[200 * 320:240 * 320])
+        high = sum(frame[:40 * 320])
+        if not low > 4 * high > 0:
+            raise SystemExit(f"fire frame is not burning at the bottom: low={low} high={high}")
+        script = Path(tmp) / "input.txt"
+        script.write_text("key down 0x4d\nkey down 0x40\nkey down 0x45\n", encoding="ascii")
+        proc = run(exe, ["--headless", "--no-gl", "--input", str(script)])
+        expect_ok(proc)
+
+
 CHECKS = {
+    "breakout": check_breakout,
+    "fire": check_fire,
     "ringflood": check_ringflood,
     "freestanding": check_freestanding,
     "hello": check_hello,
     "console": check_console,
     "filter": check_filter,
+    "notes": check_notes,
+    "waveform": check_waveform,
     "echo": check_echo,
     "pixels": check_pixels,
     "tone": check_tone,
@@ -1106,6 +1484,14 @@ CHECKS = {
     "glconf": check_glconf,
     "glpixels": check_glpixels,
     "constop": check_constop,
+    "sysinfo": check_sysinfo,
+    "filecopy": check_filecopy,
+    "nettail": check_nettail,
+    "snake": check_snake,
+    "imageview": check_imageview,
+    "player": check_player,
+    "glscene": check_glscene,
+    "expander": check_expander,
     "pixelsstop": check_pixelsstop,
     "msgwaitstop": check_msgwaitstop,
     "msgwaitidle": check_msgwaitidle,
