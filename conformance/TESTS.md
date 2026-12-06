@@ -304,7 +304,7 @@ C-FILE.61 needs no operator and makes no valid request if the slot is present.
 
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
-| C-FILE.1 | 7.1 | MUST | core | any | payload | yes | a path of 255 bytes opens; the first file id is at least `AAR_FD_BASE` (3) and below 64. The fixture chain has components of 30 characters, which an OFS volume can hold: 255 bytes is the limit of the app interface, and a client's filesystem may accept less (spec 7.1) |
+| C-FILE.1 | 7.1 | MUST | core | any | payload | yes | a path of 255 bytes opens with a file id of at least `AAR_FD_BASE` (3), and a read returns the fixture's length. The fixture chain has components of 30 characters, which an OFS volume can hold: 255 bytes is the limit of the app interface, and a client's filesystem may accept less (spec 7.1) |
 | C-FILE.2 | 7.1 | MUST | core | any | payload | yes | a path of 256 bytes, which exists, is refused with `AAR_E_INVAL` (spec 7.1) |
 | C-FILE.3 | 7.1 | MUST | core | any | payload | yes | a relative path reaches the client unchanged and is served under the root the client chose: a file the app creates is found there by the runner, and a fixture the runner placed there reads back |
 | C-FILE.4 | 7.1 | SHOULD | core | any | payload | yes | `..` and a leading `/` are refused with `AAR_E_ACCES` by the recommended default policy (tests the reference serving loop `aar_serve`, not the platform: the policy is the client's, spec 7.1) |

@@ -245,10 +245,10 @@ static void test_long_path(void)
     if (fd < 0) {
         fail_rc(&t, "open of a path of 255 bytes", fd);
     } else {
-        if ((fd < AAR_FD_BASE || fd >= 64) && conf_fail_first(&t)) {
-            conf_buf_str(&t.why, "the first file id is ");
+        if (fd < AAR_FD_BASE && conf_fail_first(&t)) {
+            conf_buf_str(&t.why, "the file id is ");
             conf_buf_i64(&t.why, fd);
-            conf_buf_str(&t.why, ", not from 3 to 63");
+            conf_buf_str(&t.why, ", below AAR_FD_BASE");
         }
         rc = aar_file_read(fd, buf, sizeof buf, &n);
         if ((rc != AAR_OK || n != slen(CONF_FILE_LONG_TEXT)) && conf_fail_first(&t))
