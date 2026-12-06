@@ -369,7 +369,7 @@ indexes for `arg` and the `AAR_R_*` indexes for `out` of each op, in
 
 ### AARDebugInfo
 
-The command, stop signal or reply of [AARDebug](#aardebug) (36 bytes).
+The command, stop status or reply of [AARDebug](#aardebug) (40 bytes).
 
 | Offset | Field | Meaning |
 |---|---|---|
@@ -382,6 +382,7 @@ The command, stop signal or reply of [AARDebug](#aardebug) (36 bytes).
 | 24 | `result` | runtime status (`AAR_OK` or `AAR_E_*`), returned when collecting |
 | 28 | `bytes` | buffer capacity in, number copied out, when collecting |
 | 32 | `data` | caller's buffer, can be NULL for a reply without data |
+| 36 | `caps` | `AAR_DBG_CAP_*` mask, returned when polling without a sequence |
 
 ### AARU64
 
@@ -975,9 +976,12 @@ channel version the library supports.
   payload. The reply remains available until the next command is submitted.
   `AAR_E_NOSPC` leaves the reply and the caller's fields unchanged; retry
   with a larger buffer.
-- To poll the stop signal or check for platform support, set both `op`
-  and `sequence` to 0. On `AAR_OK`, only `signal` is updated. It is the
-  GDB signal number at a stop, or 0 while running or detached.
+- To poll the stop signal and capabilities, set both `op` and `sequence` to
+  0. On `AAR_OK`, `signal` is the GDB signal number at a stop, or 0 while
+  running or detached. `caps` is the capability mask. Read it after collecting
+  the successful initial `AAR_DBG_HALT` reply. `AAR_DBG_CAP_BREAK` enables
+  ordinary ARM breakpoints; `AAR_DBG_CAP_STEP` enables single-instruction
+  stepping. With neither bit set, the app can be inspected and continued.
 
 The call does not wait for the runtime or keep a pointer to `info` or its
 buffer. Poll from the serving loop and keep checking `AARStatus` for app
@@ -987,10 +991,10 @@ so poll the stop signal separately for the next stop.
 `AAR_DBG_READ_REGS` returns `AAR_DBG_A32_REG_BYTES` bytes in little-endian
 register order as described in `<aar/debug.h>`. `AAR_DBG_READ_MEM` uses
 `address` and `arg`, with `arg` from 1 to `AAR_DBG_DATA_MAX` bytes, and
-returns exactly those bytes. Breakpoints use `address` and `arg`, where
-`arg` is the instruction size (2 or 4). Register, memory and breakpoint
-operations require a stop. `AAR_DBG_DETACH` clears breakpoints and resumes
-the app without debug mode.
+returns exactly those bytes. Breakpoints use a word-aligned `address` and
+ARM kind 4 in `arg`. Register, memory and breakpoint operations require a
+stop. `AAR_DBG_DETACH` clears breakpoints and resumes the app without debug
+mode.
 
 An invalid `info`, a nonzero submit sequence, an invalid read length, or a
 NULL `data` for a reply that fits but needs a buffer gives `AAR_E_INVAL`.

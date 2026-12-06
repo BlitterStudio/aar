@@ -192,7 +192,9 @@ static void gdb_step(void)
     }
     if (gdb.peer < 0) {
         struct sockaddr_in remote = {0};
-        struct aar_gdb_target target = { .ctx = aar_handle, .command = gdb_command };
+        struct aar_gdb_target target = {
+            .ctx = aar_handle, .command = gdb_command, .caps = status.caps
+        };
         ULONG nonblocking = 1;
         LONG len = sizeof(remote);
         LONG fd;

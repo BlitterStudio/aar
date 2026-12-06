@@ -153,7 +153,7 @@ static unsigned long failures;
 #define OFF_REQ_RESERVED 88
 #define SIZE_REQ 96
 
-/* struct AARDebugInfo, 36 bytes. */
+/* struct AARDebugInfo, 40 bytes. */
 #define OFF_DBG_SIZE 0
 #define OFF_DBG_OP 4
 #define OFF_DBG_SEQUENCE 8
@@ -163,7 +163,8 @@ static unsigned long failures;
 #define OFF_DBG_RESULT 24
 #define OFF_DBG_BYTES 28
 #define OFF_DBG_DATA 32
-#define SIZE_DBG 36
+#define OFF_DBG_CAPS 36
+#define SIZE_DBG 40
 
 /* The ZZ9000 structures. */
 #define OFF_LIST_SIZE 0
@@ -357,6 +358,7 @@ static void test_layouts(void)
         F(struct AARDebugInfo, result, OFF_DBG_RESULT),
         F(struct AARDebugInfo, bytes, OFF_DBG_BYTES),
         F(struct AARDebugInfo, data, OFF_DBG_DATA),
+        F(struct AARDebugInfo, caps, OFF_DBG_CAPS),
     };
     static const struct field list[] = {
         F(AARZZ9000List, size, OFF_LIST_SIZE),

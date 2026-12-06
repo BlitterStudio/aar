@@ -292,6 +292,15 @@ Version 1 defines the A32 register snapshot in little-endian target order:
 The command and result words are big-endian. A zero version means the
 runtime does not support live debugging.
 
+The client acquires after reading the supported `AAR_CB_DBG_VERSION`.
+`AAR_CB_DBG_CAPS` is a big-endian word at `0x614` and starts at zero.
+The runtime sets it before publishing the reply to the first successful
+`AAR_DBG_HALT` and keeps it stable until detach or app end. Bit 0
+(`AAR_DBG_CAP_BREAK`) enables ordinary ARM breakpoints (GDB `Z0`/`z0` with
+kind 4); the runtime can implement them in hardware. Bit 1
+(`AAR_DBG_CAP_STEP`) enables single-instruction stepping. A version 1 runtime
+with a zero mask supports inspection and continue.
+
 The client uses the owner-checked [`AARDebug`](aar-client-api.md#aardebug)
 call. A zero stop signal means no debug stop. A nonzero signal means the
 runtime has a stable user context and has stopped scheduling that app.

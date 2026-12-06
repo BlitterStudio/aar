@@ -1087,7 +1087,7 @@ function with a third of the samples held the pc about a third of the run. A cli
 of its own does the same with `AAR_TAG_PROFILE_HZ` and `AARReadProfile`
 ([client API](aar-client-api.md#aarreadprofile)).
 
-### Live inspection with GDB
+### Live debugging with GDB
 
 Start the A32 app with [`aar-run GDB=<port>`](../client/run/README.md#live-gdb).
 On the development machine, load the same ELF with debug information and
@@ -1103,8 +1103,9 @@ arm-none-eabi-gdb app.elf
 ```
 
 GDB gets the ELF's relocation offset from aar-run. The debug stop exposes
-only this app's registers and readable memory. Breakpoints and single-step
-require runtime support and are not available on the ZZ9000 port.
+only this app's registers and readable memory. If the runtime supports
+breakpoints and single-step, use `break aar_main`, `continue` and `stepi`.
+See [Live GDB](../client/run/README.md#live-gdb) for ZZ9000 requirements.
 
 `aar_log` lines arrive at the client; platform sinks may have separate rate
 limits (see [C-CON.10](../conformance/TESTS.md#c-con-console-and-log-section-72-104)).

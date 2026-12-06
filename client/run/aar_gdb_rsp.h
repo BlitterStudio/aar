@@ -21,14 +21,14 @@ struct aar_gdb_target {
      * CPSR, d0..d31, FPSCR in little-endian order (328 bytes, no FPA slots).
      * For READ_MEM, address is an app VA and *len is the requested capacity
      * (1..AAR_DBG_DATA_MAX). Both reads set *len to the bytes actually read.
-     * Other ops take NULL data and len. Breakpoint ops take an app VA and the
-     * GDB kind in arg (2 Thumb, 3 Thumb-2, 4 ARM); otherwise arg is zero.
+     * Other ops take NULL data and len. Breakpoint ops take a word-aligned
+     * app VA and GDB kind 4 in arg; otherwise arg is zero.
      * Address is zero when not used. HALT, CONTINUE and STEP accept the action;
      * the corresponding stop or exit is reported separately. The callback
      * must enforce the selected app's address space and permissions. */
     int (*command)(void *ctx, unsigned op, uint32_t address, uint32_t arg,
                    uint8_t *data, size_t *len);
-    unsigned can_step; /* advertise vCont;s only when the target supports step */
+    uint32_t caps; /* AAR_DBG_CAP_* from the runtime */
 };
 
 /* Caller-owned storage. Treat all fields as private. */

@@ -46,9 +46,9 @@ static int command(void *ctx, unsigned op, uint32_t address, uint32_t arg,
     return AAR_OK;
 }
 
-static void init(struct fixture *f, unsigned can_step)
+static void init(struct fixture *f, uint32_t caps)
 {
-    struct aar_gdb_target target = { f, command, can_step };
+    struct aar_gdb_target target = { f, command, caps };
     memset(f, 0, sizeof(*f));
     aar_gdb_rsp_init(&f->rsp, &target, 0xffffe000u);
 }
@@ -189,7 +189,7 @@ static void test_framing(void)
     no_output(&f);
     send_bytes(&f, wire, packet(wire, big, sizeof(big) - 1));
     ack_byte(&f, '+');
-    expect_response(&f, "PacketSize=400;qXfer:features:read+");
+    expect_response(&f, "PacketSize=400;qXfer:features:read+;vContSupported+");
     send_text(&f, "+");
 
     /* Inputs may contain NUL or a raw Ctrl-C as packet data. */
@@ -212,7 +212,8 @@ static void test_queries(void)
     exchange(&f, "?", "T02thread:1;");
     exchange(&f, "qOffsets", "Text=ffffe000;Data=ffffe000;Bss=ffffe000");
     exchange(&f, "qSupportedNot", "");
-    exchange(&f, "qSupported:multiprocess+;xmlRegisters=arm", "PacketSize=400;qXfer:features:read+");
+    exchange(&f, "qSupported:multiprocess+;xmlRegisters=arm",
+             "PacketSize=400;qXfer:features:read+;vContSupported+");
     exchange(&f, "QStartNoAckMode", "");
     exchange(&f, "qC", "QC1");
     exchange(&f, "qfThreadInfo", "m1");
@@ -313,6 +314,13 @@ static void test_breakpoints(void)
     struct fixture f;
 
     init(&f, 0);
+    exchange(&f, "Z0,1004,4", "E07");
+    exchange(&f, "z0,1004,4", "E07");
+    assert(f.calls[AAR_DBG_BREAK_ADD] == 0 && f.calls[AAR_DBG_BREAK_REMOVE] == 0);
+
+    init(&f, AAR_DBG_CAP_BREAK);
+    exchange(&f, "qSupported:swbreak+;hwbreak+;vContSupported+",
+             "PacketSize=400;qXfer:features:read+;vContSupported+");
     send_packet(&f, "Z0,1004,4");
     ack_byte(&f, '+');
     expect_response(&f, "OK");
@@ -333,17 +341,15 @@ static void test_breakpoints(void)
     assert(f.calls[AAR_DBG_BREAK_ADD] == 2);
     exchange(&f, "z0,1004,4", "OK");
     assert(f.last_op == AAR_DBG_BREAK_REMOVE);
-    exchange(&f, "Z1,2000,2", "OK");
-    assert(f.last_op == AAR_DBG_BREAK_ADD && f.address == 0x2000 && f.arg == 2);
-    exchange(&f, "z1,2000,2", "OK");
-    assert(f.last_op == AAR_DBG_BREAK_REMOVE && f.arg == 2);
-    exchange(&f, "Z0,1002,3", "OK");
-    assert(f.arg == 3);
+    exchange(&f, "Z1,2000,4", "");
+    exchange(&f, "z1,2000,4", "");
     exchange(&f, "Z2,1004,4", "");
     exchange(&f, "Z0,1004,0", "E02");
-    exchange(&f, "Z1,100000000,4", "E02");
-    exchange(&f, "Z0,fffffffe,3", "E02");
-    assert(f.calls[AAR_DBG_BREAK_ADD] == 4 && f.calls[AAR_DBG_BREAK_REMOVE] == 2);
+    exchange(&f, "Z0,1004,2", "E02");
+    exchange(&f, "Z0,1004,3", "E02");
+    exchange(&f, "Z0,1002,4", "E02");
+    exchange(&f, "Z0,100000000,4", "E02");
+    assert(f.calls[AAR_DBG_BREAK_ADD] == 2 && f.calls[AAR_DBG_BREAK_REMOVE] == 1);
     f.result = AAR_E_NOSYS;
     exchange(&f, "Z0,1004,4", "E07");
 }
@@ -354,14 +360,18 @@ static void test_run_control(void)
     static const uint8_t ctrl_c[] = { 3, 3 };
     static const uint8_t framed[] = { '$', 'X', 3, '#', '5', 'b' };
 
-    init(&f, 0);
-    exchange(&f, "vCont?", "vCont;c");
-    f.result = AAR_E_NOSYS;
+    init(&f, AAR_DBG_CAP_BREAK);
+    exchange(&f, "vCont?", "vCont;c;C");
+    exchange(&f, "s", "E07");
     exchange(&f, "vCont;s", "E07");
+    assert(!aar_gdb_rsp_running(&f.rsp) && f.calls[AAR_DBG_STEP] == 0);
 
-    init(&f, 1);
-    exchange(&f, "vCont?", "vCont;c;s");
+    init(&f, AAR_DBG_CAP_STEP);
+    exchange(&f, "vCont?", "vCont;c;C;s;S");
+    exchange(&f, "Z0,1004,4", "E07");
     exchange(&f, "vCont;s:2", "E02");
+    exchange(&f, "vCont;s:1;", "E02");
+    exchange(&f, "vCont;S05:1;c", "E07");
     exchange(&f, "c1234", "E02");
     f.result = AAR_E_BUSY;
     exchange(&f, "s", "E04");
@@ -390,13 +400,13 @@ static void test_run_control(void)
     send_text(&f, "+");
     exchange(&f, "?", "T02thread:1;");
 
-    send_packet(&f, "vCont;s:1");
+    send_packet(&f, "vCont;s:1;c");
     assert(f.calls[AAR_DBG_STEP] == 2 && aar_gdb_rsp_running(&f.rsp));
     aar_gdb_rsp_stop(&f.rsp, 5); /* event may arrive before the request ACK is sent */
     ack_byte(&f, '+');
     expect_response(&f, "T05thread:1;");
     send_text(&f, "+");
-    send_packet(&f, "vCont;c");
+    send_packet(&f, "vCont;C00:-1");
     ack_byte(&f, '+');
     no_output(&f);
     aar_gdb_rsp_exit(&f.rsp, 0xab);

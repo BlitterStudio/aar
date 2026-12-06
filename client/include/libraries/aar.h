@@ -250,6 +250,7 @@ struct AARDebugInfo {
     LONG  result;             /* 24 runtime result, out when collecting a reply */
     ULONG bytes;              /* 28 collection buffer capacity in, byte count out */
     APTR  data;               /* 32 collection buffer, in */
+    ULONG caps;               /* 36 AAR_DBG_CAP_* mask, out when polling */
 };
 
 /* AARServiceReq.reply_flags for a DISPLAY_FLIP completion: the client has
@@ -328,7 +329,7 @@ AAR_STATIC_ASSERT(sizeof(AARMessage) == 32, "AARMessage size");
 AAR_STATIC_ASSERT(sizeof(struct AARSharedMap) == 32, "AARSharedMap size");
 AAR_STATIC_ASSERT(sizeof(AARServiceReq) == 96, "AARServiceReq size");
 AAR_STATIC_ASSERT(offsetof(AARServiceReq, ptr) == 84, "AARServiceReq.ptr");
-AAR_STATIC_ASSERT(sizeof(struct AARDebugInfo) == 36, "AARDebugInfo size");
+AAR_STATIC_ASSERT(sizeof(struct AARDebugInfo) == 40, "AARDebugInfo size");
 
 #ifdef __cplusplus
 }

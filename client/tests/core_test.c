@@ -2748,7 +2748,7 @@ static void test_debug(void)
 {
     static uint8_t out[AAR_DBG_DATA_MAX + 2u];
     static const uint8_t image[4] = { 1, 2, 3, 4 };
-    struct AARDebugInfo poll = { .size = sizeof(poll), .signal = 99u };
+    struct AARDebugInfo poll = { .size = sizeof(poll), .signal = 99u, .caps = 99u };
     struct AARDebugInfo submit = { .size = sizeof(submit), .op = AAR_DBG_HALT };
     struct AARDebugInfo reply = { .size = sizeof(reply), .result = 99, .signal = 99u };
     volatile uint8_t *cb;
@@ -2759,7 +2759,7 @@ static void test_debug(void)
     h = open1(1);
     slot = slot_of(h);
     cb = refplat_cb(slot);
-    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_NOSYS && poll.signal == 99u);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_E_NOSYS && poll.signal == 99u && poll.caps == 99u);
     CHECK(aar_core_debug(&core, h, &submit) == AAR_E_NOSYS && submit.sequence == 0u);
     aar_put_be32(cb + AAR_CB_DBG_VERSION, AAR_DBG_VERSION_A32 + 1u);
     CHECK(aar_core_debug(&core, h, &poll) == AAR_E_NOSYS);
@@ -2771,7 +2771,7 @@ static void test_debug(void)
     poll.size--;
     CHECK(aar_core_debug(&core, h, &poll) == AAR_E_INVAL && poll.signal == 99u);
     poll.size++;
-    CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 0u);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 0u && poll.caps == 0u);
 
     /* A loaded application can be halted before starting. A busy doorbell
      * must not undo the command or make the owner wait. */
@@ -2793,10 +2793,13 @@ static void test_debug(void)
     CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 5u);
     debug_reply(cb, reply.sequence, AAR_OK, 1u);
     CHECK(aar_core_debug(&core, h, &reply) == AAR_E_IO);
+    aar_put_be32(cb + AAR_CB_DBG_CAPS, AAR_DBG_CAP_BREAK | AAR_DBG_CAP_STEP);
     debug_reply(cb, reply.sequence, AAR_OK, 0u);
     CHECK(aar_core_debug(&core, h, &reply) == AAR_OK);
     CHECK(reply.result == AAR_OK && reply.bytes == 0u && reply.signal == 5u);
     CHECK(aar_core_start(&core, h, NULL, 0) == AAR_OK);
+    CHECK(aar_core_debug(&core, h, &poll) == AAR_OK && poll.signal == 5u &&
+          poll.caps == (AAR_DBG_CAP_BREAK | AAR_DBG_CAP_STEP));
 
     /* The current reply remains readable until a different command is posted. */
     submit.op = AAR_DBG_READ_MEM;

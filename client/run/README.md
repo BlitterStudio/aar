@@ -373,7 +373,11 @@ The debugger can inspect the selected app's registers and readable memory
 while it is stopped. Other app instances are unaffected. `continue` lets it
 run; GDB's Ctrl-C interrupts it. Detach or a closed connection resumes the
 app and closes the listener. If the launcher cannot detach, it stops the app.
-The ZZ9000 port does not yet support breakpoints or single-step over GDB.
+When the ZZ9000 firmware can use the Cortex-A9 debug monitor, `break` sets
+an instruction breakpoint without changing the app's code, and `stepi`
+steps one A32 instruction. A step into a client-served call stops on
+return to the app; the call can wait for its normal reply. Without the
+monitor, register and memory inspection still work.
 
 ### Faults and stalls
 

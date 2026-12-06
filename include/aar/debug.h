@@ -9,12 +9,16 @@
 
 /* The port publishes VERSION after initializing its side of the channel.
  * Zero means no debugger. The other words are big-endian aligned stores. */
+/* CAPS starts at zero. The runtime sets it before publishing the reply to
+ * the first successful HALT and keeps it stable until detach or app end.
+ * A version 1 runtime with zero CAPS supports inspection and continue only. */
 #define AAR_DBG_VERSION_A32    1u
 #define AAR_CB_DBG_VERSION     0x600u
 #define AAR_CB_DBG_STOP        0x604u /* GDB signal, 0 while running or detached */
 #define AAR_CB_DBG_REPLY       0x608u /* sequence of last completed command */
 #define AAR_CB_DBG_RESULT      0x60cu /* int32 AAR_OK or AAR_E_* */
 #define AAR_CB_DBG_BYTES       0x610u /* number of response bytes */
+#define AAR_CB_DBG_CAPS        0x614u /* AAR_DBG_CAP_*; see below */
 #define AAR_CB_DBG_COMMAND     0x640u /* client sequence, nonzero */
 #define AAR_CB_DBG_OP          0x644u
 #define AAR_CB_DBG_ADDRESS     0x648u /* A32 app virtual address */
@@ -22,6 +26,9 @@
 #define AAR_CB_DBG_DATA        0x680u /* platform writes byte payload here */
 #define AAR_DBG_DATA_MAX       512u
 #define AAR_DBG_A32_REG_BYTES  328u
+
+#define AAR_DBG_CAP_BREAK      (1u << 0) /* GDB Z0/z0, ARM kind 4 */
+#define AAR_DBG_CAP_STEP       (1u << 1) /* single ARM instruction step */
 
 /* One command at a time. Client writes OP, ADDRESS and ARG, then publishes
  * COMMAND after a release barrier. Runtime acquires COMMAND, takes its
@@ -36,7 +43,7 @@
 #define AAR_DBG_DETACH        4u /* clear breakpoints, drop debug mode and resume */
 #define AAR_DBG_READ_REGS     5u /* r0..r15, CPSR, d0..d31, FPSCR; little-endian */
 #define AAR_DBG_READ_MEM      6u /* read ARG bytes at ADDRESS into DATA */
-#define AAR_DBG_BREAK_ADD     7u /* ARG 2: Thumb, 3: Thumb-2, 4: ARM */
+#define AAR_DBG_BREAK_ADD     7u /* ARG 4: ARM instruction at aligned ADDRESS */
 #define AAR_DBG_BREAK_REMOVE  8u /* same ADDRESS and ARG as BREAK_ADD */
 
 /* STOP may change independently of the reply sequence. Nonzero means the

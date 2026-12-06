@@ -178,13 +178,66 @@ static int action(struct aar_gdb_rsp *r, unsigned op, uint32_t addr, uint32_t ar
     return r->target.command(r->target.ctx, op, addr, arg, NULL, NULL);
 }
 
-static void resume(struct aar_gdb_rsp *r, uint8_t mode)
+static void resume_reply(struct aar_gdb_rsp *r, const uint8_t *p, const uint8_t *end,
+                         int vcont)
 {
-    int rc = action(r, mode == 's' ? AAR_DBG_STEP : AAR_DBG_CONTINUE, 0, 0);
-    if (rc == AAR_OK)
-        r->state = RUNNING;
-    else
-        error_reply(r, rc);
+    unsigned op = 0;
+    int signal = 0;
+
+    while (p != end) {
+        const uint8_t *next = vcont ? memchr(p, ';', (size_t)(end - p)) : NULL;
+        const uint8_t *limit = next ? next : end;
+        uint8_t mode = *p++;
+        int sig = 0, match = 1;
+
+        if (mode == 'C' || mode == 'S') {
+            int hi, lo;
+
+            if (limit - p < 2 || (hi = hex_digit(p[0])) < 0 ||
+                (lo = hex_digit(p[1])) < 0)
+                goto invalid;
+            sig = (hi << 4) | lo;
+            p += 2;
+        } else if (mode != 'c' && mode != 's') {
+            goto invalid;
+        }
+        if (p != limit) {
+            uint32_t thread;
+
+            if (!vcont || *p++ != ':')
+                goto invalid; /* no arbitrary PC writes */
+            if (limit - p == 2 && p[0] == '-' && p[1] == '1')
+                p = limit;
+            else if (!parse_u32(&p, limit, &thread) || p != limit || thread == 0)
+                goto invalid;
+            else
+                match = thread == 1;
+        }
+        /* GDB can send "vCont;s:1;c". Use the first action for our sole thread. */
+        if (match && !op) {
+            op = mode == 's' || mode == 'S' ? AAR_DBG_STEP : AAR_DBG_CONTINUE;
+            signal = sig;
+        }
+        if (!next)
+            break;
+        p = next + 1;
+        if (p == end)
+            goto invalid;
+    }
+
+    if (op) {
+        int rc = signal || (op == AAR_DBG_STEP && !(r->target.caps & AAR_DBG_CAP_STEP))
+               ? AAR_E_NOSYS : action(r, op, 0, 0);
+
+        if (rc == AAR_OK)
+            r->state = RUNNING;
+        else
+            error_reply(r, rc);
+        return;
+    }
+
+invalid:
+    error_reply(r, AAR_E_INVAL);
 }
 
 static void regs_reply(struct aar_gdb_rsp *r, const uint8_t *p, const uint8_t *end,
@@ -253,12 +306,14 @@ static void break_reply(struct aar_gdb_rsp *r, const uint8_t *p, const uint8_t *
     uint32_t addr, kind;
     unsigned op = p[0] == 'Z' ? AAR_DBG_BREAK_ADD : AAR_DBG_BREAK_REMOVE;
 
-    if (end - p < 2 || (p[1] != '0' && p[1] != '1')) {
-        frame(r, 0); /* no watchpoints or other breakpoint types */
+    if (end - p < 2 || p[1] != '0') {
+        frame(r, 0); /* no Z1 hardware breakpoints or watchpoints */
     } else if (end - p < 3 || p[2] != ',' ||
-               !parse_pair(p + 3, end, &addr, &kind) || kind < 2 || kind > 4 ||
-               (kind == 2 ? 2u : 4u) > UINT32_MAX - addr) {
+               !parse_pair(p + 3, end, &addr, &kind) || kind != 4 ||
+               (addr & 3u) != 0u) {
         error_reply(r, AAR_E_INVAL);
+    } else if (!(r->target.caps & AAR_DBG_CAP_BREAK)) {
+        error_reply(r, AAR_E_NOSYS);
     } else {
         status_reply(r, action(r, op, addr, kind));
     }
@@ -312,7 +367,7 @@ static void query_reply(struct aar_gdb_rsp *r, const uint8_t *p, size_t len)
     if (equals(p, len, "qSupported") || starts_with(p, len, "qSupported:")) {
         out = put_text(out, "PacketSize=");
         out = put_u32(out, AAR_GDB_PACKET_MAX);
-        out = put_text(out, ";qXfer:features:read+");
+        out = put_text(out, ";qXfer:features:read+;vContSupported+");
     } else if (starts_with(p, len, features)) {
         feature_reply(r, p + sizeof(features) - 1, p + len);
         return;
@@ -374,22 +429,19 @@ static void dispatch(struct aar_gdb_rsp *r)
         return;
     case 'c':
     case 's':
-        if (len == 1)
-            resume(r, p[0]);
-        else
-            error_reply(r, AAR_E_INVAL); /* no arbitrary PC writes */
+    case 'C':
+    case 'S':
+        resume_reply(r, p, end, 0);
         return;
     case 'v':
         if (equals(p, len, "vCont?")) {
-            text_reply(r, r->target.can_step ? "vCont;c;s" : "vCont;c");
+            text_reply(r, r->target.caps & AAR_DBG_CAP_STEP
+                          ? "vCont;c;C;s;S" : "vCont;c;C");
             return;
         }
-        if (len < 7 || !starts_with(p, len, "vCont;") || (p[6] != 'c' && p[6] != 's'))
+        if (len <= 6 || !starts_with(p, len, "vCont;"))
             break;
-        if (len == 7 || (p[7] == ':' && is_thread(p + 8, end, 0)))
-            resume(r, p[6]);
-        else
-            error_reply(r, AAR_E_INVAL);
+        resume_reply(r, p + 6, end, 1);
         return;
     case 'Z':
     case 'z':

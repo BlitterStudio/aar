@@ -1717,13 +1717,16 @@ int aar_core_debug(aar_core *c, AARHandle *h, struct AARDebugInfo *info)
     } else if (aar_get_be32(cb + AAR_CB_DBG_VERSION) != AAR_DBG_VERSION_A32) {
         rc = AAR_E_NOSYS;
     } else {
+        /* Acquire the runtime's initial publication before reading its words. */
         aar_barrier_run(ops_of(h)->barrier_acquire);
         if (info->op != 0u)
             rc = debug_post(h, cb, info);
         else if (info->sequence != 0u)
             rc = debug_collect(h, cb, info);
-        else
+        else {
             info->signal = aar_get_be32(cb + AAR_CB_DBG_STOP);
+            info->caps = aar_get_be32(cb + AAR_CB_DBG_CAPS);
+        }
     }
     leave(h);
     return rc;
