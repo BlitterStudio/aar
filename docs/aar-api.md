@@ -19,8 +19,8 @@ shipped baseline; this draft accepts only API 0.6.
 
 ## How an app reaches the runtime
 
-An app is a position-independent ARM ELF in profile A32 or A64. It talks to
-its runtime through one function table, `aar_api`, and through nothing else.
+An app is a position-independent ARM ELF in profile A32 or A64. Its only
+interface to the runtime is the `aar_api` function table.
 The runtime passes the table pointer to the entry point (`r0` on A32, `x0` on
 A64), and crt0 stores it in `aar_api_ptr` before it runs the init arrays and
 calls `aar_main`.
@@ -86,9 +86,9 @@ table slot.
         ((api)->version & 0xFFFFu) >= (uint32_t)(minor))
 ```
 
-True when the table names a runtime of this major and at least `minor`. It is
-a convenience for a code path that needs a whole release. A single call is
-still gated by `AAR_API_COVERS`, and an app must not gate on `version` alone.
+True when the table names a runtime of this major and at least `minor`. Use
+`AAR_API_COVERS` for each call a code path needs, even when it also checks
+the version.
 
 ### AAR_GL_COVERS
 
@@ -98,9 +98,9 @@ still gated by `AAR_API_COVERS`, and an app must not gate on `version` alone.
         (uint32_t)(offsetof(aar_gl, field) + sizeof((gl)->field)))
 ```
 
-The same test for `aar_gl`. The `AAR_GL_VERSION_V0` fields end at
-`Build2DMipmaps`; the array and client-state fields need this test. A `gl*`
-wrapper whose field is past `gl->size`, or is NULL, is a no-op or returns 0.
+The same test for `aar_gl`. Check it for every field after `Build2DMipmaps`,
+the last field of `AAR_GL_VERSION_V0`. A `gl*` wrapper whose field is past
+`gl->size`, or is NULL, is a no-op or returns 0.
 
 ### AAR_EXT_ZZ9000_COVERS
 
@@ -154,7 +154,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_IO
 
-`-1`. The operation failed; a control block or queue is corrupt; a transfer ended early; or stop cancelled a parked call. For display failures in the reference client, see the [aar-run manual](../client/run/README.md#console-and-audio-routes).
+`-1`. The operation failed, a control block or queue is corrupt, a transfer ended early, or a stop request ended a parked call.
 
 ### AAR_E_INVAL
 
@@ -166,7 +166,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_BUSY
 
-`-4`. The queue is full (`aar_msg_send`), a resource is in use (the app's one display is already open, no audio stream is free), or a flip is still pending. It never means that another app is running: any number of apps may run at once.
+`-4`. The queue is full (`aar_msg_send`), a resource is in use (the app's one display is already open, no audio stream is free), or a flip is still pending. A platform can run several apps at once, subject to its admission limits.
 
 ### AAR_E_NOENT
 
@@ -182,7 +182,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_TIMEDOUT
 
-`-8`. A file or directory call waited 30 seconds for the client (native requesters have no timeout). The runtime retires that request before returning, so a late reply cannot satisfy a later call, and the file or list id is not reused for the rest of the app's life. `aar_msg_wait` also returns it when its timeout passes with no message queued. A network call returns it when a connect reaches its send timeout (`AAR_SO_SNDTIMEO_MS`) or the connection attempt times out, and `aar_net_resolve` returns it for a temporary name service failure. The runtime sets no 30 second limit on network calls.
+`-8`. A file or directory service request waited 30 seconds for the client. A late reply cannot satisfy a later call, and the affected file or list id is not reused for the rest of the app's life. The timeout does not release the request's staging storage (spec section 9.6). `aar_msg_wait` and `aar_display_wait_vblank` also return this code when their timeouts pass. A connect returns it when the send timeout (`AAR_SO_SNDTIMEO_MS`) or connection timeout expires; `aar_net_resolve` returns it for a temporary name service failure. Native requesters have no timeout, and the runtime sets no 30-second limit on network calls.
 
 ### AAR_E_FAULT
 
@@ -202,7 +202,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_PROFILE
 
-`-13`. The image's profile, or its note, is not acceptable on this platform. Returned by the load, never by a table call. The probe (`AARProbeFile`, `AARProbeMemory`) never returns it: it reports the profile and the launcher compares it with the platform's.
+`-13`. The loader cannot run the image's profile, or the note's profile does not match the ELF class. The probe reports the profile of a valid image so the launcher can compare it with the platform's. The probe reports a mismatched note profile as `AAR_E_INVAL`.
 
 ### AAR_E_NOGROUP
 
@@ -274,8 +274,8 @@ Returned by probe and load, not by app table calls. An unknown note format
 
 ### Admission refusal reasons
 
-Reported with `AAR_E_NORESOURCE`. A refused open leaves nothing allocated. CPU
-load is not an admission resource: apps slow down, they are not refused.
+Reported with `AAR_E_NORESOURCE`. A refused open leaves nothing allocated.
+CPU load can slow apps down and never causes an admission refusal.
 
 ### AAR_REASON_NONE
 
@@ -681,8 +681,8 @@ image, its stack and its heap, each in whole `heap_granule` units. The heap that
 `aar_heap_range` reports is therefore smaller than `committed`. A successful
 `aar_heap_grow` of `n` bytes raises `committed` by `n`, and a successful
 `aar_heap_shrink` lowers it by the bytes returned. `limit` is the effective
-limit after the client's cap. It caps `committed` as a whole, so the image, the
-stack and `min_heap_mib` count against it at load. The platform's own cap need
+limit after the client's cap. The image, stack and `min_heap_mib` all count
+against it at load. The platform's own cap need
 not equal its pool. `pool_free` is the memory the platform could give this app
 now. It can be smaller than `limit - committed`. A grow fails with `AAR_E_NOMEM`
 when either bound is used up. The values are a snapshot. Another app may grow
@@ -1395,7 +1395,7 @@ For an ordinary message hand-off, the writer publishes its data before
 sending the message, and the reader acquires the data after receiving it.
 An app can also register a shared progress word for the client to poll as
 payload becomes ready. See the [developer guide](aar-developer-guide.md#shared-buffers)
-for examples and [spec 4.3](../spec/aar.md#visibility-rules-publish-and-acquire)
+for examples and [spec 4.3](../spec/aar.md#43-visibility-rules-publish-and-acquire)
 for the ordering and granule rules.
 
 Each app has a shared limit (`aar_info.shared_limit`, default
@@ -1441,9 +1441,9 @@ int aar_shared_free(void *p);
 
 Releases a shared buffer. `p` is the `ptr` of an `aar_shared`. A pointer that is
 not the base of a live block is `AAR_E_INVAL`. The quota returns at once. If
-the app has given the client the token, wait for the client to acknowledge
-[retirement](aar-developer-guide.md#retiring-a-buffer-while-the-app-runs) before
-calling `aar_shared_free`. Remaining blocks are released on exit, fault,
+the app has made the token available to the client, stop announcing it and
+wait for the client to acknowledge [retirement](../spec/aar.md#95-shared-buffers-on-the-client)
+before calling `aar_shared_free`. Remaining blocks are released on exit, fault,
 runtime restart and reset. Gate: `AAR_API_COVERS(api, shared_free)`. Missing
 slot: `AAR_E_NOSYS`. Minimum minor: 5.
 
@@ -2662,8 +2662,8 @@ Minimum minor: 6.
 int aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries, uint32_t count);
 ```
 
-Installs the whole native menu strip on the open surface, replacing any
-previous strip. `count == 0` removes it; pass NULL for `entries`. If a request
+Installs or replaces the native menu strip on the open surface.
+`count == 0` removes it; pass NULL for `entries`. If a request
 fails while the app is running, the previous strip stays in place. The runtime
 copies the description before returning. Each title starts a group with at
 least one item. Submenus are not supported. Item IDs must be unique in the
@@ -2945,8 +2945,9 @@ Minimum minor: 6.
 Requires `AAR_GROUP_AUDIO`. One PCM stream is open per app. The app requests a
 rate and a channel count; the runtime grants a supported pair and writes it
 into the `aar_audio` that `aar_audio_open` fills. A platform must support 22050
-Hz stereo, and may grant 44100 and 48000 Hz. Other combinations are
-`AAR_E_INVAL`. The route is the client's decision. A platform with the audio
+Hz stereo, and may grant 44100 and 48000 Hz. The granted rate can differ from
+the request. Requests for other combinations return `AAR_E_INVAL`. The route
+is the client's decision. A platform with the audio
 group must provide the `AHI` route (the client reads the PCM with
 `AARAudioRead`); the route `PLATFORM`, the platform's own mixer, is optional,
 and a platform without it answers `AAR_E_NOSYS` at `aar_audio_open`. Only a few
@@ -2974,9 +2975,8 @@ rate. The non-cacheable ring holds 8192 frames at 22050 Hz and 16384 frames at
 44100 or 48000 Hz. Two streams can be open across all apps. On the card route,
 48000 Hz needs no rate conversion. Either lower rate uses one of the fabric's
 two converter slots; the open returns `AAR_E_BUSY` if neither slot is free.
-On the [`AUDIO=AHI` route](../client/run/README.md#console-and-audio-routes),
-aar-run passes the granted rate to `ahi.device`, which resamples to its unit's
-mode as needed.
+On the [`AUDIO=AHI` route](aar-serve-api.md#ahi-audio), the serving loop passes
+the granted rate to `ahi.device`, which resamples to its unit's mode as needed.
 
 ### aar_audio_close
 
@@ -3786,10 +3786,9 @@ meaning of the name; only what differs is noted. Minimum minor: 5 for the
 entries up to `glUnlockArrays`, and 6 for `glClearDepth` through `glPopAttrib`.
 The ten entries from `glVertexPointer` through `glUnlockArrays` are
 `AAR_GL_VERSION_ARRAYS`; the 51 entries through `glPopAttrib` are
-`AAR_GL_VERSION_11`. Both need the `AAR_GL_COVERS` test. The four optional
-entries after `PopAttrib` are also detected by size and non-NULL pointer,
-not by a new version. A platform whose renderer lacks a feature leaves its
-field NULL.
+`AAR_GL_VERSION_11`. Use `AAR_GL_COVERS` and check for a non-NULL pointer
+before relying on a slot in either set or in the four optional slots after
+`PopAttrib`. Those four slots do not change the version number.
 
 The portable bind does not promise a stencil buffer. `glGetIntegerv(GL_STENCIL_BITS)`
 reports its depth, 0 for none, and without one the stencil calls have no effect.
@@ -4877,9 +4876,11 @@ void glBitmap(int32_t width, int32_t height, float xorig, float yorig,
 Draws the set bits at the current valid raster position minus the origin,
 using the raster colour and current bitmap unpack state. Then advances the
 position by `(xmove, ymove)`. With zero width or height, a NULL bitmap is
-valid: the call only advances the position. A clipped raster position does
-neither. A display list captures the bitmap and its unpack interpretation at
-the call, not at playback. Optional version 2 tail.
+valid: the call only advances the position. An invalid raster position
+suppresses drawing and advance. Display list compilation saves the bitmap and
+its unpack interpretation. Replay uses them with the current raster position
+and colour. Invalid input ranges and unsupported fragment state are reported
+as for [`glDrawPixels`](#gldrawpixels). Optional version 2 tail.
 
 ### glDrawPixels
 
@@ -4893,7 +4894,10 @@ pixel unpack state. Supported pairs are `GL_RGBA`/`GL_UNSIGNED_BYTE`,
 `GL_LUMINANCE`/`GL_UNSIGNED_BYTE` (grey with alpha 1), and
 `GL_DEPTH_COMPONENT`/`GL_UNSIGNED_SHORT`. Use depth testing with `GL_ALWAYS`,
 depth writes enabled and colour writes masked off for a depth-only upload.
-See [spec §8.5](../spec/aar.md#85-gl-aar_group_gl) for platform-specific
+An isolated runtime reports an invalid input range as `GL_INVALID_VALUE`
+without drawing or faulting the app. A renderer reports unsupported
+fragment-state combinations as `GL_INVALID_OPERATION`. See
+[spec section 8.5](../spec/aar.md#85-gl-aar_group_gl) for the ZZ9000's
 fixed-function restrictions. Optional version 2 tail.
 
 ### glIsList

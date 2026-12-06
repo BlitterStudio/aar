@@ -48,7 +48,7 @@ It does not define a sandbox against hostile apps (the user chooses what to run)
 - Client-side structures (`AARInfo`, `AARStatusInfo`, `AAREvent`, ...) use the AmigaOS m68k layout: big-endian, `LONG`/`ULONG` fields, 4-byte multiples, pointers as 32-bit `APTR`. Every such structure begins with a `size` field and only grows at the end.
 - Shared buffers are plain bytes. The runtime and the library never swap bytes. Multi-byte values that the app and the client exchange through a shared buffer or a message are defined by their protocol. The app header provides `aar_bswap16/32/64` helpers. The reference tests store their shared counters big-endian so the 68k reads them as native longs.
 - Any structure that is read or written by the host or stored in a shared buffer MUST use fixed-width integers, explicit padding and no pointers. In-process structures (app and runtime in the same address space) MAY contain pointers.
-- The control block and queue entries of the transport (section 10) are big-endian words, like the ZZ9000 mailbox payloads and window words, so the 68k reads them as native longs; the ARM side uses the byte-reversing accessors `aar_get_be16/32/64` and `aar_put_be16/32/64`. A 64-bit value is two words, high word first. Message bytes inside an entry are opaque and never swapped. The audio ring buffer is the one exception: it is little-endian, because the app, the runtime and the S16LE samples are (8.4).
+- The control block and queue entry fields (section 10) are big-endian, so the 68k reads them as native longs. The ARM side uses the byte-reversing accessors `aar_get_be16/32/64` and `aar_put_be16/32/64`. A 64-bit value is two words, high word first. The transport does not swap the bytes of a message, stack snapshot or debugger payload. The audio ring header and S16LE samples are little-endian (8.4).
 - Sizes that can exceed 4 GiB are `uint64_t`. Per-call transfer lengths are `uint32_t` and are bounded by the platform (see `AARInfo`).
 
 ## 2. Profiles and what an app file declares
@@ -182,7 +182,7 @@ Rules:
 The structures are defined in `aar/app.h`, which is authoritative (reference: [`docs/aar-api.md`](../docs/aar-api.md), "Types"). Three rules hold for all of them. They use fixed-width integers only (plain `int` appears only in the signatures of table calls, as a return code or exit status). Every fixed-width field has the same offset on A32 and A64. Where a structure carries pointers they come last, at an offset that is a multiple of 8, so no padding differs. The header's `_Static_assert`s check both data models. What the spec adds beyond the header:
 
 - `aar_info` (88 bytes). `shared_used` includes the runtime's own service buffers (4.2). `msg_capacity` is at least 32 and is 63 on the default queue (section 6). `max_files` counts open files and, separately, lists. `stall_limit_ms` is at least 10000. `cpu_features` uses the `AAR_CPU_A32_*` or `AAR_CPU_A64_*` bits of 8.7. It does not report the argument limits; the client library does (`AARInfo`).
-- `aar_heap_info` (24 bytes): `committed`, `limit` (after the client's cap) and `pool_free` (a snapshot), all `uint64_t`. `committed` is all the private memory the app holds: its image, its stack and its heap, each in whole `heap_granule` units. `limit` caps `committed` as a whole, so the image, the stack and `min_heap_mib` count against it at load. A successful `heap_grow` of `n` bytes raises `committed` by `n`, and a successful `heap_shrink` of `n` bytes lowers it by `n`. The heap that `heap_range` reports is therefore smaller than `committed`.
+- `aar_heap_info` (24 bytes): `committed`, `limit` (after the client's cap) and `pool_free` (a snapshot), all `uint64_t`. `committed` is all the private memory the app holds: its image, its stack and its heap, each in whole `heap_granule` units. The `limit` applies to that total, so the image, the stack and `min_heap_mib` count against it at load. A successful `heap_grow` of `n` bytes raises `committed` by `n`, and a successful `heap_shrink` of `n` bytes lowers it by `n`. The heap that `heap_range` reports is therefore smaller than `committed`.
 - `aar_shared`: `bytes` and `haddr` and `flags` first, then `ptr` at offset 16. `flags` is output only (`AAR_SHAREDF_COHERENT`).
 - `aar_event` (16 bytes), `aar_stat` (24 bytes, `int64_t mtime`, `uint32_t protect` at offset 20) and `aar_dirent` (260 bytes: `mode` and a 256-byte name).
 - `aar_volume_info` (40 bytes), `aar_locale_info` (72 bytes) and `aar_display_info` (48 bytes) begin with a `size` that the caller sets, and the runtime MUST fill at most `size` bytes and zero the rest, as for `aar_info`. `aar_display_mode` (24 bytes) is one record of an array that the caller supplies (8.2). `aar_pointer` (8.2) has its `argb` pointer last, at offset 24 on both profiles.
@@ -207,7 +207,7 @@ One code space for the table and the client library. `AAR_OK` is 0. Errors are n
 | `AAR_E_NOENT` | -5 | no such file, or no further directory entry |
 | `AAR_E_ACCES` | -6 | refused by the client's policy |
 | `AAR_E_NOSYS` | -7 | slot absent or NULL, codec or format not implemented, socket family or type not served |
-| `AAR_E_TIMEDOUT` | -8 | file wait expired, `msg_wait` timeout, a socket connect that timed out, or a temporary name resolution failure |
+| `AAR_E_TIMEDOUT` | -8 | file request deadline, `msg_wait` or display vblank timeout, socket connect timeout, or temporary name resolution failure |
 | `AAR_E_FAULT` | -9 | bad pointer in a call (isolated runtimes only) |
 | `AAR_E_NOSPC` | -10 | a result does not fit (a file too large for `map_file`, a decode output that does not fit its buffer) |
 | `AAR_E_EXIST` | -11 | the file exists and `AAR_FILE_EXCL` was set |
@@ -354,7 +354,7 @@ When `AAR_INFOF_ISOLATED` is set, the runtime validates every pointer passed to 
 
 The address space of an app holds its image, heap and stack, the shared buffers and surfaces it owns, and what the platform documents besides. Where `AAR_INFOF_ISOLATED` is set, every other address is unmapped for the app, and an access to it is a fault (5.3).
 
-Non-normative: the suite does not test isolation as a whole. It tests what a client or an app can see: a bad pointer in a call returns `AAR_E_FAULT` (C-MEM.13) and a fault of app code ends that app with a fault report (C-LIFE). The platform vendor is responsible for the rest.
+Non-normative: the suite checks that a bad pointer passed to a call returns `AAR_E_FAULT` (C-MEM.13) and that a fault in app code ends that app with a fault report (C-LIFE). The platform vendor is responsible for the other isolation guarantees.
 
 ## 5. Lifecycle and limits
 
@@ -434,7 +434,7 @@ The client library keeps the app alive. Without it, the runtime would run an app
 - `AAR_REASON_HOSTHEAP` (3): shared memory for the control block and queues.
 - `AAR_REASON_LIMIT` (4): a platform ceiling.
 
-A load that cannot get a resource answers the same way (4.1). A refused open leaves nothing allocated. CPU load is not an admission resource: apps slow down and are not refused.
+A load that cannot get a resource answers the same way (4.1). A refused open leaves nothing allocated. CPU load may slow apps down and never causes an admission refusal.
 
 **Sharing the CPU.** The standard does not define a scheduler. A platform that runs several apps SHOULD give runnable apps CPU in proportion to their weight (`AAR_TAG_WEIGHT`, default 1). The standard states no tolerance; the suite accepts a work ratio within 30 percent of the weight ratio for two compute-bound apps. A platform MUST NOT let an app that is parked in a wait consume CPU: a compute-bound app beside a parked app keeps at least 90 percent of the work it does alone (the suite's bound). Note: a platform keeps its own service work ahead of apps; the standard does not require it. The ZZ9000 uses weighted fair share by virtual run time: the app furthest behind runs next.
 
@@ -492,7 +492,7 @@ The client serves these operations (section 9.6), using dos.library for file I/O
 
 - Submit does not wait for I/O or for queue room. On `AAR_OK` it returns a nonzero ticket unique for the life of the app; on error it does not change `*ticket`. A NULL buffer is valid only for length zero, which makes no native request. NULL `ticket` or a NULL buffer with nonzero length is `AAR_E_INVAL`. A bad or wrong-access id is `AAR_E_BADF`. A stop refuses new transfers with `AAR_E_IO`.
 - One accepted ticket is retained per app, even after completion, until it is collected. A second submission is `AAR_E_BUSY`. `file_collect(ticket, &status, &n)` does not park: `AAR_E_BUSY` means poll again, `AAR_E_STALE` means that nonzero ticket is not current, and a zero ticket or either missing output returns `AAR_E_INVAL`. These returns leave the outputs untouched. `AAR_OK` consumes the ticket and returns the transfer result in `*status` and the confirmed byte count in `*n`, including bytes transferred before an error. A short successful read means EOF. A successful write does not promise durability.
-- Keep the entire buffer allocated and unchanged until terminal collection. Do not read the destination until then. On `AAR_OK` from collect the buffer can be reused even if `*status` is negative. A runtime may advance multi-chunk I/O only during calls to collect; poll on later loop iterations. A published chunk has a 30-second completion timeout. A stop or timeout can end the transfer with `AAR_E_IO` or `AAR_E_TIMEDOUT`, without cancelling native I/O already submitted. Its effects on the file or cursor can outlive the terminal result; only confirmed bytes are counted.
+- Keep the buffer allocated and unchanged until terminal collection. Do not read the destination until then. On `AAR_OK` from collect the buffer can be reused even if `*status` is negative. A runtime may advance multi-chunk I/O only during calls to collect; poll on later loop iterations. A published chunk has a 30-second completion timeout. A stop or timeout can end the transfer with `AAR_E_IO` or `AAR_E_TIMEDOUT`, without cancelling native I/O already submitted. Its effects on the file or cursor can outlive the terminal result; only confirmed bytes are counted.
 - `file_read`, `file_write`, `file_seek`, `file_truncate` and `file_close` on the same id return `AAR_E_BUSY` while the ticket exists and, after an early terminal collection, until native work on that id is done. Other ids may temporarily contend for a shared transport staging buffer. Input, message and display calls stay independent of the transfer. A client MUST continue serving unrelated work while a flagged request is outstanding.
 
 **Native requester (optional).** `aar_file_request(flags, title, initial_path, path, capacity)` shows the client's native requester for one file. The mode is Open for `flags == 0` and Save As for `AAR_FILE_REQUEST_SAVE` (1). `title` is UTF-8 and `initial_path` uses native path bytes. Each is either NULL or a NUL-terminated string of at most 255 bytes before the NUL. NULL and empty strings both select the client's default for the corresponding input. `path` is a writable buffer with a positive `capacity` in bytes. Unknown flag bits, overlong inputs, NULL `path` or zero capacity return `AAR_E_INVAL`.
@@ -504,7 +504,7 @@ The call parks with no file I/O timeout while the client waits for the user's ch
 ### 7.2 Console and log
 
 - `console_write(buf, len, &n)` writes every byte or returns an error: it never drops bytes and parks when the client's buffer is full. The runtime buffers console output, so a `console_write` of up to 1024 bytes into an empty buffer MUST return without waiting for the client. `console_read(buf, len, &n)` parks until the client has input and returns `AAR_OK` with `*n == 0` at end of input. A stop ends the wait with `AAR_E_IO`.
-- The client decides what the console is: the Shell's `Output()` and `Input()`, or a window opened on first use for a Workbench launch. Ctrl-\ and keyboard EOF behaviour is the client's (on OS 3.2 Ctrl-\ does not end console input; the recommended workaround is a redirected handle).
+- The client chooses the console and when to open it. For example, a Shell launch can use `Output()` and `Input()`, and a Workbench launch can use a console window. The client also decides how Ctrl-\ and keyboard EOF behave. (Non-normative: on AmigaOS 3.2 Ctrl-\ does not end console input; use a redirected handle instead.)
 - File descriptors 0, 1 and 2 are the console in the libc flavor. `isatty` returns 0.
 - `aar_log(msg, len)` is a lossy diagnostic channel, separate from stdout, for the platform's debug output and for the client, which receives the records through `AARSetLogSink` (9.2). Records over 1024 bytes are truncated (a truncated record is delivered, not dropped) and the platform MAY rate-limit (the ZZ9000: 32 per second to the client, 8 per second to its UART). A record that the platform discards before the client receives it, for any reason (a rate limit, no free queue entry, a full SQ), is a dropped record and is counted in `log_dropped` (`AAR_CB_LOG_DROPPED`, 10.4). A separate limit on another sink, such as the ZZ9000's UART, is not a drop.
 
@@ -589,8 +589,8 @@ runtime advance the backend.
 
 #### Native menus
 
-`aar_display_set_menu(surface_id, entries, count)` installs or replaces the
-whole native menu strip on the open surface. `count == 0` removes the strip
+`aar_display_set_menu(surface_id, entries, count)` replaces the native menu
+strip on the open surface. `count == 0` removes the strip
 without reading `entries` (pass NULL). The client owns the native menu objects
 and the installation; the app's array and labels need only live for the call.
 The optional slot requires both `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT`.
@@ -604,7 +604,7 @@ at most `AAR_MENU_MAX_ENTRIES` (32) entries. A top-level group starts with
 submenus. A title, like an `AAR_MENU_SEPARATOR` (3), has zero `id`, `flags`
 and `shortcut`. A separator has NULL `label`; titles and items have nonempty,
 NUL-terminated UTF-8 labels of at most `AAR_MENU_LABEL_MAX` (63) bytes before the
-NUL. The entire encoded strip, including record headers (9.6), fits within
+NUL. The encoded strip, including record headers (9.6), fits within
 `AAR_MENU_MAX_BYTES` (1024). The client may convert valid labels to its native
 character set.
 
@@ -660,7 +660,7 @@ its normal right-button capture on removal.
 
 `aar_audio` (`aar/app.h`) is filled by `aar_audio_open(rate, channels, &out)`: `frames` (capacity, a power of two), `rate`, `channels` (granted) and `flags` (none defined, 0), then three pointers at offset 16 on both profiles: `samples` (interleaved S16LE), `read_frame` (the runtime advances) and `write_frame` (the app advances). `aar_audio_close()` detaches the stream. `aar_audio_stats` (`aar_audio_get_stats`) carries a `size` that the caller sets and a cumulative `underruns` count.
 
-- The app requests a rate and channel count; the runtime grants a supported pair and writes it into `out`. The rates are 22050, 44100 and 48000 Hz, stereo; a platform MUST support 22050 Hz. Other combinations return `AAR_E_INVAL`.
+- The app requests a rate and channel count. The runtime writes the granted pair into `out`. Valid requests are 22050, 44100 or 48000 Hz, stereo; other combinations return `AAR_E_INVAL`. A platform with audio MUST support 22050 Hz. The granted rate may differ from the requested rate.
 - The ring is shared between the app and its consumer: the runtime, or on the AHI route the client library. Indices are free-running `uint32_t` counters that wrap; capacity is a power of two. The app writes ahead of `*read_frame` but never more than `frames` ahead. The app stores samples before a release store of `write_frame` and reads `read_frame` with an acquire load; it does not call `aar_publish` for the ring. The platform MUST give every consumer, the 68k client included, a mapping on which this order holds (coherent, or non-cacheable), and the library maps the ring accordingly. `channels` MUST be 2. The consumer of the ring counts underruns in the ring header (the word at 0x44): one count each time it needed frames and the ring held fewer, that is, once per starved period for a platform mixer that plays in periods and once per `AARAudioRead` that returns fewer frames than asked for on the AHI route. The unit is the consumer's, not a number of frames. The count is cumulative from open, never decreases, and `aar_audio_get_stats` (slot `audio_stats`, which may be NULL and then returns `AAR_E_NOSYS`) returns the same value as the ring word when present.
 - The ring is one shared buffer; `AAR_OP_AUDIO_OPEN` returns its token, byte size and `frames` (9.6). Unlike the control block it is little-endian, because the app, the runtime and the S16LE samples are, and the client library swaps the words it reads. Header (`AAR_AUDIO_RING_*` in `transport.h`): `write_frame` at 0x00 (the app), `rate` at 0x04, `channels` at 0x08 and `format` at 0x0C (`AAR_AUDIO_FORMAT_S16LE`, value 1, the only sample format in API 0.6; the runtime writes these three at open), `read_frame` at 0x40 and `underruns` at 0x44 (the consumer), samples from 0x80. Each index has its own line and one writer. The three pointers of `aar_audio` point into one mapping of the ring in the app's address space. If `ring` is the address of its first byte, `write_frame` is `ring`, `read_frame` is `ring + 0x40` and `samples` is `ring + 0x80`.
 - Route is the client's decision (`AAR_TAG_AUDIO_ROUTE`). A platform with the audio group MUST support the route `AHI`: the runtime allocates the ring, names it in the `AUDIO_OPEN` request with route 1, does not play the ring itself and leaves `read_frame` to the client, which reads PCM with `AARAudioRead`. The route `PLATFORM` (the platform's own mixer or fabric) is optional: a platform without one completes `AUDIO_OPEN` for it with `AAR_E_NOSYS`, and `aar_audio_open` returns that. On the route `PLATFORM` the suite measures that the runtime advances `read_frame` at the granted rate within 25 percent over one second (C-AUDIO.5, C-AUDIO.16 and C-AUDIO.17).
@@ -676,7 +676,7 @@ its normal right-button capture on removal.
 - The 51 fields of `AAR_GL_VERSION_11` follow `UnlockArrays`, in this order: `ClearDepth`, `ColorMask`, `PolygonOffset`, `StencilFunc`, `StencilOp`, `StencilMask`, `ClearStencil`, `MultMatrixf`, `LoadMatrixd`, `MultMatrixd`, `GetDoublev`, `GetBooleanv`, `ActiveTextureARB`, `MultiTexCoord2fARB`, `MultiTexCoord2fvARB`, `Normal3f`, `Normal3fv`, `NormalPointer`, `Lightf`, `Lightfv`, `LightModelf`, `LightModelfv`, `LightModeli`, `Materialf`, `Materialfv`, `ColorMaterial`, `Fogf`, `Fogfv`, `Fogi`, `LineWidth`, `PointSize`, `Color3ub`, `Vertex2i`, `Vertex2fv`, `TexCoord2i`, `Rectf`, `GetTexLevelParameteriv`, `IsTexture`, `CopyTexImage2D`, `CopyTexSubImage2D`, `ClipPlane`, `GenLists`, `NewList`, `EndList`, `CallList`, `CallLists`, `DeleteLists`, `ListBase`, `TexEnvfv`, `PushAttrib` and `PopAttrib`. The `gl*` wrappers have the classic names. A platform whose renderer lacks a feature leaves its field NULL; the wrapper then does nothing, or returns 0 for a value, and an app that depends on the feature tests the field with `AAR_GL_COVERS`.
 - Version 2 tables may append four optional slots, in this order: `RasterPos2i`, `Bitmap`, `DrawPixels` and `IsList`. `PopAttrib` remains the last field that `size` MUST cover for this version. Test `AAR_GL_COVERS` and the non-NULL pointer for each optional slot; `version` alone does not identify it.
 - `RasterPos2i` takes signed integer coordinates. It transforms and clips the position and, when valid, captures the raster colour. For a valid position, `Bitmap` places the set bits relative to its origin, with the raster colour, then applies the raster advance. An empty bitmap, including `Bitmap(0, 0, 0, 0, 0, -1, NULL)`, advances without reading memory or drawing. An invalid raster position suppresses both pixel drawing and bitmap advance. Width and height are signed GL sizes for both `Bitmap` and `DrawPixels`.
-- An exposed `DrawPixels` slot MUST accept `GL_RGBA`/`GL_UNSIGNED_BYTE` and `GL_LUMINANCE`/`GL_UNSIGNED_BYTE` for colour drawing with alpha testing, and `GL_DEPTH_COMPONENT`/`GL_UNSIGNED_SHORT` for depth drawing. Luminance samples become `(L,L,L,1)`. The depth format supports depth-only uploads with `GL_DEPTH_TEST` enabled, `GL_ALWAYS`, depth writes on and all colour writes off. `Bitmap` and `DrawPixels` use the corresponding GL unpack state. An isolated runtime MUST validate the input range implied by this state and the command before reading it, reporting bad ranges as `GL_INVALID_VALUE` without drawing or faulting the app. A platform MUST document limitations of its fixed-function pixel path; unsupported fragment-state combinations are rejected with `GL_INVALID_OPERATION`, not rendered with the unsupported test or mask silently dropped.
+- An exposed `DrawPixels` slot MUST accept `GL_RGBA`/`GL_UNSIGNED_BYTE` and `GL_LUMINANCE`/`GL_UNSIGNED_BYTE` for colour drawing with alpha testing, and `GL_DEPTH_COMPONENT`/`GL_UNSIGNED_SHORT` for depth drawing. Luminance samples become `(L,L,L,1)`. The depth format supports depth-only uploads with `GL_DEPTH_TEST` enabled, `GL_ALWAYS`, depth writes on and all colour writes off. `Bitmap` and `DrawPixels` use the corresponding GL unpack state. An isolated runtime MUST validate the input range implied by this state and the command before reading it, reporting bad ranges as `GL_INVALID_VALUE` without drawing or faulting the app. A platform MUST document limitations of its fixed-function pixel path. Unsupported fragment-state combinations are rejected with `GL_INVALID_OPERATION` and no drawing.
 - Where `Bitmap` and display list compilation and replay are provided, compilation MUST capture bitmap data and unpack interpretation at the call. Replay uses those captured bits with the raster position and colour at execution. `IsList` returns the GL boolean `1` for a defined list and `0` otherwise. `GenLists` only reserves names; a name is defined after `EndList` and ceases to be defined after `DeleteLists`.
 - The context is not promised a stencil buffer. `glGetIntegerv(GL_STENCIL_BITS)` reports its depth, 0 for none, and without one the stencil calls have no effect. The group stays a GL 1.1 subset through API 0.x.
 - Integer parameters are `int32_t`/`uint32_t`. Perspective, Ortho, Frustum and DepthRange use `double`. `gluPerspective` takes four doubles. There is no stdcall and no GL header from Khronos or any other vendor.
@@ -741,7 +741,7 @@ The group gives an app stream and datagram sockets over IPv4 and IPv6. The clien
 - Resolve. `net_resolve(host, family, out, max, &n)` takes a host name of 1 to `AAR_NET_HOST_MAX` bytes, or a numeric IPv4 or IPv6 address, which is parsed without asking a name server. `family` is 0 for any, `AAR_AF_INET` or `AAR_AF_INET6`, and `max` is 1 to `AAR_NET_RESOLVE_MAX`. It writes at most `max` addresses with port 0 to `out` and their number to `*n`. A name with no host is `AAR_E_NOHOST`, and a temporary failure of the name service is `AAR_E_TIMEDOUT`. The call parks, and a stop ends it with `AAR_E_IO`. The client MUST NOT look names up in the task that serves the app (the Amiga's `gethostbyname` blocks: the reference client runs it in a worker process).
 - App end. When the app ends, or the claim is released (5.5), the client closes every native socket of the app, and the runtime frees the ids. An app that exits without closing its sockets leaves nothing open on the host.
 
-An address is an `aar_sockaddr`: `port` in host byte order, `addr` in network byte order, and for `AAR_AF_INET` only `addr[0]` to `addr[3]` are used and the rest is zero. `scope_id` names the interface of a link-local IPv6 address and is 0 otherwise. A client whose stack is IPv4 only (Roadshow is) answers `net_socket` with `AAR_AF_INET6` with `AAR_E_NOSYS`. An app that can use either family passes `AAR_AF_INET` to `net_resolve` or tries the results in order.
+An address is an `aar_sockaddr`: `port` in host byte order, `addr` in network byte order, and for `AAR_AF_INET` only `addr[0]` to `addr[3]` are used and the rest is zero. `scope_id` names the interface of a link-local IPv6 address and is 0 otherwise. A client whose stack is IPv4 only (Roadshow is) answers `net_socket` with `AAR_AF_INET6` with `AAR_E_NOSYS`. Pass `AAR_AF_INET` to `net_resolve` to request only IPv4 addresses. With family 0, try the returned addresses in order.
 
 ## 9. The Amiga client library: `aar.library`
 
@@ -754,7 +754,7 @@ An address is an `aar_sockaddr`: `port` in host byte order, `addr` in network by
 
 ### 9.2 Calls
 
-The contract is in the aar repository: [`client/fd/aar_lib.fd`](../client/fd/aar_lib.fd) (27 vectors from -30), [`client/include/libraries/aar.h`](../client/include/libraries/aar.h) (structures with 68k offsets, tags, `AAR_NOTIFY_*`), [`client/include/libraries/aar_zz9000.h`](../client/include/libraries/aar_zz9000.h) (the ZZ9000 extension) and [`docs/aar-client-api.md`](../docs/aar-client-api.md) (every call for client authors). Where this section and those files differ, please report it as an issue. The vectors:
+The contract is in the aar repository: [`client/fd/aar_lib.fd`](../client/fd/aar_lib.fd) (standard vectors start at -30), [`client/include/libraries/aar.h`](../client/include/libraries/aar.h) (structures with 68k offsets, tags, `AAR_NOTIFY_*`), [`client/include/libraries/aar_zz9000.h`](../client/include/libraries/aar_zz9000.h) (the ZZ9000 extension) and [`docs/aar-client-api.md`](../docs/aar-client-api.md) (every call for client authors). Where this section and those files differ, please report it as an issue. The 27 standard vectors:
 
 ```
 AARQuery(info)(a0)
@@ -806,6 +806,11 @@ AARReadProfile(handle,buf,max_samples,got,lost)(a0/a1/d0/a2/a3)
 | `AARSetLogSink(handle, sink, user)` | Installs the function that receives the app's log records (`AAR_OP_LOG`), one call per record, in the owner task, from inside `AARServiceNext` or `AARGetMessage`. A new handle has none, and a record that arrives while there is none is dropped. It needs no platform support and works the same on every platform. |
 | `AARReadStack(handle, buf, bytes, &got)` | Copies the stack snapshot of a fault or stall end (5.3), at most `bytes` bytes, and sets `got`. With `bytes` 0 it only sets `got` to the size of the snapshot. `AAR_E_NOENT` when there is none. |
 | `AARReadProfile(handle, buf, max_samples, &got, &lost)` | Copies the pc samples that the platform has written since the previous call, at most `max_samples`, as big-endian 64-bit app addresses, oldest first. `lost` is how many were overwritten in the platform's ring before the call took them. With `max_samples` 0 it only sets `got` to the number waiting. `AAR_E_NOSYS` when the platform granted no profile. |
+
+The reference `aar.library` also provides the optional
+[`AARDebug(handle, info)`](../docs/aar-client-api.md#aardebug) in vector 28
+(`a0/a1`, library revision 3 or later). It uses the optional A32 debugger
+channel (10.3). Neither the vector nor the channel is required for conformance.
 
 ### 9.3 Handle ownership
 
@@ -916,10 +921,10 @@ A network request (8.9) carries an address as one 24-byte big-endian record in b
 - Messages are queue entries too (`AAR_OP_MSG`) but are handled by `AARGetMessage` and `AARSendMessage`, not by `AARServiceNext`. Events (`AAR_OP_EVENT`) and log records (`AAR_OP_LOG`) take no completion either.
 - Messages use the credits and backpressure rules in 10.4; a full receiver returns `AAR_E_BUSY`, without dropping a message.
 - `AARServiceNext(handle, &req)` returns `AAR_OK` with a request, or `AAR_E_BUSY` when none is waiting. The handle's signal tells the client when to call it. `AARServiceReply(handle, &req)` posts the completion entry; it resumes the app only if the app is parked for that request. Non-parking requests still require completion to release their staging storage.
-- Payloads are shared buffers named by token. The client reaches them with `AARSharedMap`; the library keeps each map until the app frees the buffer, so the console ring or a file buffer is mapped once and reused. A published request borrows every range the client may still access, including runtime staging storage. Those ranges MUST remain allocated and MUST NOT be repurposed until the completion with the original `op` and `id`, or a terminal release after client quiescence. Request input remains unchanged unless the operation defines a concurrent ring/stream protocol; output ranges cannot be reused for another operation while borrowed. A timeout, cancelled wait or missed doorbell is not a completion. Wrong-id, wrong-op and duplicate replies cannot release another request's storage. `AARServiceReply` returns `AAR_E_INVAL` for such a reply and changes nothing: the app is not resumed and no storage is released. The completion of a request the app has already given up on (a timeout, 7.1) is not such a reply: it is accepted and releases the storage.
+- Payloads are shared buffers named by token. The client reaches them through a shared mapping. The reference library caches platform mappings so that requests can reuse them. A cached mapping does not keep an allocation live (9.5). A published request borrows every range the client may still access, including runtime staging storage. Those ranges MUST remain allocated and MUST NOT be repurposed until the completion with the original `op` and `id`, or a terminal release after client quiescence. Request input remains unchanged unless the operation defines a concurrent ring/stream protocol; output ranges cannot be reused for another operation while borrowed. A timeout, cancelled wait or missed doorbell is not a completion. Wrong-id, wrong-op and duplicate replies cannot release another request's storage. `AARServiceReply` returns `AAR_E_INVAL` for such a reply and changes nothing: the app is not resumed and no storage is released. The completion of a request the app has already given up on (a timeout, 7.1) is still accepted and releases the storage.
 - Request completion does not by itself end a longer-lived resource session. An AHI consumer may retain the audio ring after AUDIO_OPEN completes. Failed AUDIO_CLOSE, including failure before publication, MUST retain the ring while that consumer can access it; release requires confirmed close/quiescence or terminal claim release. Expiry alone is not proof that the consumer has stopped.
 - `AARPostEvent(handle, const aar_event *)` pushes an input event (key, mouse, joystick, stop request) as an unsolicited completion-queue entry; it takes the app's event structure from `aar/app.h`. Mouse motion is merged or counted as in 8.3 (the reference library merges, and the dispatcher posts a merged event as soon as there is room); a full queue that drops an event counts it in `AARStatusInfo.events_dropped`. `AARAudioRead(handle, dst, frames, &got)` copies PCM that the app has written, for the AHI route; `frames` 0 returns the frames available.
-- The serving loop is `aar_serve.c` (MIT), which the SDK provides. It handles every request op with dos.library, Intuition, P96 and AHI, and returns when the app ends. `aar-run` is `AAROpen`, `AARSetTagList`, `AARLoadFile`, `AARStart`, then that loop, then `AARClose`. Any other Amiga program can embed the loop or write its own. The library does not know which ops a client serves. A client that serves only some ops MUST complete the others with `AAR_E_NOSYS` itself, because every request needs a completion to release its storage; `aar_serve` does this for the groups its configuration leaves out. A client SHOULD also answer an op code it does not know with `AAR_E_NOSYS`. A request that nobody completes leaves the app parked until it stops or its own wait ends.
+- The SDK provides the MIT-licensed serving loop `aar_serve.c`. The reference launcher `aar-run` opens a handle, sets tags, loads and starts the app, serves it until it ends, then closes the handle. Other Amiga programs can use the loop or write their own. A client that serves only some ops MUST complete the others with `AAR_E_NOSYS` itself, because every request needs a completion to release its storage; `aar_serve` does this for the groups its configuration leaves out. A client SHOULD also answer an op code it does not know with `AAR_E_NOSYS`. A request without a completion leaves the app parked until it stops or its own wait ends.
 - `aar_serve` serves the network ops only when its configuration has `AAR_SERVEF_NET`, and refuses each with `AAR_E_ACCES` otherwise; `aar-run` sets the flag with its `NET` switch, which is off by default. It keeps its native sockets non-blocking, runs name lookups in a worker process, and closes the app's sockets when the app ends ([`docs/aar-serve-api.md`](../docs/aar-serve-api.md)).
 
 ### 9.7 Status structure
@@ -959,7 +964,7 @@ The control block is 4 KiB (`AAR_CB_BYTES`), zero-filled at admission, with layo
 | 0x340 stack snapshot | app address of the first byte (64-bit), size in bytes (written last, 0: none); the bytes themselves at 0x400, at most 512 | platform, with the fault record |
 | 0x380 profile | granted rate (written last, 0: no profile), token and size of the sample ring, ticks dropped | platform, at load begin |
 | 0x3C0 profile head | count of samples written, one word, modulo 2^32 | platform |
-| 0x600 to 0x87F live debugger (optional) | version, stop signal, reply sequence, result and data; command sequence and arguments in a separate line | platform for version, signal and reply; client for command |
+| 0x600 to 0x87F live debugger (optional) | version, stop signal, capability mask, reply sequence, result, byte count and data; command sequence and arguments in a separate line | platform for version, signal, capabilities and reply; client for command |
 
 There is one shared-limit word: `AAR_CB_SHARED_MIB` limits all shared (host-visible) memory, including the runtime's own service buffers, and there is no separate host-visible limit word. The four queue counters have fixed writers: events dropped and CQ full are written by the client (its own tally of what it could not post, not of what the runtime later discards), SQ full and log dropped by the platform.
 
@@ -967,7 +972,7 @@ The stack snapshot (`AAR_CB_STACK_*`) is written for `AAR_END_USER_FAULT` and `A
 
 An optional A32 debugger uses [`aar/debug.h`](../include/aar/debug.h) and
 the [debug channel](../docs/transport.md#live-debugger-optional). It does not
-change the app ABI or the rules for terminal states.
+change the app ABI, lease or terminal-state rules.
 
 ### 10.4 Queue pair
 
@@ -1059,7 +1064,9 @@ The suite has been run on a ZZ9000 (A32). A64 has no platform yet: its payloads 
 
 ### 11.3 Questions the suite raised
 
-Writing the suite turned up 66 places where this text was unclear, silent or contradicted itself. They are numbered 1 to 66 at the end of [`conformance/TESTS.md`](../conformance/TESTS.md), each with the reading the test takes, and each is now settled: the text of the section below says what the reading is, and TESTS.md marks the question with the section that settles it. The numbers stay stable. The table lists where each was settled.
+Writing the suite exposed 66 questions about the specification. Their numbers
+and resolutions are recorded at the end of [`conformance/TESTS.md`](../conformance/TESTS.md).
+The table below gives the sections that resolve them.
 
 | Section | Questions |
 |---|---|
@@ -1143,5 +1150,9 @@ The optional `aar_gl` raster and list tail adds `RasterPos2i`, `Bitmap`, `DrawPi
 Probe and load report `AAR_E_VERSION` for a structurally valid image with an unsupported app API (2.3, 3.6). The API remains 0.6 and the note format remains version 1.
 
 The rules for freeing a client-visible shared block while the app runs are in 4.2 and 9.5.
+
+The reference client adds the optional `AARDebug` vector for inspection of a
+live A32 app. The app API and control block layout version are unchanged
+(9.2, 10.3).
 
 **Review draft 1** (API 0.5): the first public draft. It specifies the app side (profiles, image rules, table, groups), the Amiga client library and the transport contract, and it settles the 66 questions that writing the conformance suite raised (11.3). Open questions for the other platforms are in section 13, and the changes planned for a later minor are in the appendix.

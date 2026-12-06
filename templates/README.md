@@ -1,12 +1,11 @@
 # AAR templates
 
 Templates are MIT-licensed `aar_main` programs. Each one includes `aar/app.h`
-and calls `AAR_NOTE()` from `aar/note.h`, so the image carries the `.note.aar`
-note without a separate assembler file. The public API is `include/aar/`; the
-transport headers are for platform implementers and apps never include them.
-Every template builds for profile A32 and for profile A64. The few that touch
-the instruction set (`fault.c`, `fpenv.c`, `membench.c`, `svcprobe.c`) have
-both variants behind `__aarch64__`.
+and uses `AAR_NOTE` from `aar/note.h` to write the ELF's `.note.aar` section.
+Build for A32 or A64. Templates that use profile-specific instructions, such
+as `fault.c`, `fpenv.c`, `membench.c` and `svcprobe.c`, select the instruction
+sequence at compile time. App code uses the app headers in `include/aar/`;
+the transport and debugger headers are for platform and client developers.
 
 Apps link against the PIC newlib from `build_pic_newlib.sh`, except freestanding
 apps (see "Freestanding" below). Stock newlib is not PIC and fails
@@ -135,6 +134,12 @@ instruction set.
 
 ## Templates
 
+For a software-rendered game, start with `pixels.c` and `tone.c`; for a
+GL app, see `mgl_conformance.c`. For an editor or utility, `pixels.c` shows
+the display and input calls, `filter.c` shows file I/O, and the
+[windowed app workflow](../docs/aar-developer-guide.md#building-a-windowed-productivity-app)
+covers Workbench document arguments, menus, requesters and saving.
+
 - `hello.c`: writes one diagnostic line through `aar_log`.
 - `pixels.c`: opens a display surface and handles input. It ends on stop or a
   key; the key needs the input group, which the note lists as optional.
@@ -192,7 +197,7 @@ instruction set.
   N data messages, and the host tests check its output against an independent
   implementation of the pattern.
 - `mgl_conformance.c`: MiniGL texture-environment conformance probe through
-  `aar_gl_bind`; see `mgl-conformance-README.md`.
+  `aar_gl_bind`; see the [probe manual](mgl-conformance-README.md).
 - `sbrk_smoke.c`: a link fixture, not a template. It pulls newlib `malloc` so
   the relocation check sees more than the `hello` pointer.
 - `cxx_hello.cpp`: the C++ template. A global object with a constructor and a

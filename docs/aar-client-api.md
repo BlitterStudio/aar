@@ -35,10 +35,9 @@ The request ops `AAR_OP_*`, the argument and result indexes `AAR_A_*` and
 `AAR_AUDIO_ROUTE_*` are in [transport.md](transport.md). Compile with
 `-Iclient/include -Iinclude`.
 
-A platform can report `AAR_GROUP_NET` in `AARInfo.groups`. This describes
-support in the app runtime, rather than permission to use the Amiga network.
-Clients using `aar_serve` can opt in with `AAR_SERVEF_NET`; see the
-[serving loop's network policy](aar-serve-api.md#network).
+`AAR_GROUP_NET` in `AARInfo.groups` describes runtime support. Network
+permission is set by the client. Clients using `aar_serve` can opt in with
+`AAR_SERVEF_NET`; see the [serving loop's network policy](aar-serve-api.md#network).
 
 ## Using the library
 
@@ -690,14 +689,14 @@ LONG AARSharedMap(AARHandle *handle, ULONG haddr, ULONG bytes, ULONG flags,
 ```
 
 Turns a token and a byte count into a 68k pointer. `flags` is reserved: pass 0.
-The library checks the range against the platform's shared aperture, which
-does not establish that the token names a live allocation. It makes the
-memory cache-inhibited where it can and caches platform mappings. A map
-need not keep the allocation live. Follow the
-[retirement protocol](../spec/aar.md#95-shared-buffers-on-the-client) before the
-app frees the block. A map ends at `AARSharedUnmap`, `AARClose` or the end of the
-app. After `AARStatus` reports an end state, unmap and do not write through
-the map: the memory may belong to another app.
+The library checks the range against the platform's shared aperture. The
+client must know from its own protocol that the range belongs to a live
+allocation. The library caches platform mappings and makes memory
+cache-inhibited where it can. A map is valid only while the allocation is
+live and ends at `AARSharedUnmap`, `AARClose` or app end. To free a block
+while the app runs, follow the [retirement protocol](../spec/aar.md#95-shared-buffers-on-the-client).
+After `AARStatus` reports an end state, unmap and do not write through the
+map: the memory may belong to another app.
 
 | Error | Cause |
 |---|---|
@@ -712,9 +711,9 @@ the map: the memory may belong to another app.
 LONG AARSharedUnmap(AARHandle *handle, struct AARSharedMap *map);
 ```
 
-Gives up one view of the block. To retire a live allocation, stop all access
-and unmap every view before acknowledging retirement. See the
-[developer guide](aar-developer-guide.md#retiring-a-buffer-while-the-app-runs).
+Releases one view of the block. When retiring a live allocation, reject new
+users and maps, finish or cancel any in progress, and unmap every view before
+acknowledging retirement. See the [retirement protocol](../spec/aar.md#95-shared-buffers-on-the-client).
 
 **ZZ9000 note.** Unmapping clears the caller's map but leaves the pages
 cache-inhibited; see the [transport note](transport.md#visibility-of-the-control-structures).
@@ -786,10 +785,10 @@ The library does not know which ops the client serves. A client that serves
 only some must answer the others with `AAR_E_NOSYS` itself, and should do the
 same for an op code it does not know. `aar_serve` does. A request that nobody
 completes leaves the app parked until it stops or its own wait ends.
-In particular, a client without a native message dialog must reply
-`AAR_E_NOSYS` to `AAR_OP_REQUESTER`; the app has no timeout for that request.
-See [the transport operations](transport.md#operations) for its payload and
-completion.
+For the native file requester, message requester and menu strip, see the
+[transport operations](transport.md#operations). A client that cannot
+provide one of those services still replies to a valid request with
+`AAR_E_NOSYS`. These requests have no fixed interaction deadline.
 
 ### AARPostEvent
 
@@ -957,10 +956,10 @@ control block.
 LONG AARDebug(AARHandle *handle, struct AARDebugInfo *info);
 ```
 
-An optional debugger channel for one app. The handle's owner issues the
-calls. `info` must hold the full [AARDebugInfo](#aardebuginfo) structure.
-The call returns `AAR_E_NOSYS` if the platform does not offer a debugger
-channel version the library supports.
+An optional debugger channel for one A32 app. Call it from the owner task
+after checking `AARBase->lib_Revision` against `AAR_LIB_REVISION_DEBUG`.
+Set `info->size` to `sizeof(struct AARDebugInfo)`. `AAR_E_NOSYS` means the
+runtime does not advertise a [supported channel version](transport.md#live-debugger-optional).
 
 - To submit, set `op` to an `AAR_DBG_*` operation, set `sequence` to 0 and
   supply `address` and `arg` as required by the operation (0 when unused).
@@ -983,10 +982,10 @@ channel version the library supports.
   ordinary ARM breakpoints; `AAR_DBG_CAP_STEP` enables single-instruction
   stepping. With neither bit set, the app can be inspected and continued.
 
-The call does not wait for the runtime or keep a pointer to `info` or its
-buffer. Poll from the serving loop and keep checking `AARStatus` for app
-exit. A reply to `AAR_DBG_CONTINUE` or `AAR_DBG_STEP` reports acceptance,
-so poll the stop signal separately for the next stop.
+`AARDebug` returns without waiting and retains neither `info` nor `data`.
+Poll from the serving loop and check `AARStatus` for app end. A successful
+`AAR_DBG_CONTINUE` or `AAR_DBG_STEP` reply means the runtime accepted the
+command. Poll the stop signal separately for the next stop.
 
 `AAR_DBG_READ_REGS` returns `AAR_DBG_A32_REG_BYTES` bytes in little-endian
 register order as described in `<aar/debug.h>`. `AAR_DBG_READ_MEM` uses

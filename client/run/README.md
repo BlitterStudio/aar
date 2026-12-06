@@ -1,11 +1,10 @@
 # aar-run
 
-`aar-run` is the reference launcher of the AAR standard (spec section 9.6). It
-loads one trusted app through `aar.library` and serves it until it ends: files,
-console, display, audio and input. It is a Shell command and a Workbench tool,
-and it runs on any platform that has an `aar.library`. Nothing in it belongs to
-one board. The ZZ9000 is the first platform behind the library, and what is
-specific to it is in [Platform notes](#platform-notes).
+`aar-run` is the reference launcher in [the AAR specification](../../spec/aar.md).
+It loads one trusted app through `aar.library` and serves requests for files,
+console I/O, display, input, audio and optional networking until the app
+ends. Run it from a Shell or Workbench. See [Platform notes](#platform-notes)
+for ZZ9000 requirements.
 
 aar-run is MIT licensed and is built from this repository (`client/run` and
 `client/serve`). Its program name, icon, `CON:` window title, Picasso96 screen
@@ -350,14 +349,17 @@ value or a missing option prints the usage and returns 10.
 ### Live GDB
 
 On an A32 runtime with the live debug channel, `GDB=<port>` starts the app
-stopped at its entry point. It needs `aar.library` revision 3 or later and
-a TCP/IP stack with `bsdsocket.library`. It does not enable app networking.
-`GDB` and `GDBPEER` are Shell-only options; a Workbench icon cannot enable the
-listener. A `POLL` value of 0 or over 10000 µs is replaced with 1000 µs while
-using GDB.
+stopped at its entry point. Ports are decimal, 1 to 65535. It needs
+`aar.library` revision 3 or later and a TCP/IP stack with
+`bsdsocket.library` version 3 or later. This does not enable app networking.
+`GDB` and `GDBPEER` are Shell-only options, and `GDBPEER` needs `GDB`.
+aar-run replaces `POLL=0` or a value above 10000 µs with 1000 µs while GDB is
+enabled. If the library, socket listener or runtime debug channel cannot be
+set up, aar-run reports the cause and does not start the app.
 
-By default the listener binds to `127.0.0.1`. To connect from a trusted
-development machine on a private network, pass its numeric IPv4 address:
+Without `GDBPEER`, the listener binds to `127.0.0.1`. To connect from a
+trusted development machine on a private network, pass its numeric IPv4
+address as `GDBPEER`. GDB connects to the Amiga's address:
 
 ```text
 aar-run RAM:app.elf GDB=2159 GDBPEER=192.0.2.10
@@ -497,8 +499,7 @@ each buffer it wants aar-run to use in the request that needs it.
    ROOT lock and the log sink. `AARSetTagList` carries `MAXMEM`, `HOSTMEM` and
    `WEIGHT` (only those the launch set), what aar-run can serve (CLUT8 screens,
    pan acknowledgement, platform-owned flips), the longer lease, and the AHI
-   audio route. The library checks the list as a whole and refuses what it
-   cannot grant.
+   audio route. The library checks every tag before it applies the list.
 5. aar-run finds the ELF itself, from the current directory or through every
    `GetDeviceProc` candidate of an assign (`aar_serve_locate`), locks it and
    turns the lock into a full path with `NameFromLock`. `AARLoadFile` opens and
@@ -544,23 +545,30 @@ All words in the control block and in queue entries are big-endian. The
 
 ### Input, display, and logs
 
-aar-run forwards IDCMP raw keys without converting them to ASCII. A key-up has
-`AAR_EV_KEY_UP`; its raw key code has the Amiga up bit removed. Key qualifiers
-stay in `buttons`. Mouse movement carries deltas, and mouse buttons use bits
-0, 1, and 2 for left, right, and middle. Joystick events report one fire
-button in bit 0 and `dx`/`dy` in `-1, 0, 1`. aar-run reads joystick port 1 only
-while its display window is active; `JOYPORT0=1` also enables port 0. It only
-reads `JOYxDAT` and the CIA-A fire bits and never drives the port pins, so the
-mouse and joystick ports are left exactly as it found them. `CD32=<ports>` opts
-ports in to `ReadJoyPort`, which reports the seven buttons of a CD32 pad and
-does drive the pins.
+aar-run forwards IDCMP raw keys with their qualifiers, clearing the Amiga
+up bit for `AAR_EV_KEY_UP`. When `AAR_DISPCAP_TEXT_INPUT` is granted, it
+also sends `AAR_EV_TEXT` from the Amiga keymap. Mouse motion carries
+deltas or surface coordinates, depending on `AAR_DISPCAP_POINTER_ABS`.
+Mouse button bits 0, 1 and 2 mean left, right and middle.
 
-Events travel on the completion queue, which holds 64 entries shared with
-completions and messages. The library sums consecutive mouse motion into one
-pending event and flushes it, so a flood costs one entry. Every other event
-keeps its order behind the motion that came before it. An event that finds the
-queue full is dropped and counted in the control block's events-dropped word,
-except the stop event, which aar-run retries until it is delivered.
+The default joystick path reports one fire button in bit 0 and axes of -1,
+0 or 1. aar-run reads port 1 while the display window is active; set
+`JOYPORT0=1` to also read port 0. The default path reads `JOYxDAT` and the
+CIA-A fire bits without driving the pins. `CD32=<ports>` opts selected
+ports in to `ReadJoyPort`, which reports the seven CD32 buttons and drives
+the pins.
+
+An app can [install native menus](../../docs/aar-developer-guide.md#native-menus)
+on a public display window with input. Picking an item by mouse or Amiga
+shortcut sends its command ID to the app. While the menu is attached,
+AmigaOS handles the right mouse button. The app can also open a native
+[message requester](../../docs/aar-developer-guide.md#native-message-requester)
+for a button choice.
+
+Events share the completion queue with replies and messages. The library
+coalesces consecutive mouse motion into one pending event and preserves
+its order relative to other events. If the queue is full, an event is
+dropped and counted, except for stop, which aar-run retries until delivery.
 
 The platform posts the app's log records on the submission queue. aar-run stages them
 and its own runtime status through the same asynchronous writer as app console
@@ -636,11 +644,11 @@ is the double buffering of the AHI developer guide. Each request is linked
 (`ahir_Link`) to the other while that one is queued, and a request is sent
 again as soon as it has finished.
 
-AHI is not started before about 120 ms are in the reserve (the prebuffer). After
-that every request is a whole one, never a short piece, because some drivers
-leave a gap at every short request boundary and an app that fills its ring only
-a short way ahead of the player (a tone generator) would otherwise produce many
-gaps. Together the two requests keep about 120 ms of audio in AHI, so a delay of
+AHI starts after about 120 ms of audio have accumulated. While playback
+continues, aar-run sends full-sized requests. Some drivers leave gaps at
+short request boundaries, which would otherwise be audible when a tone
+generator writes only a little ahead of playback.
+Together the two requests keep about 120 ms of audio in AHI, so a delay of
 the loop of up to about 100 ms plays out of AHI's queue. This costs latency. The
 prebuffer adds about 120 ms, up to 240 ms in all between the app's ring and the
 speakers.
@@ -654,8 +662,8 @@ once so that the ring's underrun counter shows it, and buffers again before it
 goes on.
 
 The AHI line printed at the end gives underruns, times AHI ran dry, the number
-of requests and their length in frames (minimum and average). With whole
-requests they are equal, except for the last one of a sound. If AHI cannot be
+of requests and their length in frames (minimum and average). With full-sized
+requests the lengths match, except for the last request of a sound. If AHI cannot be
 opened, aar-run stops the app and returns 20. Before each read aar-run asks the
 library how many frames are readable (`AARAudioRead` with no buffer), which
 counts nothing, so an underrun in the ring header is counted only when AHI ran

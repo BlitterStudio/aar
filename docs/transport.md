@@ -35,21 +35,20 @@ supplies three things:
 
 ## Byte order and encoding
 
-Every word in the control block and in a queue entry is **big-endian**, so the
-68k reads native longs. The ARM side uses the byte-reversing accessors. A
+The control block and queue entry fields are **big-endian**, so the 68k
+reads native longs. The ARM side uses the byte-reversing accessors. A
 64-bit value is two words, **high word first** (a `_HI` offset, then a `_LO`
 offset). Nothing in the header is a C structure laid over shared memory.
 Layouts are byte offsets, so they hold for any compiler and either profile.
 
-Two things are not big-endian. Message bytes (`AAR_MSG_BYTES` of them in an
-entry) are opaque and never swapped. The audio ring buffer is little-endian,
-because the app, the runtime and the S16LE samples are. The client library
-swaps the words it reads.
+Copy message bytes, stack snapshot bytes and debugger payload bytes without
+swapping them. The audio ring is little-endian, including both its header and
+its S16LE samples. The 68k client swaps the audio words it reads.
 
 | Symbol | Meaning |
 |---|---|
 | `AAR_NATIVE_BIG_ENDIAN` | 1 when the compiler's byte order is big-endian, else 0. The accessors skip the swap when it is 1. |
-| `aar_get_be16`, `aar_get_be32`, `aar_get_be64` | Aligned volatile reads, 2, 4 and 4+4 bytes. Use them for every word of the control block and of an entry. |
+| `aar_get_be16`, `aar_get_be32`, `aar_get_be64` | Aligned volatile reads, 2, 4 and 4+4 bytes. Use them for big-endian fields in the control block and queue entries. |
 | `aar_put_be16`, `aar_put_be32`, `aar_put_be64` | The matching writes. |
 
 ## Handles and admission
@@ -67,8 +66,10 @@ tokens of the control block and the queue pair. The index selects a process
 record that the platform allocates at admission. The count of live apps is
 bounded by resources, not by a constant. The recommended order is process
 record and translation tables first, then the control block and queues from
-shared memory. The commit for the image and the shared limit are reserved when
-the load begins. Everything reserved is released on every failure path.
+shared memory. The platform commits private memory for the image at load and
+checks whether it can grant the requested shared limit. The limit caps later
+allocations and does not reserve shared memory for them. The platform releases
+every reservation if a claim or load fails.
 
 | Symbol | Meaning |
 |---|---|
@@ -282,10 +283,10 @@ head moved past them, are lost, and it counts them itself.
 
 [`aar/debug.h`](../include/aar/debug.h) uses offsets 0x600 to 0x87F in the
 control block. The runtime writes its version, stop signal, reply sequence,
-result, size and up to 512 bytes of data. The client writes one command and
-its arguments, then publishes a nonzero sequence on its own cache line.
-The runtime writes the answer before publishing that sequence on the reply
-line. Each reader acquires before reading the other side's payload.
+result, size, capabilities and up to 512 bytes of data. The client writes one
+command and its arguments, then publishes a nonzero sequence on its own
+cache line. The runtime writes the answer before publishing that sequence
+on the reply line. A reader acquires before reading the other side's payload.
 
 Version 1 defines the A32 register snapshot in little-endian target order:
 `r0` through `r15`, CPSR, `d0` through `d31`, then FPSCR (328 bytes).
@@ -304,10 +305,10 @@ with a zero mask supports inspection and continue.
 The client uses the owner-checked [`AARDebug`](aar-client-api.md#aardebug)
 call. A zero stop signal means no debug stop. A nonzero signal means the
 runtime has a stable user context and has stopped scheduling that app.
-Register and memory reads require that stop. They fail if the requested
-range isn't readable in the app's own address space. The ordinary app stop,
-lease and release rules still apply. A command acknowledgement alone
-does not mean the requested debug stop has happened.
+Register reads, memory reads and breakpoint operations require that stop.
+A memory range outside the app's readable mappings is rejected. The ordinary
+app stop, lease and release rules still apply. A reply to a continue or step
+confirms acceptance; the runtime publishes the next stop separately.
 
 ### Control block helpers
 
@@ -497,9 +498,13 @@ runtime must consume it. An asynchronous flip or an asynchronous file
 transfer can be in flight beside the parking request. The runtime must not
 assume one outstanding request.
 
-A runtime that submits a request without waiting must keep every buffer the
-request names unchanged and valid until the completion arrives. The API call
-returning, or the client having read the entry, does not release that storage.
+A published request borrows the ranges it names until the matching
+completion, or until terminal release after the client has stopped accessing
+them. Keep those ranges allocated and reserve them for the request. Keep
+input unchanged unless the op defines a concurrent protocol, such as the
+audio ring. A timeout, stop or early return from the app call does not
+release the ranges. See [spec section 9.6](../spec/aar.md) for the rules on
+borrowed storage and longer-lived resources.
 A runtime may coalesce palette updates that are queued and not yet submitted,
 provided each changed palette index ends with the value from the latest
 update, and indices that no update named are left as they were. Neither the
@@ -617,9 +622,11 @@ padding:
 | 5 | `label_bytes` (u8) |
 | 6 | Exactly `label_bytes` UTF-8 bytes; no NUL or padding. |
 
-The client validates the entire strip against [the spec](../spec/aar.md#native-menus)
-before attaching it. Each record header is `AAR_MENU_REC_BYTES` (6); the
-whole strip is at most `AAR_MENU_MAX_BYTES` (1024) bytes including headers.
+A request with zero `buf`, `buf_off` and `buf_len` clears the strip.
+
+The client validates the strip against [the spec](../spec/aar.md#native-menus)
+before attaching it. Each record header is `AAR_MENU_REC_BYTES` (6). The
+limit of `AAR_MENU_MAX_BYTES` (1024) includes those headers.
 The reply has no output words or buffer writes. The app may remain parked
 while a native menu interaction is still in progress; there is no fixed
 interaction deadline. A selection is a separate `AAR_OP_EVENT` on the
@@ -666,18 +673,19 @@ socket) before the data. `AAR_A_NET_LEN` counts only the data, not the
 record, and so does `AAR_R_NET_COUNT`. A send may take fewer bytes than
 `AAR_A_NET_LEN`. A receive of 0 bytes on a stream socket is the peer's
 close. The runtime may cap one request at the size of its staging buffer;
-the app sees a short count. An `AAR_OP_NET_POLL` carries 1 to
-`AAR_NET_POLL_MAX` records (a call with none only waits for its timeout, in
-the runtime). `AAR_OP_NET_RESOLVE` overwrites the host name with up to
-`AAR_A_NET_RESOLVE_MAX` address records, each with port 0.
+the app sees a short count. `AAR_OP_NET_POLL` carries up to `AAR_NET_POLL_MAX`
+records, with no buffer for a count of zero. The runtime can wait out a
+zero-record poll without posting a request. `AAR_OP_NET_RESOLVE` overwrites
+the host name with up to the number of records in `arg[AAR_A_NET_RESOLVE_MAX]`,
+each with port 0. That argument ranges from 1 to `AAR_NET_RESOLVE_MAX`.
 
-**Waiting.** The runtime sets no timeout of its own for a network request,
-unlike the 30 second deadline of file requests. The client keeps every
-native socket non-blocking. For a call that would wait, the client replies
-at once if the socket has `AAR_SO_NONBLOCK` set or, for a send or receive,
-if the request has `AAR_NETF_DONTWAIT` in `AAR_A_NET_FLAGS`. The reply is
-`AAR_E_AGAIN`, or `AAR_E_INPROGRESS` for a pending connect. A connect that
-succeeds immediately can return `AAR_OK`. When a call waits, the client
+**Waiting.** The 30-second file deadline does not apply to a network request.
+The runtime sets no timeout of its own. The client keeps every native socket
+non-blocking. For a call that would wait, the client replies at once if the
+socket has `AAR_SO_NONBLOCK` set or, for a send or receive, if the request has
+`AAR_NETF_DONTWAIT` in `AAR_A_NET_FLAGS`. The reply is `AAR_E_AGAIN`, or
+`AAR_E_INPROGRESS` for a pending connect.
+A connect can return `AAR_OK` immediately. When a call waits, the client
 replies when the socket is ready, when its timeout option expires
 (`AAR_SO_RCVTIMEO_MS` for receive and accept, `AAR_SO_SNDTIMEO_MS` for send
 and connect), or with `AAR_E_IO` when the app is stopped. While requests
@@ -768,7 +776,7 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_A_NET_WHICH` | 1 | name; `AAR_NAME_*` |
 | `AAR_A_NET_OPTION` | 1 | set option, get option |
 | `AAR_A_NET_VALUE` | 2 | set option |
-| `AAR_A_NET_POLL_COUNT` | 0 | poll; records in `buf`, 1 to `AAR_NET_POLL_MAX` |
+| `AAR_A_NET_POLL_COUNT` | 0 | poll; records in `buf`, 0 to `AAR_NET_POLL_MAX`; no buffer for 0 |
 | `AAR_A_NET_POLL_TIMEOUT_US` | 1 | poll; 0 tests, `AAR_NET_WAIT_FOREVER` waits without a limit |
 | `AAR_A_NET_RESOLVE_FAMILY` | 0 | resolve; `AAR_AF_*`, 0 for any |
 | `AAR_A_NET_RESOLVE_MAX` | 1 | resolve; room for records, 1 to `AAR_NET_RESOLVE_MAX` |
@@ -798,7 +806,10 @@ completion. A 64-bit value is `_HI` then `_LO`.
 
 This is the shared buffer that the runtime allocates at audio open and names in
 the request's `buf`. The completion echoes it in `AAR_R_AUDIO_OPEN_RING`.
-Unlike the control block, it is **little-endian**. Each index has its own line
+The ring header and completion report the granted rate. The app must use the
+grant, which may differ from its request (see
+[audio in the specification](../spec/aar.md#84-audio-aar_group_audio)).
+The ring is **little-endian**. Each index has its own line
 and one writer. The three pointers of `aar_audio` point into one mapping of the
 ring. If `ring` is the address of its first byte, `write_frame` is `ring`,
 `read_frame` is `ring + 0x40` and `samples` is `ring + 0x80`.

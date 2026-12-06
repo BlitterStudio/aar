@@ -1,7 +1,8 @@
 # aar-host
 
-`libaar-host` runs a native build of an AAR app. SDL2 stands in for the
-platform. The app includes `aar/app.h`, defines `aar_main`, and links this
+`libaar-host` runs a native build of an AAR app using SDL2. It builds from
+the app's source and does not load an Arm ELF. The app includes `aar/app.h`,
+defines `aar_main`, and links this
 library. The library provides `main()`, libaar's own `aar_*` and `gl*` wrappers
 (`libaar/src/aar.c` and `gl.c`, which need no libc), the `aar_alloc` and
 `aar_free` of the libc flavor, and an `aar_api` table with the groups listed
@@ -12,15 +13,22 @@ target in freestanding mode. `freestanding_unit` compiles libaar's `aar.c` and
 `gl.c` with the macro set, and its `freestanding.c` by inclusion, to test the
 wrappers over a fake table and the `mem*` routines.
 
-The table claims `AAR_GROUP_DISPLAY`, `AAR_GROUP_INPUT`, `AAR_GROUP_AUDIO`,
-`AAR_GROUP_SERVICES` and `AAR_GROUP_NET`, in `aar_api.groups` and in
-`aar_info.groups`. It adds
-`AAR_GROUP_GL` when the host can make an OpenGL compatibility context (see
-"GL"); without it, `gl_bind`, `gl_swap` and `gl_unbind` are NULL,
-`aar_gl_bind` returns NULL, and the `gl*` wrappers do nothing. The services
-group is present and answers `AAR_E_NOSYS` for what the host does not provide
-(see "Differences from a target"). The network group is present but refused
-with `AAR_E_ACCES` until the runner gets `--net` (see "Network").
+The runner advertises `AAR_GROUP_DISPLAY`, `AAR_GROUP_INPUT`,
+`AAR_GROUP_AUDIO`, `AAR_GROUP_SERVICES` and `AAR_GROUP_NET` in `aar_api.groups`
+and `aar_info.groups`. It adds `AAR_GROUP_GL` when it can create an OpenGL
+compatibility context (see [GL](#gl)). Otherwise `gl_bind`, `gl_swap` and
+`gl_unbind` are NULL, `aar_gl_bind` returns NULL, and the `gl*` wrappers do
+nothing. Unavailable services return `AAR_E_NOSYS` (see [Services](#services)).
+Network calls return `AAR_E_ACCES` until you enable them with `--net`
+(see [Network](#network)).
+
+For a game, use this runner to exercise the frame loop, input mappings,
+PCM generation and GL code. Check pacing, controller ports and rendered
+pixels again on the target. For a tool or productivity app, exercise file
+and console workflows and the fallback when native menus or requesters are
+unavailable. The SDL window cannot test the Amiga dialogs or menu events.
+This runner does not qualify a target for
+[AAR conformance](../conformance/README.md#what-passing-means).
 
 ## Build
 
@@ -50,25 +58,22 @@ aar_host_executable(myapp SOURCES myapp.c)
 ```
 
 `myapp.c` defines `aar_main`. Do not define `main`. `AAR_NOTE` expands to
-nothing in a build for the host, because the compiler is not an Arm target;
-define `AAR_HOST` when an Arm-hosted compiler builds the runner.
+nothing on non-Arm hosts. Define `AAR_HOST` when building a native app for
+an Arm host, so that its `AAR_NOTE` also expands to nothing.
 
-CTest runs the native template tests, marked conformance payloads, contract
-and queue/display fixtures, GL tests, source-level unit tests and libaar's
-freestanding tests. `host-runner/CMakeLists.txt` lists the cases; the Python
-drivers use SDL's dummy video and audio drivers, except for the GL tests, which
-need a context. `gl`, `glconf` and `glpixels` run `--headless` on SDL's
-offscreen driver (EGL, Mesa llvmpipe is enough). `glpixels` runs the strict
-raster and display-list conformance fixture. `glwindow` runs in a window, on
-the display of the machine or under `xvfb-run`. A GL test exits 77, which
-CTest reports as skipped, when the host gives no GL group; set
-`AAR_TEST_REQUIRE_GL=1` to make
-that a failure.
+CTest runs the native templates, marked conformance payloads, GL tests,
+contract fixtures and unit tests listed in [CMakeLists.txt](CMakeLists.txt).
+The Python drivers default to SDL's dummy video and audio drivers. GL
+tests that need a context use `--headless` with SDL's offscreen driver
+(EGL, with Mesa llvmpipe if needed), or a real window for `glwindow`.
+On Linux, `glwindow` uses `xvfb-run` when no display is available. If a
+required context is unavailable, the test exits 77 and CTest reports a
+skip. Set `AAR_TEST_REQUIRE_GL=1` to make that a failure.
 
-A marked conformance payload (`conformance/payloads/conf_<area>.host`) runs
-with `--headless`. Add a `Runner options: <options>` line to the marker to
-pass more runner options. For example, `conf_net.host` adds `--net`. CTest
-registers the payload once both the marker and the matching C file exist.
+CTest registers a payload when both `conformance/payloads/conf_<area>.host`
+and the matching C source exist. The test runs with `--headless`. Add a
+`Runner options: <options>` line to the marker to supply more runner
+options. For example, `conf_net.host` adds `--net`.
 
 ## Run
 
@@ -173,8 +178,8 @@ alt `0x0010`/`0x0020`, left/right Amiga (GUI) `0x0040`/`0x0080`, numeric pad
 
 Ctrl-D/E/F (raw `0x22`/`0x12`/`0x23`) also enqueue `AAR_EV_BREAK` with codes
 `4`/`5`/`6`, on key-down only. Ctrl-C sets the stop flag and latches one
-`AAR_EV_STOP`, and so does a window close, unless the display has
-`AAR_DISPCAP_CLOSE_REQUEST` (see "Mouse, wheel, text and window events").
+`AAR_EV_STOP`. A window close does the same unless the display has
+`AAR_DISPCAP_CLOSE_REQUEST` (see [window events](#mouse-wheel-text-and-window-events)).
 Unmapped scancodes are ignored. The queue holds 256 ordinary events and drops
 the newest when full, except mouse motion, which is merged. `AAR_EV_STOP` and
 `AAR_EV_LOW_MEMORY` are separate latches: a full queue cannot drop them, and
@@ -207,12 +212,11 @@ reports for the logical size. The position can lie outside the surface, with a
 button held or not, and a motion event reports it even when the pointer did not
 move.
 
-The queue merges what it cannot hold. When 256 events wait, a further motion
-event is not dropped: relative deltas are summed (saturating at the `int16_t`
-range) and an absolute event keeps the latest position, in one event that joins
-the queue as soon as the app has taken one. A button change or another event
-that finds the queue full is dropped. Other events keep their place behind the
-merged motion.
+When 256 events are queued, relative motion deltas accumulate in one
+pending event (saturating at the `int16_t` range). For absolute motion,
+that pending event keeps the last position. It joins the queue as soon as
+the app takes an event. A button change or other ordinary event that finds
+the queue full is dropped. Later events cannot overtake the pending motion.
 
 `AAR_EV_WHEEL` is sent for `SDL_MOUSEWHEEL` and needs no flag: `dx` is positive
 to the right and `dy` positive towards the user, which undoes SDL's direction
@@ -240,6 +244,11 @@ neutral state. A raw SDL joystick that is not a game controller keeps the older
 mapping: joystick 0 is Amiga port 1 (the game port), joystick 1 is port 0,
 `dx`/`dy` are `-1`, `0`, or `1`, and fire is button 0 in `buttons` bit 0.
 
+SDL controllers test the app's input handling. On AmigaOS, the client can
+read physical CD32 pads on ports 0 and 1 when the user opts in with
+`CD32=<ports>` in `aar-run`. Test on those ports if the app depends on their
+mapping, and check Amiga keyboard and mouse behavior there as well.
+
 ## Differences from a target
 
 ### Info
@@ -258,9 +267,10 @@ Headless vsync does not wait for a 50/60 Hz blank. A windowed
 renderer uses SDL vsync when the driver provides it. `aar_sleep_us` is
 host-clock sleep, not a platform tick.
 
-`aar_time_unix_us` is the real-time clock of the host (`clock_gettime` with
-`CLOCK_REALTIME`, `GetSystemTimeAsFileTime` on Windows), in microseconds since
-1970 UTC. It never steps by itself and is never `AAR_E_NOSYS`.
+`aar_time_unix_us` reads the host's wall clock (`clock_gettime` with
+`CLOCK_REALTIME`, `GetSystemTimeAsFileTime` on Windows), in microseconds
+since 1970 UTC. It can change when the system clock is adjusted. Use
+`aar_time_us` for elapsed time.
 
 ### Log
 
@@ -286,6 +296,11 @@ The host shows the surface in an SDL window, so `AAR_DISPLAY_WINDOW` is
 granted whenever it is asked for. The other flags of API 0.6 are granted as
 asked, except that `AAR_DISPLAY_RESIZABLE` needs `AAR_DISPLAY_WINDOW`. A flag
 bit above `AAR_DISPLAY_SCALE` is `AAR_E_INVAL`.
+
+The SDL window has no native Amiga menu strip. `aar_display_set_menu`
+returns `AAR_E_NOSYS`, and the input script cannot generate `AAR_EV_MENU`.
+Check keyboard and mouse controls here. Test native menu installation,
+selections and shortcuts on a target with the built-in public window.
 
 `AAR_DISPLAY_RESIZABLE` makes the window resizable. When SDL reports a new
 window size the app gets `AAR_EV_RESIZE`, with the size divided by `--scale`
@@ -316,12 +331,11 @@ formats. The desktop mode is the preferred one (`AAR_MODEF_PREFERRED`) and is
 added when SDL's list lacks it. `aar_display_set_title` calls
 `SDL_SetWindowTitle` and the title stays when a bind replaces the window.
 
-`aar_display_pointer` acts on the SDL cursor, which belongs to the whole
-process: hidden is `SDL_ShowCursor(SDL_DISABLE)`, busy is SDL's wait-arrow
-system cursor (a video driver without system cursors, such as the dummy one,
-accepts the call and shows nothing), and a custom pointer is an SDL colour
-cursor made from the ARGB pixels, which SDL copies. Closing the display
-restores the default cursor.
+`aar_display_pointer` sets the process-wide SDL cursor. It hides the
+cursor with `SDL_ShowCursor(SDL_DISABLE)` or uses SDL's wait-arrow cursor
+for busy. A driver without system cursors, such as the dummy one, accepts
+the call and shows nothing. SDL copies the ARGB pixels for a custom
+cursor. Closing the display restores the default cursor.
 
 `aar_display_wait_vblank` is an estimate from the clock. The runner takes the
 refresh rate of the display and treats the multiples of its period after the
@@ -422,17 +436,23 @@ stderr, falls back to the dummy video driver, and the GL group is absent. Many
 SDL builds for Windows and macOS have no EGL in the offscreen driver, so there
 GL needs a window.
 
-The host GL is more capable than a card's renderer. It takes enums, formats and
-texture sizes that the target does not handle, and it follows the GL
-specification where a card's renderer makes its own choice. An app that is
-right on the host can still draw wrongly on the target, so check the frame
-there. The runner has no strict mode that rejects what the reference platform
-lacks. The matrix of `templates/mgl_conformance.c` shows the effect: it records
-what MiniGL on RasterIX draws, so on the host it reports the cases where GL
-differs (the colour that an alpha texture gives, the alpha of an RGB or
-luminance texture under `GL_REPLACE`, `GL_DECAL` on a format that has no
-defined result) and exits 1. `glconf` requires the cases that the GL 1.1
-specification fixes to match.
+SDL uses the host's OpenGL implementation. It can accept enums, formats
+and texture sizes that the target renderer rejects. The runner has no
+mode that restricts it to the target's capabilities. The
+[MiniGL matrix](../templates/mgl-conformance-README.md) compares pixels
+against MiniGL's choices, including the colour of alpha textures, the
+fragment alpha for RGB or luminance textures under `GL_REPLACE`, and
+`GL_DECAL` on formats for which OpenGL leaves the result undefined.
+The probe reports differences and exits 1 if any case fails. `glconf`
+checks only the groups its checker selects for their specified results.
+
+For raster positions, bitmaps, pixel uploads and display lists, check that
+the GL table covers each optional slot you use and that its pointer is
+non-NULL. `glpixels` runs the
+[strict raster and display-list fixture](../conformance/README.md#raster-and-display-list-fixture)
+on the host. Run the same fixture on the intended renderer before relying
+on those calls. Passing on the host does not establish target support or
+matching pixels.
 
 The host also exposes differences in the other direction. Mesa's `glGenLists`
 reserves names with dummy display lists that its `glIsList` counts as
@@ -442,12 +462,18 @@ of the driver's reservation behavior.
 
 ### Audio
 
-Stereo S16LE with an 8192-frame ring at 22050, 44100 or 48000 Hz;
-the granted rate is the requested one. `aar_audio_get_stats` counts an
-underrun when the SDL callback finds the ring short of a buffer; with
-`--audio-null` nothing underruns. The ring uses the header and sample layout
-in [spec section 8.4](../spec/aar.md#84-audio-aar_group_audio). It is plain host
-memory shared with the SDL callback.
+The runner uses an 8192-frame S16LE stereo ring and grants the requested
+rate: 22050, 44100 or 48000 Hz. `aar_audio_get_stats` counts an underrun
+when the SDL callback cannot fill its buffer from the ring. `--audio-null`
+drains queued frames when the runner pumps, without real-time pacing or
+underrun counting. Use it to compare PCM output, not to measure playback.
+
+The ring follows [spec section 8.4](../spec/aar.md#84-audio-aar_group_audio)
+and lives in process memory shared with the SDL callback. Read `rate` and
+`frames` from the returned `aar_audio`: a target may grant a different
+supported rate or refuse an optional rate, and the ring size can differ.
+Check timing and underruns on the target with the intended audio route.
+The host runner does not exercise AHI or a card's mixer.
 
 ### Shared buffers
 
@@ -462,17 +488,28 @@ The host is coherent, so `aar_publish` and `aar_acquire` are fences and
 `AAR_SHAREDF_COHERENT` is set. An alignment is rounded up to the granule and
 must then be a power of two.
 
+The resolver lets a native test look up a token; the runner has no separate
+`aar.library` client to map and retire views. Test the publish, unmap,
+acknowledge and free sequence on the target, as
+[C-SHARED.29](../conformance/TESTS.md#c-shared-shared-buffers-and-visibility-sections-42-43-95-103-105)
+does.
+
 ### Files
 
-The path policy of the standard applies. Relative paths stay under
-`--root`. A parent step above it or a leading `/` that would leave it is
-`AAR_E_ACCES`, and so is a `:` unless `--abs`. `//` is a parent step,
-as in an AmigaDOS path. `aar_map_file` reads at most 16 MiB into a
-runtime-owned shared block, so the file counts against the shared limit.
-A larger file is `AAR_E_NOSPC` and a zero-length file is `AAR_E_NOMEM`.
-`aar_file_list_next` classifies an entry through the open directory
-(`fstatat`), so a listing keeps working after its directory, or a parent of
-it, is renamed.
+Relative app paths are resolved from `--root`. An AmigaDOS parent step
+(a leading `/` or an extra `/` between components) or `..` cannot step
+above that root. A path containing `:` returns `AAR_E_ACCES` unless
+`--abs` passes it as a native path. Host paths do not emulate AmigaDOS
+volumes or assigns. The root check is lexical and does not confine
+symlinks or junctions, so use trusted apps and test directories.
+
+`aar_map_file` reads at most 16 MiB into a runtime-owned shared block,
+which counts against the shared limit. A larger file gives `AAR_E_NOSPC`
+and an empty file gives `AAR_E_NOMEM`. `aar_file_list_next` uses the native
+directory enumeration. On POSIX it classifies entries through the open
+directory with `fstatat`, so classification still works if that directory
+or a parent is renamed. On Windows it uses the attributes from
+`FindFirstFile` and `FindNextFile`.
 
 The async file calls use a background SDL worker on the same stream
 as the synchronous calls. Submission copies writes into private staging memory;
@@ -490,18 +527,20 @@ waits for any outstanding native operation before closing the streams. As with
 synchronous writes, success means the bytes were accepted by stdio, not that
 they are durable on disk.
 
-The calls of API 0.6 resolve their paths as `aar_file_open` does. Those that
-change something (`aar_file_delete`, `aar_file_rename`, `aar_dir_create`,
-`aar_file_set_date`, `aar_file_set_protect`, `aar_file_truncate`) are refused
-with `AAR_E_ACCES` after a stop request. `aar_file_open` and `aar_file_write`
-are not (spec 3.7 lets a call after a stop complete).
+The path-based calls added in API 0.6 resolve paths as `aar_file_open` does.
+After a stop request, `aar_file_delete`, `aar_file_rename`, `aar_dir_create`,
+`aar_file_set_date`, `aar_file_set_protect` and `aar_file_truncate` return
+`AAR_E_ACCES`. A synchronous `aar_file_open` or `aar_file_write` can still
+complete (spec 3.7).
 
-`aar_file_get_comment` and `aar_file_set_comment` are not served: a POSIX or
-Windows file has no AmigaDOS comment, and the runner does not keep one in an
-extended attribute or a side file. Both answer `AAR_E_NOSYS` and write
-nothing. The conformance rows C-FILE.53 and C-FILE.55 show that answer here.
+`aar_file_get_comment` and `aar_file_set_comment` return `AAR_E_NOSYS`
+without writing anything. The runner does not store AmigaDOS comments in
+extended attributes or side files. Conformance rows C-FILE.53 and C-FILE.55
+accept that result.
 
-`aar_file_request` is not served by the host runner and returns `AAR_E_NOSYS`.
+`aar_file_request` and `aar_requester` return `AAR_E_NOSYS`. Use the host
+runner to test your fallback, such as taking a file path as an argument.
+Use `aar-run` on AmigaOS to test the native file chooser and message dialog.
 
 `aar_file_delete` is `unlink` or `rmdir`. A directory that is not empty is
 `AAR_E_EXIST`. An object in use is `AAR_E_BUSY`, as a locked object is on
@@ -514,9 +553,10 @@ a parent directory does not hold a child. A delete-protected object is
 the same object (the same device and inode, so a hard link counts, or the same
 file index on Windows) are `AAR_OK` and nothing changes, with or without the
 flag. An existing other target is `AAR_E_EXIST` without `AAR_RENAME_REPLACE`;
-that is a check before the rename, so another process can still slip a file
-in. With the flag a file can replace a file. A delete-protected target is
-`AAR_E_ACCES` and a target in use (as for `aar_file_delete`) is `AAR_E_BUSY`.
+the runner checks before the rename, so another process can create the target
+between the check and the rename. With the flag a file can replace a file.
+For a target other than a symbolic link, delete protection gives `AAR_E_ACCES`
+and an in-use target (as for `aar_file_delete`) gives `AAR_E_BUSY`.
 On POSIX a directory can replace an empty directory; a file and a directory
 cannot replace each other, and replacing a non-empty directory returns
 `AAR_E_EXIST`. Moving a directory into itself or moving across file systems
@@ -608,8 +648,8 @@ of input.
 
 ### Heap
 
-`aar_heap_grow` and `aar_heap_shrink` commit and release whole 1
-MiB frames inside a reserved 8 MiB arena. The range does not move. Growth
+`aar_heap_grow` and `aar_heap_shrink` commit and release whole 1 MiB granules
+inside a reserved 8 MiB arena. The range does not move. Growth
 past that limit, or when the arena could not be reserved, returns
 `AAR_E_NOMEM`. A zero or non-MiB size is `AAR_E_INVAL`. `aar_get_heap_info`
 reports the commit, that limit, and the uncommitted remainder as `pool_free`.
@@ -629,12 +669,15 @@ return `AAR_E_NOSYS`, which the services group allows for unavailable codecs.
 
 ### Network
 
-The network group is advertised even when it is off. As with the `NET` switch
-in `aar-run`, the default is to refuse every network call with `AAR_E_ACCES`.
-With `--net`, apps can connect to and listen on the host network, not just
-loopback. The runner uses BSD sockets on Linux and macOS and Winsock on
-Windows. IPv6 sockets are IPv6 only; opening one returns `AAR_E_NOSYS` if the
-host has no IPv6 socket support.
+The runner advertises `AAR_GROUP_NET` even when networking is disabled.
+Without `--net`, every network call returns `AAR_E_ACCES`, as without `NET`
+in `aar-run`. With `--net`, apps can connect to and listen on the host network
+beyond loopback. The runner uses BSD sockets on Linux and macOS and Winsock
+on Windows. IPv6 sockets are IPv6 only; opening one returns `AAR_E_NOSYS` if
+the host lacks IPv6 support. The reference Amiga client uses IPv4
+`bsdsocket.library` and also returns `AAR_E_NOSYS` for an IPv6 socket. Test
+both disabled networking and IPv4 operation if the app can run offline or
+on an IPv4-only target.
 
 The runner allows 16 sockets alongside 16 files. A file call on a socket id
 or a network call on a file id returns `AAR_E_BADF`. The runner closes sockets
@@ -657,7 +700,11 @@ Numeric addresses never go to DNS. Other names use the host resolver and
 return addresses in its order, without duplicates. A stopped lookup can
 return to the app before the host resolver finishes.
 
-### Isolation
+### Isolation and debugging
 
-The host is not an isolated runtime. A bad pointer crashes the
-process instead of returning `AAR_E_FAULT`, and `isolate` does not run here.
+The app and runner share one process. A bad pointer can crash the process
+instead of returning `AAR_E_FAULT`, and the `isolate` template does not run
+here. Debug a native build with the host's debugger. The runner does not
+load an Arm ELF or implement the target's live debug channel; use
+[`aar-run` with GDB](../client/run/README.md#live-gdb) on a supported A32
+runtime to debug the target build.

@@ -5,17 +5,18 @@ The supplied archive declares the fixture MIT-licensed; its C source and
 Python linker credit `bubbob42`. See [LICENSE](LICENSE). The checked-in ELF
 and map are the originals from that archive.
 
-Apple Clang compiles `fixture.c` and `pielink.py` links it, without GNU ld,
-libaar, or startup objects. The image is a little-endian A32 EABI5 hard-float
-`ET_DYN` (`e_flags = 0x05000400`). Its `PT_DYNAMIC` names four
-`R_ARM_RELATIVE` entries in one REL table. `AAR_NOTE(0, 0, 0, 0)` emits a
-40-byte version-1 descriptor for A32 and API 0.6, with default stack, no
-minimum heap, and no requested groups.
+Apple Clang compiles `fixture.c` and `pielink.py` links the object without
+GNU ld, libaar or startup objects. The image is a little-endian A32 EABI5
+hard-float `ET_DYN` (`e_flags = 0x05000400`). Its `PT_DYNAMIC` describes
+one REL table with four `R_ARM_RELATIVE` relocations. `AAR_NOTE(0, 0, 0, 0)`
+emits a 40-byte version-1 descriptor for A32 and API 0.6, with the
+default stack size, no minimum heap and no requested groups.
 
-`make check-tool` checks the original ELF with `aar-check`; the placement
-case in `make check-loader-host` checks the note fields and the four data
-and function pointers at app base `0x20000000`. The original linker map
-names the targets. Neither test rebuilds nor executes the A32 payload.
+`make check-tool` checks the supplied ELF with `aar-check`.
+`make check-loader-host` checks the note and verifies that the loader
+relocates four pointers to the data and function addresses recorded in
+the original map, with the app placed at `0x20000000`. Neither check
+rebuilds or executes the A32 payload.
 
 ## Rebuilding
 
@@ -33,9 +34,9 @@ cmp tests/data/aar-clang-fixture/aar-clang-fixture.elf \
     tests/data/aar-clang-fixture/build/aar-clang-fixture.elf
 ```
 
-The recipe contains the original compiler flags and writes the rebuilt ELF
-and map under `build/`, leaving the originals untouched. `AAR` defaults to
-this checkout for builds that do not need to reproduce the original bytes.
+The Makefile uses the original compiler flags and writes the rebuilt ELF and
+map to `build/` without changing the originals. `AAR` defaults to this
+checkout. Use the original headers and compiler to compare the bytes.
 
 The original ELF is 9,080 bytes. SHA-256:
 

@@ -3,9 +3,11 @@
 Suite version: 0.2
 Specification: AAR API 0.6 (draft), section 11
 
-One row per test id. The runner (`runner/aar-conf.c`) and the payloads
-(`payloads/`) print one `AAR-CONF <id> PASS|FAIL|SKIP <detail>` line per id; the
-scripts in `tools/` read this file, so keep the table format exactly as it is.
+The runner (`runner/aar-conf.c`) and payloads (`payloads/`) use
+`AAR-CONF <id> PASS|FAIL|SKIP <detail>` for results. The tools parse the
+table columns, the operator prompts in the `check` column and its
+literal `SKIP no PLATFORM route` marker. Keep the table format and those
+strings intact.
 
 ## How to read the tables
 
@@ -18,21 +20,19 @@ Columns, in this order: `id`, `spec` (section of the specification), `level`,
 | group | `core`, `display`, `input`, `audio`, `gl`, `services`, `net`: the group that must be declared in `AARInfo.groups` for the test to apply. `zz9000`: applies when `AARInfo.platform_id` is `AAR_PLATFORM_ZZ9000` (a platform extension of the standard, section 8.8). |
 | profile | `any`, `a32` or `a64`. A test of another profile is not printed and does not count. |
 | judged by | `payload`: a conformance app judges it from inside and prints the line (the runner relays it and fails the id if it is missing); the check text says when the runner takes part as a peer. `runner`: the client side judges it, black box, through `aar.library`. `operator`: needs a person or an external event; `SKIP manual` unless the runner is started with `INTERACTIVE`. `none`: not tested; the check text says why. |
-| impl | `yes`: the suite prints this id today (the scripts check that it is in the sources). `todo`: not written yet; the runner prints `SKIP not implemented` for it, which keeps a full run from claiming conformance. |
+| impl | `yes`: the suite reports this id. `todo`: the test is not implemented. The runner skips applicable `todo` tests with reason `suite: not implemented in this version`, except `none` rows, which it does not select. An applicable `MUST` test skipped for that reason prevents a `CONFORMS` verdict. |
 
-Rules of section 11.1 that the runner applies: a platform conforms when every
-`MUST` test of every declared group and of `core` passes; a `SKIP` is allowed
-only for a test of an undeclared group or a `SHOULD` test, and has a reason.
-One more skip is allowed: a `MUST` row whose check text says `SKIP no PLATFORM route`
-(C-AUDIO.1 to C-AUDIO.9 and C-AUDIO.16 to C-AUDIO.18) may skip with a reason
-that starts with those words because the route is optional (spec 8.4).
-A `SKIP` whose reason starts with `host:` is allowed only in a run on the host
-runner or another environment that is not a platform (it never counts toward a
-platform's verdict, because a platform's run has a client and a full table).
+The runner applies section 11.1: every `MUST` test of a declared group and of
+`core` must pass. Every `SKIP` needs a reason and must be for an undeclared
+group, a `SHOULD` test or a `MUST` row that checks the optional `PLATFORM`
+audio route. For the audio exception, the check text says `SKIP no PLATFORM route`
+(C-AUDIO.1 through C-AUDIO.9 and C-AUDIO.16 through C-AUDIO.18), and the reason
+starts with `no PLATFORM route` (spec 8.4).
 
-Spec statements that say MAY, describe internals, or cannot be observed from an
-app or a client are listed with judge `none` and a reason, so that every MUST and
-SHOULD of sections 2 to 11 has an id or an explicit "not tested".
+A reason starting with `host:` is allowed in the host or qemu fixture only.
+It is not a valid skip reason in a platform report. Rows judged by `none`
+document rules the suite does not run, including permissions marked `MAY`
+and requirements that a client or app cannot observe.
 
 ## C-ELF: image refusal and acceptance (sections 2.2, 2.3, 5.2)
 
@@ -187,6 +187,10 @@ because the registers differ.
 
 ## C-SHARED: shared buffers and visibility (sections 4.2, 4.3, 9.5, 10.3, 10.5)
 
+C-SHARED.29 needs the platform's client. It checks that the client unmaps
+both live views and acknowledges retirement before the app frees the block.
+The standalone host payload skips this row because it has no such peer.
+
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
 | C-SHARED.1 | 4.2 | MUST | core | any | payload | yes | `shared_alloc` with `flags` other than 0 is `AAR_E_INVAL` |
@@ -288,9 +292,9 @@ The runner prepares a fixture tree under its root before the payload starts
 a known date, a directory with five files, a chain of directories for the longest
 path) and checks the files the payload leaves behind.
 
-The native requester cases use the real file chooser. Run them individually on
-the card with `aar-conf ONLY=C-FILE.57 INTERACTIVE` and
-`aar-conf ONLY=C-FILE.58 INTERACTIVE`. Use the default ROOT or a scratch drawer.
+Run the native file chooser cases individually on the target with
+`aar-conf ONLY=C-FILE.57 INTERACTIVE` and
+`aar-conf ONLY=C-FILE.58 INTERACTIVE`. Use the default `ROOT` or a scratch drawer.
 Both cases skip if the slot or the client's native backend is unavailable.
 
 The message requester cases also require an exact `ONLY` and `INTERACTIVE`.
@@ -522,8 +526,8 @@ The runner supplies its own display table to `aar_serve` (pixel memory it names
 with `AARSharedToken`, where the platform allows) and reads the presented frames
 from it; with a real screen the picture is judged by the operator.
 
-The native menu row uses the client's built-in public window, not the
-runner's display table. Run it separately with
+C-DISPLAY.37 uses the client's built-in public window in place of the
+runner's replacement display. Run it separately with
 `aar-conf ONLY=C-DISPLAY.37 INTERACTIVE`; see the [operator procedure](README.md#native-menus).
 
 | id | spec | level | group | profile | judged by | impl | check |
@@ -624,12 +628,14 @@ group provides.
 
 ## C-GL: GL group (section 8.5)
 
-The payload is `templates/mgl_conformance.c` adapted to print these ids; its
-matrix cases map onto C-GL.6.
+The payload shares the texture-environment matrix with
+[`mgl-conformance`](../templates/mgl-conformance-README.md) and reports its
+matrix result as C-GL.6.
 
-For C-GL.18 to C-GL.23, an unavailable slot passes the conditional check with
-the detail `optional GL slots not available`. The `conf:variant=pixels`
-fixture instead requires all the slots for these six rows.
+For C-GL.18 through C-GL.23, a missing slot passes the conditional check
+with detail `optional GL slots not available`. The separate
+[`conf:variant=pixels` fixture](README.md#raster-and-display-list-fixture)
+requires all the slots those six rows exercise.
 
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
@@ -684,6 +690,10 @@ The runner skips C-NET when `AAR_GROUP_NET` is not declared. The payload also
 skips when run without the group. C-TABLE.8 checks absent group slots and
 wrappers; C-TABLE.32 and C-TABLE.33 check the 14 network slots and the
 per-app `max_sockets` limit.
+
+Use the [network group instructions](README.md#network-group) for the host
+and platform commands. The reference Amiga client is IPv4 only; the host
+runner can also exercise IPv6 when the host stack supports it.
 
 | id | spec | level | group | profile | judged by | impl | check |
 |---|---|---|---|---|---|---|---|
@@ -755,10 +765,10 @@ per-app `max_sockets` limit.
 
 ## Spec questions for review
 
-Statements that are ambiguous, contradict another statement, or cannot be tested
-as written. Each has a number that the tables refer to. Each is marked `settled`, with the
-section of the specification that decides it, or `open` where it was put to the other platform
-developers.
+These questions record ambiguities, contradictions and requirements the suite
+cannot test as written. The tables refer to the question numbers. `settled`
+points to the specification section that resolves the question. `open` marks
+a question still before the platform developers.
 
 1. **Verdict for statements without a keyword** (11.1). Sections 4 to 10 state
    many rules in plain present tense ("`aar_time_us` returns monotonic

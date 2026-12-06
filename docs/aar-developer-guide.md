@@ -5,13 +5,11 @@ SPDX-License-Identifier: MIT
 
 # AAR developer guide
 
-AAR, the Amiga ARM Runtime, lets an AmigaOS program start a native ARM program,
-called an app, on hardware next to or under the Amiga. The Amiga side loads the
-ELF, the runtime on the ARM side checks it and passes it a function table, and
-the runtime reclaims every resource when the app stops or faults. The app sees
-a display, input, audio, files, a console, a message queue, a heap and shared
-buffers, and, where the platform has the group and the user allows it, network
-sockets. It sees nothing else.
+AAR lets an AmigaOS client run an ARM app on an attached platform. The client
+streams the ELF, and the runtime checks it and passes the app a function
+table. Apps use core services such as files and messages, and request the
+optional service groups they need. The client handles requests that need
+AmigaOS, and the runtime reclaims the app's resources when it ends.
 
 Apps are trusted programs. A runtime may isolate them from each other and from
 the platform (`AAR_INFOF_ISOLATED`), which protects against ordinary bugs. It
@@ -24,6 +22,41 @@ wrappers), `note.h` (`AAR_NOTE`), `gl.h` (the GL table and wrappers) and
 [aar-api.md](aar-api.md). `transport.h` is for platform implementers and is
 described in [transport.md](transport.md); an app does not include it. The
 normative text is the [specification](../spec/aar.md).
+
+## First app
+
+Build the Hello template for the platform you plan to use. For the ZZ9000,
+use A32. From the repository root in a POSIX shell with Docker:
+
+```sh
+docker build -f docker/Dockerfile -t aar-sdk .
+mkdir -p build
+docker run --rm --mount "type=bind,source=$PWD/build,target=/out" aar-sdk sh -ec '
+  cmake -S "$AAR_SDK/cmake/example" -B /out/quickstart-a32 \
+    -DCMAKE_TOOLCHAIN_FILE="$AAR_SDK/cmake/aar-toolchain-a32.cmake"
+  cmake --build /out/quickstart-a32 --target hello
+'
+```
+
+CMake checks the resulting `build/quickstart-a32/hello.elf` with `aar-check`.
+For an A64 target, use `aar-toolchain-a64.cmake` and a separate build
+directory. Copy the ELF to `RAM:hello.elf` on an Amiga with a matching
+runtime and [aar-run](../client/run/README.md#platform-notes). In the
+Amiga Shell:
+
+```text
+Stack 32768
+aar-run RAM:hello.elf
+```
+
+The app logs `hello aar` and exits with status 0. If you already have the
+cross toolchain and sysroot, use [Make or CMake](#building) without Docker.
+To start on a PC, use the [native runner](#running-on-a-pc) instead of
+building an ARM ELF.
+
+For a game, start with the [display and input loop](#porting-an-sdl-style-game-loop).
+For an editor or utility, start with the
+[window, document and save workflow](#building-a-windowed-productivity-app).
 
 ## Profiles
 
@@ -85,9 +118,8 @@ without closing its handle, the library releases the handle and stops the app.
 Teardown is ordered and idempotent: new calls are blocked, waits and work that
 hold app pointers are cancelled, display, audio, GL and decoder resources are
 released, mappings and shared buffers are released, and only then is the end
-reason published. An app that exits normally has no cleanup to do for the
-runtime's sake, but should still release a resource promptly when another
-program might want it.
+reason published. Close display, audio and other resources when the app
+no longer needs them so another app can claim them.
 
 ## Watchdog
 
@@ -442,14 +474,14 @@ serves it with dos.library and its own AmigaDOS rights. Paths are AmigaDOS
 paths, at most 255 bytes plus a NUL. The client chooses the root. The
 recommended default, which aar-run follows, is:
 
-- Relative paths resolve under the Shell's current directory, the icon's
-  directory, or an explicit root.
+- Relative paths resolve under the Shell's current directory, the app
+  image's directory for Workbench, or the Workbench `ROOT` override.
 - A path that would leave the root through `..` or a leading `/` is refused
   with `AAR_E_ACCES`.
 - A path with a volume or assign prefix (a `:`) is refused unless the client
   allowed absolute paths.
 
-This is path hygiene, not a security boundary.
+The root constrains path resolution. It does not sandbox the app.
 
 At least 16 files and, in a separate table, 16 directory lists can be open.
 Ids are small integers from `AAR_FD_BASE` (3), chosen by the runtime, and a bad
@@ -463,9 +495,9 @@ protection, truncate and ask for volume space with `aar_file_delete` and its
 siblings (see the [reference](aar-api.md)). `aar_time_unix_us` gives the wall
 clock, and `aar_get_locale_info`, `aar_env_get` and `aar_clip_read` the user's
 locale, environment variables and clipboard.
-`aar_map_file` is optional: it reads a whole file into a read-only buffer that
-the runtime owns, and a platform may return `AAR_E_NOSYS`. Put data files under
-the root, and do not hard-code a volume unless the launcher allows absolute
+If supported, `aar_map_file` loads a file into a runtime-owned read-only
+buffer. Fall back to file reads on `AAR_E_NOSYS`. Put data files under the
+root, and do not hard-code a volume unless the launcher permits absolute
 paths.
 
 For a user-selected file, use [`aar_file_request`](aar-api.md#aar_file_request)
@@ -486,10 +518,11 @@ count separately. For a read, use the bytes only after collection.
 
 The calls are optional. If submission returns `AAR_E_NOSYS`, or a client
 reports that status on collection, schedule the synchronous fallback
-outside the interactive loop. Don't silently retry a failed write: some
-bytes, including an unconfirmed final chunk after a stop or timeout, may
-have reached the file. Wait until successful collection before closing a
-normal transfer. `aar_msg_wait` does not wait for file tickets.
+outside the interactive loop. Before retrying a failed write, account for
+partial changes to the file: some bytes, including an unconfirmed final
+chunk after a stop or timeout, may have reached disk. Wait for terminal
+collection before closing a normal transfer. `aar_msg_wait` does not wait
+for file tickets.
 
 ## Native message requester
 
@@ -514,13 +547,12 @@ bytes, separate from stdout, for the platform's debug output and for the client.
 Use `aar_log` for traces and stdout for the user. The ZZ9000 rate limits are
 recorded in [C-CON.10](../conformance/TESTS.md#c-con-console-and-log-section-72-104).
 
-The client decides what the console is: the Shell's `Output()` and `Input()`, or
-a window it opens on the first console call for a Workbench launch. On AmigaOS
-3.2, Ctrl-\ does not end keyboard input, not even for `Type *`. Stop a
-keyboard-fed app with Ctrl-C, and deliver end of input by redirecting a file
-(`aar-run app.elf <file`). If the app is blocked in a keyboard read when it stops,
-the console cannot cancel the line read it has open, and aar-run prints
-`press Return to finish.`.
+In a Shell launch, aar-run uses the Shell's input and output handles. On
+Workbench it opens a window for both launcher output and the app console.
+On AmigaOS 3.2, Ctrl-\ does not end keyboard input, even for `Type *`. To
+provide end of input, redirect a file (`aar-run app.elf <file`). To stop a
+keyboard-fed app, press Ctrl-C. If a line read is pending, aar-run prints
+`press Return to finish.` because it cannot cancel that read.
 
 ## Networking
 
@@ -732,10 +764,12 @@ aar_add_executable(myapp SOURCES main.c render.c)
 Configure with
 `-DCMAKE_TOOLCHAIN_FILE=$AAR_SDK/cmake/aar-toolchain-a32.cmake` (or
 `aar-toolchain-a64.cmake`). `aar_add_executable(<name> SOURCES ... [FREESTANDING]
-[PROFILE a32|a64])` links the image and runs `aar-check` after the link. A
-project that builds both profiles configures twice, once per toolchain file, or
-passes `PROFILE` to build one target for a profile. A project with C++ sources
-lists `CXX` in `project()`: `project(myapp C CXX ASM)`.
+[PROFILE a32|a64])` links the image and runs `aar-check` after the link. To
+build both profiles, configure separate build directories with their
+respective toolchain files. `PROFILE` checks that the target matches the
+configured toolchain; it does not select a different compiler.
+A project with C++ sources lists `CXX` in `project()`:
+`project(myapp C CXX ASM)`.
 
 ### Checking an image
 
@@ -1022,11 +1056,22 @@ Apps must not depend on the scheduler quantum or API-body preemption policy.
 
 The [host-runner manual](../host-runner/README.md) describes native PC builds,
 its options and differences from a target. SDL2 supplies display, input,
-audio and, through its OpenGL context, the GL group, so a GL app runs there
-too; that GL is more capable than a card's renderer, so passing on the PC does
-not show that the app stays inside what the target supports. The runner does
-not load an ARM ELF. Check timing, memory limits and watchdog behaviour on the
-target platform.
+audio and, when SDL can create a compatible desktop OpenGL context, GL.
+The runner does not load an ARM ELF. Use it for app logic, input scripts
+and filesystem tests, then check rendering, timing, memory limits and
+watchdog behaviour on the target. For a third-party project, use
+`aar_host_executable` from the runner's CMake file.
+
+Build the examples with the [native runner CMake project](../host-runner/README.md#build).
+From the repository root on Linux or macOS, run this display smoke test:
+
+```sh
+./build-host/pixels --headless --frames 2 --dump-front build-host/frame.bin
+```
+
+For an interactive run, use `./build-host/pixels --scale 2` and press a key
+to exit. Use the runner's [input scripts](../host-runner/README.md#input-script)
+to repeat input paths in your own app.
 
 ## Debugging
 
@@ -1052,10 +1097,11 @@ aarch64-none-elf-addr2line -e app.elf -f -C <pc minus load base>
 `aar-run app.elf CRASHLOG=RAM:crash.txt` writes the end reason, the registers, the
 load base, the ELF path and the stack words to a text file when the app faults or
 stalls. The format is in the [aar-run manual](../client/run/README.md#crashlog).
-Build the app with `-g` and keep the ELF that you ran, then:
+Build the app with `-g`. Copy the report and matching ELF to your development
+machine, then pass the local ELF path:
 
 ```text
-python3 tools/aar-symbolize crash.txt
+python3 tools/aar-symbolize --elf app.elf crash.txt
 ```
 
 `aar-symbolize` subtracts the load base, names `pc` and `lr` with
@@ -1072,11 +1118,16 @@ it from the top, and trust it least where the code has no frame pointers.
 
 ### Profiler
 
-To see where a program spends its time, ask the platform to sample the pc:
+Ask the platform to sample the program counter (PC):
 
 ```text
 aar-run app.elf PROFILE=100 PROFILEFILE=RAM:samples.bin
-python3 tools/aar-profile RAM:samples.bin
+```
+
+Copy `samples.bin` and the matching ELF to your development machine, then run:
+
+```sh
+python3 tools/aar-profile --elf app.elf samples.bin
 ```
 
 `PROFILE` is the rate in samples per second, which the platform may lower, or ignore
@@ -1089,10 +1140,10 @@ of its own does the same with `AAR_TAG_PROFILE_HZ` and `AARReadProfile`
 
 ### Live debugging with GDB
 
-Start the A32 app with [`aar-run GDB=<port>`](../client/run/README.md#live-gdb).
-On the development machine, load the same ELF with debug information and
-connect to the launcher. If the launcher was set to allow this machine's
-address, use the Amiga's address, not the development machine's:
+Start the A32 app with [`aar-run GDB=<port>`](../client/run/README.md#live-gdb)
+and keep the exact ELF with debug information on the development machine.
+For a remote development machine, set `GDBPEER` to that machine's IPv4
+address. In GDB, connect to the Amiga's address:
 
 ```text
 arm-none-eabi-gdb app.elf
@@ -1107,11 +1158,6 @@ only this app's registers and readable memory. If the runtime supports
 breakpoints and single-step, use `break aar_main`, `continue` and `stepi`.
 See [Live GDB](../client/run/README.md#live-gdb) for ZZ9000 requirements.
 
-`aar_log` lines arrive at the client; platform sinks may have separate rate
-limits (see [C-CON.10](../conformance/TESTS.md#c-con-console-and-log-section-72-104)).
-stdout and stderr are the console, not that log. A missing console on
-Workbench means the app has not called a console function yet.
-
 ## Performance
 
 **A32.** Compile with the profile's flags, `-mcpu=cortex-a9 -marm -mfpu=neon
@@ -1125,15 +1171,16 @@ results for denormal inputs in NEON or ASIMD code: A32 NEON always flushes
 denormals to zero, and A64 ASIMD does not unless `FPCR.FZ` is set. An app that
 needs identical results across profiles must set the mode itself.
 
-For both: draw into private memory or the surface back buffer, then present.
-Pitch is the bitmap stride, not `width * bytes_per_pixel`. After a flip,
-refresh the surface before writing the new back buffer. `aar_display_flip` waits
-for acknowledgement. `aar_display_flip_async` (when `AAR_DISPCAP_ASYNC` is set)
-plus `aar_display_flip_idle` overlaps the next frame with scanout. With
-`AAR_DISPLAY_LATEST` and `AAR_DISPCAP_LATEST`, a flip replaces a pending frame
-instead of waiting. `aar_event_poll` never blocks. Pace a game loop with
-`aar_sleep_us` or `aar_yield`, not a spin. A spin burns the CPU and can trip
-the stall watchdog if you never enter the API.
+For both profiles, draw into private memory or the surface back buffer, then
+present. Use the surface pitch as the byte stride. After a flip, refresh the
+surface before writing the new back buffer.
+[`aar_display_flip`](aar-api.md#aar_display_flip) normally waits for
+acknowledgement. With `AAR_DISPCAP_ASYNC`, queue a flip with
+`aar_display_flip_async` and check `aar_display_flip_idle` before reusing the
+buffer. If you request `AAR_DISPLAY_LATEST` and receive `AAR_DISPCAP_LATEST`,
+a flip replaces a pending frame rather than waiting. When you need the
+outcome of a particular frame, check `AAR_DISPCAP_PRESENT_FEEDBACK` and use
+[`aar_display_present` and `aar_display_present_poll`](aar-api.md#aar_display_present).
 
 Audio is interleaved S16LE stereo. Every platform with audio supports 22050 Hz
 and may also grant 44100 and 48000 Hz. Read the granted `rate` and `frames`
@@ -1246,27 +1293,114 @@ memory until stopped and frees every block.
 
 ## Porting an SDL-style game loop
 
-There is no SDL window and no event pump thread. The loop is ordinary C.
+The app's loop handles input, simulation, rendering and audio.
 
-1. `aar_display_open` with the size and `AAR_FMT_*` you draw. Inspect `layout`
-   before storing pixels. `format` stays the logical request.
-2. Draw `surface.back`. `aar_display_flip`, or queue `aar_display_flip_async`
-   and wait with `aar_display_flip_idle` before drawing the next frame. Then
-   `aar_display_refresh`.
-3. `aar_event_poll` each frame. Honour `AAR_EV_STOP`. Map raw keys yourself.
-   Mouse deltas are in the event. Joystick axes are -1, 0 or 1.
-4. Open audio with `aar_audio_open(22050, 2, &audio)` or request another supported
-   rate. Use `audio.rate` to generate samples and `audio.frames` to compute
-   how far ahead of `*audio.read_frame` to write.
-5. Sleep until the next frame with `aar_sleep_us`. Do not busy-wait on
-   `aar_time_us`.
-6. Require `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT` in the note, and list
-   `AAR_GROUP_AUDIO` if you open audio.
+1. Declare `AAR_GROUP_DISPLAY` and `AAR_GROUP_INPUT` in
+   [the note](#the-note) if the game needs both. List audio or GL as optional
+   only if you can run without it. Check the granted groups and handle open
+   or bind failures even when a group is present.
+2. Open a display at the game's render size. Read the granted caps, pitch and
+   layout. The logical `format` does not specify the byte order of the
+   mapped pixels. [`pixels.c`](../templates/pixels.c) shows RGB565 drawing.
+3. Drain [events](#events) on each iteration. Map raw keys to game actions,
+   choose relative or absolute mouse input by the granted caps, and use the
+   joystick events for pads. Clear held controls on focus loss when
+   `AAR_EV_ACTIVE` is available. Honour `AAR_EV_STOP` and `aar_should_stop`,
+   including during loads and pauses.
+4. Draw into `surface.back`, flip, then refresh the surface before drawing
+   there again. If you use an asynchronous flip, keep the back buffer
+   untouched while `aar_display_flip_idle` returns 0. Handle a negative
+   return as an error. You can update game state or draw into private memory
+   while you wait. See [Performance](#performance) for the presentation and
+   audio rules.
+5. Advance simulation using `aar_time_us`, independently of flip completion.
+   Sleep until the next deadline with `aar_sleep_us` if there is no work,
+   rather than polling the clock. Use the
+   [audio rate and ring size granted by `aar_audio_open`](aar-api.md#aar_audio_open),
+   not the rate you requested, to schedule the mixer.
+6. Load assets under the launcher's file root. Preload frequently used assets
+   before play and use [asynchronous file transfers](#stream-files-without-stalling-the-app)
+   when loading during play. For multiplayer, resolve names before entering
+   the loop and use [nonblocking network I/O](#waiting-and-the-game-loop) in it.
 
-`templates/pixels.c` shows display and input. `templates/tone.c` shows the
-audio ring. GL goes through `aar_gl_bind` and the `gl*` wrappers, not through a
-second library. The GL implementation stays in the platform. Apps reach it only
-through the table.
+For GL, bind the display with [`aar_gl_bind`](aar-api.md#aar_gl_bind), draw
+through the SDK's `gl*` wrappers and present with
+[`aar_gl_swap`](aar-api.md#aar_gl_swap). Do not use the software flip path
+for those frames. The optional raster calls, such as `glBitmap` and
+`glDrawPixels`, can be no-ops when a slot is absent. Check `AAR_GL_COVERS`
+and the pointer for each optional call you use. For colour overlays, textured
+quads can replace raster calls. If the game needs stencil, query
+`GL_STENCIL_BITS`; 0 means the context has no stencil buffer. See the
+[GL reference](aar-api.md#the-gl-group) for the supported operations and
+limits. Unbind before closing the display.
+
+On the target, test controls and focus changes, loading during play, frame
+pacing and sustained audio. A native run does not establish that the board
+supports the same GL operations or reaches the same frame rate. If the game
+supports silent or software-rendered play, test those paths as well.
+
+## Building a windowed productivity app
+
+1. Open a surface with `AAR_DISPLAY_WINDOW`, and request
+   `AAR_DISPLAY_RESIZABLE`, `AAR_DISPLAY_TEXT_INPUT` and
+   `AAR_DISPLAY_CLOSE_REQUEST` if you use them. A public window isn't
+   guaranteed. Read the granted caps and keep a fixed-size layout and an
+   in-app Quit command for the screen fallback.
+2. Use `AAR_EV_TEXT` for characters and raw key events for shortcuts and
+   navigation. Avoid inserting the same keystroke through both paths. Handle
+   `AAR_EV_RESIZE` by calling [`aar_display_resize`](aar-api.md#aar_display_resize)
+   after any pending flip finishes. Relayout and redraw from the returned
+   surface; don't keep the old pixel pointers. Redraw on a document or UI
+   change instead of presenting the same frame in an idle loop.
+3. Route native [menu](#native-menus) IDs and your own controls to the same
+   commands. On `AAR_EV_CLOSE_REQUEST`, decide whether to save, discard or
+   keep editing. A stop request is different: leave the loop and release
+   resources instead of waiting for a user decision. Use a
+   [message requester](#native-message-requester) for confirmation when
+   available; keep an in-app fallback.
+4. Treat an argument supplied by Workbench as a document path. Use
+   [`aar_file_request`](aar-api.md#aar_file_request) for Open and Save As if
+   the client supports it, with your own path entry or argument as a
+   fallback. The requester grants no additional access. Accept paths under
+   the launcher's root by default; document when a user needs `ABS`.
+5. Check the I/O result and byte count before marking a document saved. For
+   a large save, [collect the asynchronous write](#stream-files-without-stalling-the-app)
+   while keeping the UI responsive. If you save through a temporary file,
+   keep it on the destination volume and check
+   [`aar_file_rename`](aar-api.md#aar_file_rename). Replacing an existing
+   file is not atomic on AmigaDOS, so retain a recoverable copy when that
+   matters.
+6. Use [`aar_clip_read` and `aar_clip_write`](aar-api.md#aar_clip_read)
+   with `AAR_CLIP_TEXT` for copy and paste. The buffer is UTF-8 bytes
+   without a NUL; `AAR_E_NOSPC` on read gives the size you need. The
+   client may replace characters its clipboard encoding can't represent.
+   Use [`aar_get_locale_info`](aar-api.md#aar_get_locale_info) for display
+   formatting and keep document serialization independent of the locale.
+
+On the Amiga, test a Workbench document launch as well as a Shell launch.
+Exercise typing, native menu shortcuts, resize, closing with unsaved edits,
+file requester cancellation, a refused path and clipboard round trips.
+On the host runner, test the app's own controls and file selection fallback;
+the SDL runner does not supply the Amiga's native menus and requesters.
+
+## Distributing an app
+
+Ship the checked ELF for each profile you support and keep a symbol-bearing
+copy of each build for debugging. Use the
+[profile filename convention](../client/run/README.md#profile-files) if
+you ship A32 and A64 together. Keep assets and default data under the app's
+documented file root.
+
+For Workbench, ship a project icon with aar-run as the default tool.
+Set the [ToolTypes](../client/run/README.md#workbench-tooltypes) the app needs.
+A document icon can name its app with `APP`; the launcher appends that
+document path after the `ARGS` words. Document any opt-in such as `ABS`
+for opening documents outside the root or `NET` for network features.
+
+List the required profile and service groups and any platform-specific GL
+or audio needs. Check the copy you intend to ship with
+[`aar-check`](#checking-an-image), then launch it from its intended directory
+on the target, through both Shell and Workbench where supported.
 
 ## Versioning
 
@@ -1283,8 +1417,8 @@ direct call that skips the test reads off the end of an older table. A group is
 present when its bit is set in `aar_api.groups`, and then every call of that
 group that the table covers is non-NULL, so an app that needs a group checks the
 bit once. Do not gate on `aar_api.version` alone; use `size`, `groups` and
-`aar_get_info`. `AAR_API_AT_LEAST` is there for a code path that needs a whole
-release.
+`aar_get_info`. Use `AAR_API_AT_LEAST` when a code path needs a specific
+API release.
 
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
