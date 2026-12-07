@@ -510,6 +510,7 @@ def check_glconf(exe):
         groups[(m.group(1), m.group(2), m.group(3))] = (int(m.group(4)), int(m.group(5)))
     for env, fmt in [("MODULATE", f) for f in ("RGBA", "RGB", "LUMINANCE", "ALPHA", "LUMINANCE_ALPHA")] + [
         ("REPLACE", "RGBA"),
+        ("REPLACE", "RGB"),
         ("DECAL", "RGBA"),
     ]:
         for draw in ("immediate", "arrays", "elements"):

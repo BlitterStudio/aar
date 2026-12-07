@@ -442,7 +442,7 @@ and texture sizes that the target renderer rejects. The runner has no
 mode that restricts it to the target's capabilities. The
 [MiniGL matrix](../templates/mgl-conformance-README.md) compares pixels
 against MiniGL's choices, including the colour of alpha textures, the
-fragment alpha for RGB or luminance textures under `GL_REPLACE`, and
+fragment alpha for luminance textures under `GL_REPLACE`, and
 `GL_DECAL` on formats for which OpenGL leaves the result undefined.
 The probe reports differences and exits 1 if any case fails. `glconf`
 checks only the groups its checker selects for their specified results.
