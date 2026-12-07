@@ -84,6 +84,9 @@ up or down are both valid. The fragment alphas the fixtures produce are 255,
 136, 119 and 63, none near the tie, so every width of 5 bits or more gives
 the same result.
 
+With an RGB texture, `GL_REPLACE` takes colour from the texture and keeps
+the incoming fragment alpha for the alpha test and blending.
+
 ### RGB565 alpha
 
 The Arm app reads from an `AAR_FMT_RGB565` framebuffer, which has no alpha

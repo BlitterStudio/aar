@@ -159,6 +159,8 @@ static mgl_probe_rgba mgl_probe_expected(enum mgl_probe_env mode,
 {
     mgl_probe_rgba out = mgl_probe_texenv(mode, primary,
                                           mgl_probe_sample(format, source));
+    if (mode == MGL_PROBE_REPLACE && format == MGL_PROBE_RGB)
+        out.a = primary.a;
     if (alpha_test && out.a <= 128u)
         return (mgl_probe_rgba){ 0u, 0u, 0u, 0u };
     if (blend) {
