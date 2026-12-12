@@ -106,6 +106,11 @@ static uint8_t mgl_probe_luminance(mgl_probe_rgba c)
                       (uint16_t)c.b * 29u) >> 8);
 }
 
+/*
+ * The texel widened to RGBA.  An ALPHA texel widens to (1, 1, 1, A); only
+ * GL_DECAL, which GL leaves undefined for that format, uses its colour.
+ * mgl_probe_expected applies the format rules of GL 2.1 tables 3.21 and 3.22.
+ */
 static mgl_probe_rgba mgl_probe_sample(enum mgl_probe_format format,
                                        mgl_probe_rgba source)
 {
@@ -159,7 +164,19 @@ static mgl_probe_rgba mgl_probe_expected(enum mgl_probe_env mode,
 {
     mgl_probe_rgba out = mgl_probe_texenv(mode, primary,
                                           mgl_probe_sample(format, source));
-    if (mode == MGL_PROBE_REPLACE && format == MGL_PROBE_RGB)
+    /*
+     * GL 2.1 tables 3.21 and 3.22: an ALPHA texture keeps the fragment colour
+     * in every defined environment, with alpha At under REPLACE and Af * At
+     * otherwise.  Under REPLACE, an RGB or LUMINANCE texture keeps the
+     * fragment alpha.
+     */
+    if (format == MGL_PROBE_ALPHA && mode != MGL_PROBE_DECAL) {
+        out.r = primary.r;
+        out.g = primary.g;
+        out.b = primary.b;
+    }
+    if (mode == MGL_PROBE_REPLACE &&
+        (format == MGL_PROBE_RGB || format == MGL_PROBE_LUMINANCE))
         out.a = primary.a;
     if (alpha_test && out.a <= 128u)
         return (mgl_probe_rgba){ 0u, 0u, 0u, 0u };
