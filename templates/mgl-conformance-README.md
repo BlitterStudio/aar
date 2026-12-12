@@ -84,8 +84,19 @@ up or down are both valid. The fragment alphas the fixtures produce are 255,
 136, 119 and 63, none near the tie, so every width of 5 bits or more gives
 the same result.
 
-With an RGB texture, `GL_REPLACE` takes colour from the texture and keeps
-the incoming fragment alpha for the alpha test and blending.
+### Texture formats
+
+Expected values follow tables 3.21 and 3.22 (section 3.8.13). With an RGB or
+luminance texture, `GL_REPLACE` takes colour from the texture and keeps the
+incoming fragment alpha for the alpha test and blending. An alpha texture
+keeps the fragment colour in every environment except `GL_DECAL`. Its alpha
+replaces the fragment alpha under `GL_REPLACE` and multiplies it under
+`GL_MODULATE`, `GL_BLEND` and `GL_ADD`.
+
+OpenGL leaves `GL_DECAL` undefined for luminance, luminance-alpha and alpha
+textures. For those cases the matrix expects MiniGL's result: the `GL_DECAL`
+formula for RGBA, applied to the texel expanded to RGBA, where an alpha texel
+expands to white with its alpha.
 
 ### RGB565 alpha
 

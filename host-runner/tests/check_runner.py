@@ -486,10 +486,11 @@ def check_glwindow(exe):
 def check_glconf(exe):
     # The MiniGL texture environment matrix of templates/mgl_conformance.c on
     # the host's GL. The template exits 2 when it cannot bind, and 1 when a
-    # case differs. The cases whose result the GL 1.1 specification fixes (the
-    # groups below) must pass on any conforming GL. The other groups hold
-    # MiniGL's own choices, which the host GL does not have to share (see
-    # host-runner/README.md).
+    # case differs. The cases whose result the GL specification fixes must
+    # pass on any conforming GL: every group except GL_DECAL on LUMINANCE,
+    # ALPHA and LUMINANCE_ALPHA, which hold MiniGL's own choice and which the
+    # host GL does not have to share (see host-runner/README.md).
+    import itertools
     import re
 
     proc = run(exe, ["--headless"], timeout=170)
@@ -508,16 +509,17 @@ def check_glconf(exe):
     groups = {}
     for m in re.finditer(r"^MGL env=(\w+) fmt=(\w+) draw=(\w+) pass=(\d+) fail=(\d+)", out, re.M):
         groups[(m.group(1), m.group(2), m.group(3))] = (int(m.group(4)), int(m.group(5)))
-    for env, fmt in [("MODULATE", f) for f in ("RGBA", "RGB", "LUMINANCE", "ALPHA", "LUMINANCE_ALPHA")] + [
-        ("REPLACE", "RGBA"),
-        ("REPLACE", "RGB"),
-        ("DECAL", "RGBA"),
-    ]:
-        for draw in ("immediate", "arrays", "elements"):
-            got = groups.get((env, fmt, draw))
-            if not got or got[0] == 0 or got[1] != 0:
-                show(proc)
-                raise SystemExit(f"mgl-conformance: {env}/{fmt}/{draw} did not pass on the host GL: {got}")
+    for env, fmt, draw in itertools.product(
+        ("REPLACE", "MODULATE", "DECAL", "BLEND", "ADD"),
+        ("RGBA", "RGB", "LUMINANCE", "ALPHA", "LUMINANCE_ALPHA"),
+        ("immediate", "arrays", "elements"),
+    ):
+        if env == "DECAL" and fmt not in ("RGBA", "RGB"):
+            continue
+        got = groups.get((env, fmt, draw))
+        if not got or got[0] == 0 or got[1] != 0:
+            show(proc)
+            raise SystemExit(f"mgl-conformance: {env}/{fmt}/{draw} did not pass on the host GL: {got}")
 
 
 def check_glpixels(exe):
