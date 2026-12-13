@@ -157,7 +157,9 @@
 #define X_CREATE_MENUS(s, entries) \
     ({ struct Library *GadToolsBase = (s)->gfx.gadtools; CreateMenusA(entries, NULL); })
 #define X_LAYOUT_MENUS(s, menu, vi) \
-    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; LayoutMenusA(menu, vi, NULL); })
+    ({ struct Library *GadToolsBase = (s)->gfx.gadtools; \
+       struct TagItem menu_tags[] = { { GTMN_NewLookMenus, TRUE }, { TAG_DONE, 0 } }; \
+       LayoutMenusA(menu, vi, menu_tags); })
 #define X_FREE_MENUS(s, menu) \
     ({ struct Library *GadToolsBase = (s)->gfx.gadtools; FreeMenus(menu); })
 

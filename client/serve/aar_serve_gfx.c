@@ -1094,6 +1094,7 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
         WA_SmartRefresh, TRUE,
         WA_NoCareRefresh, TRUE,
         WA_RMBTrap, TRUE,
+        WA_NewLookMenus, TRUE,
         WA_ReportMouse, TRUE,
         WA_IDCMP, input ? input_idcmp(flags, size) | IDCMP_MENUPICK : 0UL,
         TAG_DONE);

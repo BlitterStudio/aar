@@ -331,8 +331,10 @@ display must have granted `AAR_DISPCAP_WINDOW` and its display and input
 windows must be the same. Both display and input must be served. Private or
 borderless screens, no-input-window and headless launches, redirected
 displays and host-owned windows do not get a strip. The built-in service
-requires Intuition and GadTools V36 or later. It validates the strip and its
-UTF-8 labels before changing any attached menu. It converts labels to
+requires Intuition and GadTools V36 or later. On V39 or later it requests
+New Look menus, using the public screen's menu pens and the system
+checkmark and Amiga-key symbols. It validates the strip and its UTF-8
+labels before changing any attached menu. It converts labels to
 ISO-8859-1, using `?` for unrepresentable characters. The loop owns the menu
 objects and does not keep the transport buffer.
 
