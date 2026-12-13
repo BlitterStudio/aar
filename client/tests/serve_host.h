@@ -218,6 +218,7 @@
 #define WA_BusyPointer (TAG_USER + 165)
 #define WA_PointerDelay (TAG_USER + 166)
 #define WA_Pointer (TAG_USER + 167)
+#define WA_NewLookMenus (TAG_USER + 168)
 
 #define INVALID_ID ((ULONG)~0UL)
 #define RGBFB_CLUT 0

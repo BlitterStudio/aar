@@ -652,32 +652,44 @@ static void test_file_requester_long_native_drawer(void)
 
 static void test_file_requester_host_validates_before_reporting_unavailable(void)
 {
-    static const char payload[32] = "Pick\0sub/new";
-    const uint32_t in_bytes = sizeof("Pick\0sub/new");
-    struct comp c = {0};
+    static const char input[] = "Pick\0sub/new";
+    static const struct {
+        uint32_t flags, in_bytes, cap, mapped_bytes;
+        int32_t result;
+    } cases[] = {
+        { 0, sizeof(input), 32u, 32u, AAR_E_NOSYS },
+        /* The second NUL must be inside the declared input, not merely mapped. */
+        { 0, sizeof(input) - 1u, 32u, 32u, AAR_E_INVAL },
+        { 0, sizeof(input), 32u, 33u, AAR_E_INVAL },
+        { AAR_FILE_REQUEST_SAVE, sizeof(input), 256u, 256u, AAR_E_NOSYS },
+        { 0, sizeof(input), 257u, 257u, AAR_E_INVAL },
+        { AAR_FILE_REQUEST_MULTI, sizeof(input), 512u, 512u, AAR_E_NOSYS },
+        { AAR_FILE_REQUEST_MULTI, sizeof(input), AAR_FILE_REQUEST_MULTI_MAX,
+          AAR_FILE_REQUEST_MULTI_MAX, AAR_E_NOSYS },
+        { AAR_FILE_REQUEST_MULTI | AAR_FILE_REQUEST_SAVE, sizeof(input), 32u, 32u, AAR_E_INVAL },
+        { 4u, sizeof(input), 32u, 32u, AAR_E_INVAL },
+        { AAR_FILE_REQUEST_MULTI, sizeof(input), AAR_FILE_REQUEST_MULTI_MAX + 1u,
+          AAR_FILE_REQUEST_MULTI_MAX + 1u, AAR_E_INVAL },
+    };
+    char payload[AAR_FILE_REQUEST_MULTI_MAX + 1u];
     void *mapped;
+    unsigned i;
 
     setup("file_requester_host");
     make_serve();
     mapped = (void *)(uintptr_t)buf(0x100);
+    memset(payload, 'x', sizeof(payload));
+    memcpy(payload, input, sizeof(input));
     memcpy(mapped, payload, sizeof(payload));
-    CHECK(call(AAR_OP_FILE_REQUEST, 1, 0, in_bytes, sizeof(payload), 0,
-               0x100, sizeof(payload), &c));
-    CHECK(c.op == AAR_OP_FILE_REQUEST && c.id == 1 && c.result == AAR_E_NOSYS);
-    CHECK(c.out[AAR_R_FILE_REQUEST_LEN] == 0);
-    CHECK(memcmp(mapped, payload, sizeof(payload)) == 0);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        struct comp c = {0};
 
-    /* The second NUL must be inside the declared input, not merely mapped. */
-    CHECK(call(AAR_OP_FILE_REQUEST, 2, 0, in_bytes - 1u, sizeof(payload), 0,
-               0x100, sizeof(payload), &c));
-    CHECK(c.op == AAR_OP_FILE_REQUEST && c.id == 2 && c.result == AAR_E_INVAL);
-    CHECK(c.out[AAR_R_FILE_REQUEST_LEN] == 0);
-    CHECK(memcmp(mapped, payload, sizeof(payload)) == 0);
-
-    CHECK(call(AAR_OP_FILE_REQUEST, 3, 0, in_bytes, sizeof(payload), 0,
-               0x100, sizeof(payload) + 1u, &c));
-    CHECK(c.op == AAR_OP_FILE_REQUEST && c.id == 3 && c.result == AAR_E_INVAL);
-    CHECK(memcmp(mapped, payload, sizeof(payload)) == 0);
+        CHECK(call(AAR_OP_FILE_REQUEST, i + 1u, cases[i].flags, cases[i].in_bytes,
+                   cases[i].cap, 0, 0x100, cases[i].mapped_bytes, &c));
+        CHECK(c.op == AAR_OP_FILE_REQUEST && c.id == i + 1u && c.result == cases[i].result);
+        CHECK(c.out[AAR_R_FILE_REQUEST_LEN] == 0);
+        CHECK(memcmp(mapped, payload, sizeof(payload)) == 0);
+    }
     finish();
 }
 

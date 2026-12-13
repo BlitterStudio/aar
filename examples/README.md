@@ -238,18 +238,27 @@ that the app needs `NET` on aar-run or `--net` on the host runner.
 
 ## Image viewer
 
-[Source](imageview/imageview.c). `imageview IMAGE` decodes a PNG, JPEG or
-WebP file and shows it. The wheel zooms. Dragging with the left button pans
-when `AAR_DISPCAP_POINTER_ABS` is granted, and the status line shows the
-pixel under the pointer. `0` fits the image to the window, F switches to
-1:1, Esc quits.
+[Source](imageview/imageview.c). Choose **Project > Open** to select one or
+more pictures. The viewer detects PNG, JPEG or WebP from the file header,
+so the file name does not need an extension. Left and Right step through
+the list and wrap at either end. Space also advances. **Slideshow** sets
+manual advance or an interval of 2, 5, 10 or 30 seconds.
 
-The file is read with asynchronous transfers. The pixel size comes from the
-file header, so the BGRA tile can be allocated before `aar_image_open`
-starts the session. `aar_image_decode` receives the file once with the
-end-of-input flag and `aar_image_close` ends the session. The decoder runs
-inside that call, and the pointer is `AAR_POINTER_BUSY` through
-`aar_display_pointer` meanwhile.
+**View > Fullscreen** or Tab opens a private screen. Tab or Esc returns to
+the window without reloading the picture. The fullscreen view has no
+menu bar; the slideshow and navigation keys keep working there. Use the
+wheel, `+` / `-` or **View > Zoom In / Zoom Out** to zoom. Fit and Zoom In
+can enlarge pictures beyond their original size without stretching them.
+A left drag pans when the client provides absolute pointer positions.
+`0` fits the picture, F switches between fit and actual size, and Esc
+closes the window.
+
+From a Shell, use `imageview [IMAGE ...]` as the app and its arguments, or
+open the window without arguments. The Open requester follows the
+launcher's file access settings. For a trusted copy of this app, `ABS=YES`
+lets it open pictures outside its launch drawer. An older client or
+runtime that does not support multiple selection opens one picture at a
+time through the requester.
 
 A platform without a decoder answers `AAR_E_NOSYS`. `imageview --check IMAGE`
 prints the format and size it found, then the decode result or the reason a

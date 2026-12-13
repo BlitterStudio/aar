@@ -343,8 +343,10 @@ typedef struct aar_event {
 /* file_rename flags. */
 #define AAR_RENAME_REPLACE (1u << 0) /* delete an existing target first; not atomic on AmigaDOS */
 
-/* file_request flags. Pass 0 for Open. */
-#define AAR_FILE_REQUEST_SAVE 1u /* Save As */
+/* file_request modes. Pass 0 for a single-file Open. Do not combine modes. */
+#define AAR_FILE_REQUEST_SAVE  1u /* Save As */
+#define AAR_FILE_REQUEST_MULTI 2u /* Open one or more files; double-NUL path list */
+#define AAR_FILE_REQUEST_MULTI_MAX 16384u /* bytes, including the final empty entry */
 
 /* Protection bits, at the AmigaDOS FIBF_* positions. Bits 0 to 3 are set to
  * DENY, as in AmigaDOS: a set AAR_PROT_WRITE forbids writing. */

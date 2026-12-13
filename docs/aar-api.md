@@ -1877,21 +1877,23 @@ int aar_file_request(uint32_t flags, const char *title,
                      const char *initial_path, char *path, uint32_t capacity);
 ```
 
-Shows the client's native requester for one file. Pass `0` for Open or
-`AAR_FILE_REQUEST_SAVE` for Save As. The optional `title` (UTF-8) and
+Shows the client's native requester. Pass `0` for single-file Open,
+`AAR_FILE_REQUEST_SAVE` for Save As, or `AAR_FILE_REQUEST_MULTI` for
+multiple selection. Do not combine modes. The optional `title` (UTF-8) and
 `initial_path` (native path bytes) are NUL-terminated strings of at most
 255 bytes each before the NUL. NULL and empty strings both use the client's
 defaults for that input.
 
-Returns `1` and writes a NUL-terminated native path (at most `AAR_PATH_MAX`
-bytes before the NUL) on selection, or `0` on user cancellation. `path` must
-be non-NULL and `capacity` must be positive, counting room for the NUL.
-Unknown flags, overlong inputs or missing output storage give `AAR_E_INVAL`.
-If the selected path does not fit, the call returns `AAR_E_NOSPC` without
-truncating it. A client may refuse a path under its usual path policy
-(`AAR_E_ACCES`). Neither cancellation nor any error changes `path`. A
-selection does not open or create a file and does not grant additional
-access: pass the returned path to `aar_file_open` yourself.
+Returns `1` on selection and `0` on user cancellation. The single-file modes
+write one NUL-terminated native path. Multiple selection writes one or more
+NUL-terminated paths followed by an extra NUL. Each path is at most
+`AAR_PATH_MAX` bytes before its NUL. `path` must be non-NULL and `capacity`
+must be positive, counting all NULs. An invalid mode, overlong input or missing
+output storage gives `AAR_E_INVAL`. If the selection does not fit, the call
+returns `AAR_E_NOSPC` without truncating it. The client applies its usual path
+policy to each path and can reject the selection with `AAR_E_ACCES`. Neither
+cancellation nor an error changes `path`. A selection does not open or create
+a file or grant additional access.
 
 The call parks without a timeout until the client replies or a stop ends
 the wait with `AAR_E_IO`. Gate: `AAR_API_COVERS(api, file_request)` and a
@@ -1901,6 +1903,15 @@ There is no capability bit. Minimum minor: 6.
 ### AAR_FILE_REQUEST_SAVE
 
 `1u`. Use Save As instead of Open with `aar_file_request`. Minimum minor: 6.
+
+### AAR_FILE_REQUEST_MULTI
+
+`2u`. Open with multiple selection. Older runtimes and clients that only
+support single selection may return `AAR_E_INVAL` for this mode.
+
+### AAR_FILE_REQUEST_MULTI_MAX
+
+`16384u`. Byte limit for a multiple selection, including the extra NUL.
 
 ### aar_requester
 

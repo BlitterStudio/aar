@@ -1356,11 +1356,11 @@ def test_png(path, width, height):
 def check_imageview(exe):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        picture = root / "smile.png"
+        picture = root / "smile.jpg"  # File headers, not the extension, select the decoder.
         test_png(picture, 64, 32)
         (root / "notes.txt").write_bytes(b"not a picture")
         base = ["--headless", "--no-gl", "--root", tmp, "--"]
-        proc = run(exe, [*base, "--check", "smile.png"])
+        proc = run(exe, [*base, "--check", picture.name])
         out = proc.stdout.decode("utf-8", "replace")
         if (proc.returncode != 20 or f"format PNG 64x32 {picture.stat().st_size} bytes" not in out
                 or b"decoder unavailable (AAR -7)" not in proc.stderr):
@@ -1370,10 +1370,16 @@ def check_imageview(exe):
         if proc.returncode != 10:
             show(proc)
             raise SystemExit("imageview accepted a file that is not an image")
-        proc = run(exe, [*base, "smile.png"])
-        if proc.returncode != 20 or b"decoder" not in proc.stderr:
+        front = root / "viewer.bin"
+        proc = run(exe, [*base[:-1], "--frames", "1", "--dump-front", str(front),
+                         "--", picture.name])
+        if proc.returncode != 5 or not front.exists() or front.stat().st_size != 640 * 480 * 4:
             show(proc)
-            raise SystemExit("imageview window mode did not explain the missing decoder")
+            raise SystemExit("imageview window mode did not present an error view")
+        script = root / "close.txt"
+        script.write_text("key down 0x45\n", encoding="ascii")
+        proc = run(exe, [*base[:-1], "--input", str(script), "--", picture.name])
+        expect_ok(proc)
 
 
 def check_player(exe):
