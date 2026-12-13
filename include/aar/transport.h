@@ -481,8 +481,8 @@ static inline int aar_handle_check(uint32_t handle, uint32_t live_generation)
 #define AAR_R_FILE_COMMENT_LEN 0u /* GET_COMMENT: full length, excluding any terminator */
 #define AAR_A_FILE_REQUEST_FLAGS    0u /* AAR_FILE_REQUEST_* */
 #define AAR_A_FILE_REQUEST_IN_BYTES 1u /* both input strings including their NULs */
-#define AAR_A_FILE_REQUEST_CAP      2u /* output capacity including NUL, 1..256 */
-#define AAR_R_FILE_REQUEST_LEN      0u /* selected path length excluding NUL */
+#define AAR_A_FILE_REQUEST_CAP      2u /* output bytes: 1..256, or 1..AAR_FILE_REQUEST_MULTI_MAX */
+#define AAR_R_FILE_REQUEST_LEN      0u /* offset of the final NUL, also in multi mode */
 #define AAR_R_REQUESTER_CHOICE      0u /* selected button, 1-based */
 
 #define AAR_A_DISPLAY_OPEN_W      0u

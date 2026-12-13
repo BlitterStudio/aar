@@ -3,8 +3,9 @@
 `aar-run` is the reference launcher in [the AAR specification](../../spec/aar.md).
 It loads one trusted app through `aar.library` and serves requests for files,
 console I/O, display, input, audio and optional networking until the app
-ends. Run it from a Shell or Workbench. See [Platform notes](#platform-notes)
-for ZZ9000 requirements.
+ends. Run it from a Shell or Workbench. The Shell gets launcher output; on
+Workbench a native requester reports launch errors. See
+[Platform notes](#platform-notes) for ZZ9000 requirements.
 
 aar-run is MIT licensed and is built from this repository (`client/run` and
 `client/serve`). Its program name, icon, `CON:` window title, Picasso96 screen
@@ -33,8 +34,8 @@ Run `Stack 32768` in the launching Shell first. aar-run requires at least a
 16 KiB stack and prints `Run Stack 32768 in this Shell before aar-run.`
 (returning 10) when it has less. For a Shell command the stack that counts is
 the CLI's default stack (what the `Stack` command sets, `cli_DefaultStack`), even
-when the task's own stack bounds are larger. A Workbench start uses the icon's
-stack.
+when the task's own stack bounds are larger. For Workbench, set the icon's
+stack to 32768 bytes in its Information window.
 
 ```text
 aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
@@ -173,9 +174,9 @@ regard to case, and the other names are built from the part before it, so
 in `:` or `/` has no profile files. The rule applies to a Shell command, to the
 `APP` ToolType and to the project of a Workbench start alike.
 
-When aar-run takes another file than the one given it prints
-`aar-run: using Game.a64.elf instead of Game.elf` before the `loading` line, and
-`argv[0]` is the name of the file it took. When no file runs, the refusal is
+When aar-run takes another file than the one given, it prints
+`aar-run: using Game.a64.elf instead of Game.elf` before the `loading` line in a
+Shell launch. `argv[0]` is the name of the file it took. When no file runs, the refusal is
 the one of the first file that exists but cannot run here (for example an A64
 image on an A32 platform), and `cannot open <name given>` when none exists.
 Every file is probed before any claim is taken, except a name with a volume or
@@ -191,7 +192,7 @@ first, as described above.
 | 10 | invalid launcher arguments, a stack below 16 KiB, a missing `APP` tool type, a bad ToolType value, an `ARGS` quote that is never closed, a document path that does not fit, or a launch the platform's limits refuse |
 | 20 | an app fault, a watchdog, lease loss or any other end the platform imposed; an unavailable runtime or no `aar.library`; a refused claim, image or load; a revoked claim; a display failure; a console that cannot be opened or written; an AHI route that cannot be opened; `STATUS` or `RELEASE` where the platform does not support them; any other launcher error |
 
-Lease expiry prints `aar-run: claim lost (lease expired).` and quarantine prints
+Lease expiry reports `aar-run: claim lost (lease expired).` and quarantine reports
 `aar-run: claim lost (quarantined).` rather than a normal app exit. If a call
 reports a stale handle and the final status is no longer available, aar-run
 reports `claim lost (stale handle; final status unavailable)` without guessing
@@ -294,8 +295,8 @@ document is too long.`
 A value in the project icon replaces the one in aar-run's icon. That holds for
 a flag too: `ABS=NO` in the project icon turns off an `ABS` of aar-run's icon.
 The `ARGS` of the project replace the `ARGS` of aar-run's icon and are not
-added to them. A value that cannot be used prints `bad <key> ToolType` and the
-usage and returns 10: an `APP` or `ROOT` of 256 characters or more, a non-empty
+added to them. A value that cannot be used shows `bad <key> ToolType` in a
+requester and returns 10: an `APP` or `ROOT` of 256 characters or more, a non-empty
 `MODE` that is not a number, an `AUDIO` other than `AHI`, a `MAXMEM`, `HOSTMEM` or
 `WEIGHT` that is not a positive decimal number, a `PROFILE` that is not 1 to
 `AAR_PROFILE_HZ_MAX`, and an empty `CRASHLOG` or `PROFILEFILE`. Each of the three
@@ -307,7 +308,8 @@ it. Spaces and tabs inside it belong to the argument. A quoted part may sit
 inside a word, `--name="a b"` is the argument `--name=a b`, and `""` is an empty
 argument. There is no escape, so an argument cannot contain a double quote, and
 single quotes and `*` are ordinary characters. A quote that is never closed
-prints `ARGS has a double quote that is never closed.` and returns 10.
+shows `ARGS has a double quote that is never closed.` in a requester and
+returns 10.
 
 ```text
 ARGS=-fullscreen "My Saves:slot 1"
@@ -315,9 +317,9 @@ ABS
 ```
 
 The same limits and refusals apply as in a Shell launch. The diagnostic words
-below are not ToolTypes. A Workbench start opens one console window titled
-`aar-run` for aar-run's lines and the app's console. See
-[Console and audio routes](#console-and-audio-routes).
+below are not ToolTypes. Workbench opens no console unless the app reads or
+writes one. The launcher shows no window of its own on normal completion.
+See [Console and audio routes](#console-and-audio-routes).
 
 ## Diagnostics
 
@@ -344,7 +346,8 @@ aar-run <app.elf> [CRASHLOG=<path>] [PROFILE=<hz> PROFILEFILE=<path>]
 The crash and profile options are case-insensitive. A Shell recognizes them
 after the ELF and does not pass them to the app. A Workbench start takes them
 from the ToolTypes above. `PROFILE` and `PROFILEFILE` need each other. A bad
-value or a missing option prints the usage and returns 10.
+value or a missing option returns 10. A Shell launch prints the usage;
+Workbench shows the error in a requester.
 
 ### Live GDB
 
@@ -383,15 +386,18 @@ monitor, register and memory inspection still work.
 
 ### Faults and stalls
 
-A fault prints the class and `pc`, `sp` and `lr`, the fault address, the
-syndrome and the processor state. A stall (the platform's watchdog ended the
-app, `AAR_END_STALL`) prints `aar-run: stall watchdog` and the same `pc`, `sp`
-and `lr` line, which are where the app was when the watchdog fired. Both return 20.
+In a Shell launch, a fault prints the class and `pc`, `sp` and `lr`, the fault
+address, the syndrome and the processor state. A stall (the platform's
+watchdog ended the app, `AAR_END_STALL`) prints `aar-run: stall watchdog` and
+the same `pc`, `sp` and `lr` line, which are where the app was when the watchdog
+fired. On Workbench, a requester gives the fault or stall and its address
+after aar-run closes the app display. Both return 20.
 
 ### CRASHLOG
 
-On a fault or a stall `CRASHLOG=<path>` writes a text report to the file, and
-aar-run says `crash report written to <path>`. The report is `key: value` lines
+On a fault or a stall `CRASHLOG=<path>` writes a text report to the file from
+either kind of launch. In a Shell, aar-run says `crash report written to <path>`.
+The report is `key: value` lines
 and then the stack snapshot. The first word of `end_reason`, `fault_class` and
 `profile` is the number, the rest its name. Addresses are `0x` and 16 hex digits,
 the syndrome and the processor state `0x` and 8. `stack_bytes` may be 0 when the
@@ -430,13 +436,16 @@ stack:
 `PROFILE=<hz>` asks the platform to sample the app's program counter that many
 times a second, and `PROFILEFILE=<path>` is the file the samples go to. The file
 is created before the load, so a path that cannot be written stops the launch with
-20. The platform may sample slower than asked, or not at all: aar-run then says
-`sampling the pc at <hz> Hz into <path>`, or that the platform grants no profile
-and removes the file. aar-run takes the samples out of the platform's ring every
-32 passes of its serving loop (about every 32 ms at the default heartbeat) and
-once at the end, so `POLL=0` can leave a ring to overflow while the app makes no
-requests. At the end it prints `profile: <n> samples at <hz> Hz, <n> lost, in
-<path>`. Lost samples are those that the ring overwrote before aar-run came.
+20. The platform may sample slower than asked, or not at all. In a Shell,
+aar-run prints `sampling the pc at <hz> Hz into <path>` at the rate granted,
+or says the platform grants no profile. If the platform grants no profile,
+aar-run removes the file. aar-run takes the samples out of the platform's ring
+every 32 passes of its serving loop (about every 32 ms at the default heartbeat)
+and once at the end, so `POLL=0` can leave a ring to overflow while the app makes
+no requests. At the end a Shell launch prints `profile: <n> samples at <hz> Hz,
+<n> lost, in <path>`. Lost samples are those that the ring overwrote before
+aar-run came. A Workbench launch writes the same profile file without printing
+these lines.
 
 The file is binary and big-endian:
 
@@ -468,8 +477,8 @@ with firmware that implements AAR API 0.6, `zz9k.library` revision 36 or later
 (only to reach the board's mailbox) and `mmu.library` 41 or later, because the
 board's shared buffers must be mapped cache-inhibited. The platform takes 16
 strings of 127 bytes (so 15 app arguments), a `WEIGHT` from 1 to 256, and
-`HOSTMEM` up to 62 MiB (`shared_max_mib`), with a 16 MiB shared default. aar-run
-prints `caps <hex>` after the `runtime api` line, from the platform words of
+`HOSTMEM` up to 62 MiB (`shared_max_mib`), with a 16 MiB shared default. A Shell
+launch prints `caps <hex>` after the `runtime api` line, from the platform words of
 `AARInfo`, and a note when the board is not a Zorro III board (the library then
 decides at the claim). `STATUS` and `RELEASE` are available through the
 library's ZZ9000 extension (`libraries/aar_zz9000.h`). Without the board or the
@@ -534,7 +543,8 @@ each buffer it wants aar-run to use in the request that needs it.
    console output is still queued. It closes the custom screen and returns the
    public screen even after a fault.
 9. When the app ends, aar-run reads the exit code, end reason and fault record
-   with `AARStatus`, prints them, and closes the claim with `AARClose`. The
+   with `AARStatus`. It reports them in the Shell, or shows a requester for a
+   fault on Workbench. It closes the claim with `AARClose`. The
    close returns the control block, the queues and every buffer to the
    platform. If the platform revokes the claim first (lease lost), every call
    answers `claim revoked`, aar-run stops serving and returns 20.
@@ -570,24 +580,26 @@ coalesces consecutive mouse motion into one pending event and preserves
 its order relative to other events. If the queue is full, an event is
 dropped and counted, except for stop, which aar-run retries until delivery.
 
-The platform posts the app's log records on the submission queue. aar-run stages them
-and its own runtime status through the same asynchronous writer as app console
-output. If a stalled destination fills the bounded staging queue, aar-run drops
-diagnostic log records but reserves space for launcher status and errors. The
-runtime itself drops a log record when its submission queue is full and counts
-it (`AARStatusInfo.log_dropped`). After the run, once the pending writes have
-finished, aar-run prints one line, `log records not shown: <n> dropped by the
-runtime (its queue was full), <m> by the launcher's console queue.`, when
-either count is not zero.
-For `AUDIO=AHI`, the summary also prints the ring's underrun count (summed over
-streams) and the heartbeat. See [Diagnostics](#diagnostics) for the AHI `POLL`
-bound and the parser's separate limit.
+The platform posts the app's log records on the submission queue. In a Shell
+launch, aar-run stages them and its own runtime status through the same
+asynchronous writer as app console output. If a stalled destination fills the
+bounded staging queue, aar-run drops diagnostic log records but reserves space
+for launcher status and errors. The runtime itself drops a log record when its
+submission queue is full and counts it (`AARStatusInfo.log_dropped`). After the
+run, once the pending writes have finished, aar-run prints one line, `log records
+not shown: <n> dropped by the runtime (its queue was full), <m> by the launcher's
+console queue.`, when either count is not zero. On Workbench, aar-run discards
+these log records and skips its routine launcher lines, even when the app
+opens a console. App console reads and writes still work.
+For `AUDIO=AHI`, the Shell summary also prints the ring's underrun count
+(summed over streams) and the heartbeat. See [Diagnostics](#diagnostics) for the
+AHI `POLL` bound and the parser's separate limit.
 aar-run does not write to stderr while the app is running.
 
 aar-run takes the app's messages itself. The serving loop drains them with
 `AARGetMessage`, drops them and counts them, so an app that sends more than the
 library's inbox holds cannot hang itself behind an unread message. After the
-run aar-run prints `dropped <n> app messages.` when it dropped any. Apps that
+run a Shell launch prints `dropped <n> app messages.` when it dropped any. Apps that
 exchange custom messages need a client that takes them, for example a program
 that creates `aar_serve` with `AAR_SERVEF_KEEP_MESSAGES` (see the
 [serve API](../../docs/aar-serve-api.md)).
@@ -597,8 +609,7 @@ that creates `aar_serve` with `AAR_SERVEF_KEEP_MESSAGES` (see the
 The app's console output arrives as `CONSOLE_WRITE` requests naming bytes in a
 console buffer the platform allocated. A request completes when the DOS write
 has finished, with the number of bytes written. A Shell launch writes those
-bytes through `Output()` and takes app stdin from `Input()` (a Workbench start
-opens one titled `CON:` window and uses it both ways).
+bytes through `Output()` and takes app stdin from `Input()`.
 
 A `CONSOLE_READ` request is the app's demand for input. aar-run starts one DOS
 read for it and completes it with the bytes read, or with 0 at the end of
@@ -619,12 +630,12 @@ finish.` to the user console (not stdout, and not the pipe) and waits, because
 a pipe read cannot be cancelled. The custom screen is closed before either of
 those waits, so the prompt is not hidden behind the app display.
 
-A Workbench launch opens one closable `CON:` window titled `aar-run` when it
-starts, and aar-run's own lines and the app's console output both go to it.
-aar-run does not write through the C library's stdout, so no second, untitled
-window appears. If that window cannot be opened, aar-run opens it at the app's
-first console use instead. If writing app output fails, aar-run stops the app
-and returns 20.
+On Workbench, the app's first console read or nonempty write opens a closable
+`CON:` window titled `aar-run`. That window handles both input and output and
+stays open until the user closes it. A GUI app that does not use console I/O
+opens no console, including when it exits. Run from a Shell to see the usual
+launcher output and end-of-run statistics. If opening the console or writing
+app output fails, aar-run stops the app and returns 20.
 
 The default audio route is the platform's own audio path and needs nothing from
 aar-run. Set `AUDIO=AHI` in the app icon or pass `AUDIO=AHI` after the ELF in a
@@ -661,7 +672,7 @@ reserve cannot keep up), aar-run counts it (`ran dry`), reads the empty ring
 once so that the ring's underrun counter shows it, and buffers again before it
 goes on.
 
-The AHI line printed at the end gives underruns, times AHI ran dry, the number
+The AHI line printed at the end of a Shell launch gives underruns, times AHI ran dry, the number
 of requests and their length in frames (minimum and average). With full-sized
 requests the lengths match, except for the last request of a sound. If AHI cannot be
 opened, aar-run stops the app and returns 20. Before each read aar-run asks the

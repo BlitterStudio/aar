@@ -93,8 +93,9 @@ title, text and labels to ISO-8859-1 and substitutes `?` for unrepresentable
 characters. Malformed UTF-8 returns `AAR_E_INVAL`.
 
 [`aar_file_request`](aar-api.md#aar_file_request) runs an Open or Save As
-dialog in a worker process using `asl.library` V44 or later. The loop checks
-the initial and selected paths against its file policy. Both dialogs let the
+dialog in a worker process using `asl.library` V44 or later. Open supports
+multiple selection when the app requests it. The loop checks the initial
+path and every selected path against its file policy. Both dialogs let the
 loop continue to serve the app's other requests, and it closes them on stop.
 Only one native requester can be active per serving loop. A second request
 returns `AAR_E_BUSY`. If the native service is unavailable, the loop returns

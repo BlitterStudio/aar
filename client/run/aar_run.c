@@ -57,23 +57,13 @@ extern struct WBStartup *_WBenchMsg;
 static const char version[] __attribute__((used)) =
     "$VER: aar-run " AAR_RUN_VERSION " (20.11.2026)\r\n";
 
-/* The console of a start without a Shell: one window titled aar-run, opened at
- * the start of the run. aar-run's own lines and the app's console both go to
- * it (the serving loop writes the app's output to this handle), and WAIT keeps
- * it open until the user closes it. If it cannot be opened, the loop opens the
- * same spec at the app's first console use. */
+/* Only the app's first console read or write opens this window. */
 #define AAR_RUN_WB_CONSOLE "CON:0/0/640/160/aar-run/CLOSE/WAIT"
 
-static BPTR wb_console;
-
-/* aar-run never writes through libnix's stdout: for a Workbench start that would
- * open a second, untitled window (the m68k check refuses a reference to the C
- * library's printf and puts). */
+/* Touching libnix's stdout on Workbench can open an untitled console. */
 static void out_text(const char *text)
 {
-    if (wb_console)
-        (void)Write(wb_console, (APTR)text, (LONG)strlen(text));
-    else
+    if (!_WBenchMsg)
         fputs(text, stdout);
 }
 
@@ -84,6 +74,8 @@ static int out_printf(const char *format, ...)
     va_list args;
     int n;
 
+    if (_WBenchMsg)
+        return 0;
     va_start(args, format);
     n = vsnprintf(text, sizeof(text), format, args);
     va_end(args);
@@ -146,6 +138,7 @@ static char crash_text[AAR_RUN_CRASH_BUF];
 static uint32_t poll_us = AAR_RUN_DEFAULT_POLL_US;
 static uint32_t display_strategy = AAR_SERVE_DISPLAY_BUFFERS;
 static int launcher_output_active;
+static char wb_run_error[160]; /* shown after the display and claim are closed */
 static unsigned long dropped_logs;
 static unsigned long dropped_messages;
 static unsigned long runtime_dropped_logs;
@@ -245,10 +238,12 @@ static void usage(void)
          "ROOT defaults to the current directory, or the icon directory.");
 }
 
-/* One launcher line: through the serving loop's console once it runs (the
- * text goes out in order with the app's), else on the Shell's output. */
+/* Keep Shell launcher lines in order with app output once serving starts.
+ * Workbench launcher lines must not go into the app's console. */
 static void say(const char *msg)
 {
+    if (_WBenchMsg)
+        return;
     if (launcher_output_active && g_serve)
         aar_serve_status(g_serve, msg);
     else
@@ -259,25 +254,70 @@ static void say(const char *msg)
  * format: a '%' in a file name stays one. */
 static void requester(const char *msg)
 {
-    if (_WBenchMsg && IntuitionBase) {
-        struct EasyStruct es;
-        const char *args[1]; /* a 32-bit pointer on AmigaOS */
+    struct EasyStruct es;
+    const char *args[1]; /* a 32-bit pointer on AmigaOS */
+    int temporary;
 
-        args[0] = msg;
-        memset(&es, 0, sizeof(es));
-        es.es_StructSize = sizeof(es);
-        es.es_Title = (UBYTE *)"aar-run";
-        es.es_TextFormat = (UBYTE *)"%s";
-        es.es_GadgetFormat = (UBYTE *)"OK";
-        EasyRequestArgs(NULL, &es, NULL, args);
+    if (!_WBenchMsg)
+        return;
+    /* The stack check can fail before the launch opens Intuition. V36 has
+     * EasyRequestArgs even if the V39 required to run an app is unavailable. */
+    temporary = !IntuitionBase;
+    if (temporary)
+        IntuitionBase = (struct IntuitionBase *)OpenLibrary(
+            (CONST_STRPTR)"intuition.library", 36);
+    if (!IntuitionBase)
+        return;
+    args[0] = msg;
+    memset(&es, 0, sizeof(es));
+    es.es_StructSize = sizeof(es);
+    es.es_Title = (UBYTE *)"aar-run";
+    es.es_TextFormat = (UBYTE *)"%s";
+    es.es_GadgetFormat = (UBYTE *)"OK";
+    EasyRequestArgs(NULL, &es, NULL, args);
+    if (temporary) {
+        CloseLibrary((struct Library *)IntuitionBase);
+        IntuitionBase = NULL;
     }
 }
 
 static void tell(const char *msg)
 {
-    say(msg);
-    requester(msg);
+    if (_WBenchMsg)
+        requester(msg);
+    else
+        say(msg);
 }
+
+static void report_run_error(const char *msg)
+{
+    if (_WBenchMsg)
+        snprintf(wb_run_error, sizeof(wb_run_error), "%s", msg);
+    else
+        say(msg);
+}
+
+/* The serving loop's own status and app log records normally share the
+ * console writer. Workbench has no output stream before an app console opens;
+ * feeding that writer diagnostics alone would fail the run. */
+static void discard_status(APTR user, const char *text)
+{
+    (void)user;
+    (void)text;
+}
+
+static void discard_log(APTR user, const void *data, ULONG len)
+{
+    (void)user;
+    (void)data;
+    (void)len;
+}
+
+static const aar_serve_hooks wb_hooks = {
+    .size = sizeof(wb_hooks),
+    .status = discard_status,
+    .log = discard_log,
+};
 
 static const char *fault_name(uint32_t code)
 {
@@ -371,7 +411,10 @@ static int load_tooltypes(void)
     chain.tool = tool_icon;
     if (!aar_run_tt_settings(&chain, &settings, &bad_key) ||
         !aar_run_debug_tooltypes(&chain, &debug_opts, &bad_key)) {
-        printf("aar-run: bad %s ToolType\n", bad_key);
+        char line[80];
+
+        snprintf(line, sizeof(line), "aar-run: bad %s ToolType", bad_key);
+        tell(line);
         ok = 0;
     } else {
         abs_paths = settings.abs_paths;
@@ -399,7 +442,10 @@ static int open_root(const char *root_text)
     if (root_text && root_text[0]) {
         root_lock = Lock((STRPTR)root_text, ACCESS_READ);
         if (!root_lock) {
-            printf("aar-run: cannot lock ROOT %s\n", root_text);
+            char line[320];
+
+            snprintf(line, sizeof(line), "aar-run: cannot lock ROOT %s", root_text);
+            tell(line);
             return 0;
         }
         return 1;
@@ -412,7 +458,7 @@ static int open_root(const char *root_text)
         root_lock = DupLock(cur);
     }
     if (!root_lock) {
-        puts("aar-run: cannot lock the root directory");
+        tell("aar-run: cannot lock the root directory");
         return 0;
     }
     return 1;
@@ -511,7 +557,7 @@ static int start_app(void)
 
     argv_list = (const char **)malloc(((size_t)app_args.n + 1u) * sizeof(char *));
     if (!argv_list) {
-        puts("aar-run: out of memory.");
+        tell("aar-run: out of memory.");
         return 0;
     }
     argv_list[0] = (const char *)FilePart((STRPTR)elf_path);
@@ -523,7 +569,7 @@ static int start_app(void)
         aar_run_failure_line(line, sizeof(line), "start", rc,
                              rc == AAR_E_NORESOURCE ? claim_reason() :
                                                       AAR_REASON_NONE);
-        puts(line);
+        tell(line);
         return 0;
     }
     return 1;
@@ -535,6 +581,13 @@ static void report_fault(uint32_t code, int32_t exit_code, uint32_t pc,
 {
     char line[160];
 
+    if (_WBenchMsg) {
+        snprintf(wb_run_error, sizeof(wb_run_error),
+                 "%s\npc=%08lx far=%08lx\nexit=%ld",
+                 fault_name(code), (unsigned long)pc, (unsigned long)far,
+                 (long)exit_code);
+        return;
+    }
     snprintf(line, sizeof(line), "aar-run: %s", fault_name(code));
     say(line);
     aar_run_reg_line(line, sizeof(line), pc, sp, lr);
@@ -545,21 +598,23 @@ static void report_fault(uint32_t code, int32_t exit_code, uint32_t pc,
     snprintf(line, sizeof(line), "  exit=%ld generation=%08lx",
              (long)exit_code, (unsigned long)generation);
     say(line);
-    if (_WBenchMsg && IntuitionBase) {
-        snprintf(line, sizeof(line),
-                 "%s\\npc=%08lx far=%08lx\\nexit=%ld",
-                 fault_name(code), (unsigned long)pc, (unsigned long)far,
-                 (long)exit_code);
-        requester(line);
-    }
 }
 
 /* A stall: the watchdog ended the app, and the fault record holds where it was. */
 static void report_stall(const AARStatusInfo *st)
 {
     char line[160];
+    const char *reason = aar_run_end_reason_name(st->end_reason);
 
-    snprintf(line, sizeof(line), "aar-run: %s", aar_run_end_reason_name(st->end_reason));
+    if (_WBenchMsg) {
+        snprintf(wb_run_error, sizeof(wb_run_error),
+                 "%s\npc=%08lx sp=%08lx lr=%08lx\nexit=%ld",
+                 reason, (unsigned long)st->fault_pc.lo,
+                 (unsigned long)st->fault_sp.lo, (unsigned long)st->fault_lr.lo,
+                 (long)st->exit_code);
+        return;
+    }
+    snprintf(line, sizeof(line), "aar-run: %s", reason);
     say(line);
     aar_run_reg_line(line, sizeof(line), st->fault_pc.lo, st->fault_sp.lo, st->fault_lr.lo);
     say(line);
@@ -601,7 +656,10 @@ static int profile_open(void)
         return 1;
     profile_file = Open((CONST_STRPTR)debug_opts.profilefile, MODE_NEWFILE);
     if (!profile_file) {
-        printf("aar-run: cannot create %s\n", debug_opts.profilefile);
+        char line[320];
+
+        snprintf(line, sizeof(line), "aar-run: cannot create %s", debug_opts.profilefile);
+        tell(line);
         return 0;
     }
     return 1;
@@ -741,11 +799,11 @@ static int finish_run(LONG ended)
     if (ended == AAR_SERVE_LOST) {
         snprintf(line, sizeof(line), "aar-run: claim lost (%s).",
                  aar_run_claim_loss_text(1, AAR_END_NONE));
-        say(line);
+        report_run_error(line);
         return 20;
     }
     if (rc != AAR_OK) {
-        say("aar-run: the app's final status could not be read.");
+        report_run_error("aar-run: the app's final status could not be read.");
         return 20;
     }
     st = &res.status;
@@ -758,7 +816,24 @@ static int finish_run(LONG ended)
     else if (aar_run_claim_loss_text(0, st->end_reason)) {
         snprintf(line, sizeof(line), "aar-run: claim lost (%s).",
                  aar_run_claim_loss_text(0, st->end_reason));
-        say(line);
+        report_run_error(line);
+    } else if (_WBenchMsg) {
+        if (res.flags & AAR_SERVE_R_DISPLAY_FAILED)
+            report_run_error("aar-run: cannot open the requested screen.");
+        else if (res.flags & AAR_SERVE_R_AUDIO_FAILED)
+            report_run_error("aar-run: cannot open AHI for AUDIO=AHI.");
+        else if (res.flags & AAR_SERVE_R_QUEUE_CORRUPT)
+            report_run_error("aar-run: the request queue is corrupt; the app was stopped.");
+        else if (!(res.flags & AAR_SERVE_R_CONSOLE_FAILED) &&
+                 (st->end_reason == AAR_END_STUCK_CALL ||
+                  st->end_reason == AAR_END_PLATFORM_RESET ||
+                  st->end_reason == AAR_END_RUNTIME_RESTART ||
+                  (st->end_reason == AAR_END_FORCED &&
+                   !(res.flags & AAR_SERVE_R_STOP_ASKED)))) {
+            /* The console backend reports its own open and write failures. */
+            snprintf(wb_run_error, sizeof(wb_run_error), "aar-run: %s.",
+                     aar_run_end_reason_name(st->end_reason));
+        }
     } else {
         snprintf(line, sizeof(line), "aar-run: exit %ld (%s)",
                  (long)st->exit_code, state_name(st->state));
@@ -807,6 +882,8 @@ static void cleanup(void)
         CloseLibrary(IconBase);
         IconBase = NULL;
     }
+    if (wb_run_error[0])
+        requester(wb_run_error);
     if (IntuitionBase) {
         CloseLibrary((struct Library *)IntuitionBase);
         IntuitionBase = NULL;
@@ -823,10 +900,6 @@ static void cleanup(void)
                    runtime_dropped_logs, dropped_logs);
         if (dropped_messages)
             printf("aar-run: dropped %lu app messages.\n", dropped_messages);
-    }
-    if (wb_console) {
-        Close(wb_console);
-        wb_console = 0;
     }
 }
 
@@ -853,7 +926,7 @@ static int apply_options(void)
     if (rc == AAR_OK)
         return 1;
     aar_run_tags_failure_line(line, sizeof(line), rc);
-    puts(line);
+    tell(line);
     return 0;
 }
 
@@ -867,7 +940,10 @@ static void load_failed(LONG rc)
                               rc == AAR_E_NORESOURCE ? claim_reason() :
                                                        AAR_REASON_NONE,
                               broke, platform_info.max_image_bytes);
-    puts(line);
+    if (broke)
+        say(line);
+    else
+        tell(line);
 }
 
 /* The image against the platform, before any claim (D5): AARProbeFile needs no
@@ -890,7 +966,10 @@ static int refuse_image(enum aar_run_probe_verdict v, const char *path)
     int broke = break_seen();
 
     aar_run_probe_line(line, sizeof(line), v, path, &image_note, &platform_info);
-    tell(line);
+    if (broke)
+        say(line);
+    else
+        tell(line);
     return aar_run_probe_exit(v, broke, 0);
 }
 
@@ -992,7 +1071,10 @@ static int locate_and_choose(int chosen, size_t pending, int *rc)
             continue;
         }
         if (status != AAR_OK) {
-            printf("aar-run: cannot resolve the path of %s\n", cand[i]);
+            char line[320];
+
+            snprintf(line, sizeof(line), "aar-run: cannot resolve the path of %s", cand[i]);
+            tell(line);
             *rc = 20;
             return 0;
         }
@@ -1074,7 +1156,7 @@ static int begin_claim(int *rc)
 
         aar_handle = NULL;
         aar_run_claim_failure_line(line, sizeof(line), status, reason);
-        puts(line);
+        tell(line);
         *rc = 20;
         return 0;
     }
@@ -1085,9 +1167,10 @@ static int begin_claim(int *rc)
     cfg.root = root_lock;
     cfg.screen_mode = settings.have_mode ? settings.mode : 0;
     cfg.screen_title = (CONST_STRPTR)"aar-run";
-    cfg.console_in = wb_console;
-    cfg.console_out = wb_console;
-    cfg.console_spec = _WBenchMsg && !wb_console ? (CONST_STRPTR)AAR_RUN_WB_CONSOLE : NULL;
+    if (_WBenchMsg) {
+        cfg.console_spec = (CONST_STRPTR)AAR_RUN_WB_CONSOLE;
+        cfg.hooks = &wb_hooks;
+    }
     cfg.audio_route = audio_ahi ? AAR_AUDIO_ROUTE_AHI : AAR_AUDIO_ROUTE_PLATFORM;
     cfg.joy_ports = joy_port0 ? 3UL : 2UL;
     /* CD32=<ports>: an explicit opt-in, since ReadJoyPort drives the port pins. */
@@ -1116,6 +1199,7 @@ static int begin_claim(int *rc)
         return 0;
     }
     if (claim_gone()) {
+        requester("aar-run: claim lost before loading the app.");
         *rc = 20;
         return 0;
     }
@@ -1150,11 +1234,10 @@ int main(int argc, char **argv)
     int show_status = 0;
     uint32_t release_handle = 0;
 
-    if (_WBenchMsg)
-        wb_console = Open((CONST_STRPTR)AAR_RUN_WB_CONSOLE, MODE_OLDFILE);
     elf_path[0] = 0;
     if (!stack_ok()) {
-        tell("Run Stack 32768 in this Shell before aar-run.");
+        tell(_WBenchMsg ? "Set the Workbench icon's stack to 32768 bytes." :
+                          "Run Stack 32768 in this Shell before aar-run.");
         return 10;
     }
     GfxBase = (struct GfxBase *)OpenLibrary((CONST_STRPTR)"graphics.library", 39);
@@ -1167,7 +1250,6 @@ int main(int argc, char **argv)
         return 20;
     }
     if (!load_tooltypes()) {
-        usage();
         cleanup();
         return 10;
     }
@@ -1272,7 +1354,8 @@ int main(int argc, char **argv)
 
             aar_run_debug_line(line, sizeof(line), dv);
             tell(line);
-            usage();
+            if (!_WBenchMsg)
+                usage();
             cleanup();
             return 10;
         }
@@ -1298,9 +1381,9 @@ int main(int argc, char **argv)
         cleanup();
         return 20;
     }
-    if (!show_status && !release_handle)
-        printf("aar-run %s\n", AAR_RUN_VERSION);
-    if (!show_status) {
+    if (!_WBenchMsg && !show_status) {
+        if (!release_handle)
+            printf("aar-run %s\n", AAR_RUN_VERSION);
         printf("runtime api %lu.%lu",
                (unsigned long)platform_info.api_major,
                (unsigned long)platform_info.api_minor);
@@ -1364,7 +1447,7 @@ int main(int argc, char **argv)
         cleanup();
         return rc;
     }
-    if (strcmp(elf_path, cand[0]) != 0) {
+    if (!_WBenchMsg && strcmp(elf_path, cand[0]) != 0) {
         char line[2 * sizeof(elf_path) + 48];
 
         aar_run_choice_line(line, sizeof(line), cand[0], elf_path);
@@ -1386,6 +1469,7 @@ int main(int argc, char **argv)
         }
     }
     if (claim_gone()) {
+        requester("aar-run: claim lost before loading the app.");
         cleanup();
         return 20;
     }
@@ -1412,8 +1496,10 @@ int main(int argc, char **argv)
         return 20;
     }
     profile_begin();
-    fflush(stdout);
-    launcher_output_active = 1;
+    if (!_WBenchMsg) {
+        fflush(stdout);
+        launcher_output_active = 1;
+    }
     {
         LONG ended = serve_loop();
         gdb_end(ended);

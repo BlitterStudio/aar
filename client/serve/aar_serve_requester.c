@@ -144,6 +144,7 @@ static void message_requester_pump(struct aar_serve *s,
 #include <dos/dostags.h>
 #include <libraries/asl.h>
 #include <proto/asl.h>
+#include <workbench/startup.h>
 
 struct aar_serve_file_requester {
     struct aar_serve_requester active;
@@ -163,12 +164,14 @@ static void requester_entry(void)
 {
     struct aar_serve_file_requester *r = FindTask(NULL)->tc_UserData;
     struct Library *AslBase = r->asl;
-    int save = r->active.req.arg[AAR_A_FILE_REQUEST_FLAGS] == AAR_FILE_REQUEST_SAVE;
+    uint32_t flags = r->active.req.arg[AAR_A_FILE_REQUEST_FLAGS];
+    int save = flags == AAR_FILE_REQUEST_SAVE;
     struct TagItem tags[] = {
         { ASLFR_TitleText, (ULONG)(r->title[0] ? r->title : (save ? "Save As" : "Open")) },
         { ASLFR_InitialDrawer, (ULONG)r->drawer },
         { ASLFR_InitialFile, (ULONG)r->file },
         { ASLFR_DoSaveMode, save },
+        { ASLFR_DoMultiSelect, flags == AAR_FILE_REQUEST_MULTI },
         { r->screen ? ASLFR_Screen : TAG_IGNORE, (ULONG)r->screen },
         { TAG_DONE, 0 }
     };
@@ -272,6 +275,81 @@ static void file_requester_abort(struct aar_serve_file_requester *r)
     AbortAslRequest(r->dialog);
 }
 
+static int file_requester_multi_path(struct aar_serve *s, const struct FileRequester *dialog,
+                                     uint32_t index, char *path)
+{
+    char drawer[REQUESTER_DRAWER_BYTES];
+    const struct WBArg *arg;
+
+    /* With no list selection, ASL returns the typed file in the gadgets. */
+    if (!dialog->fr_NumArgs)
+        return requester_selected_path(s, (const char *)dialog->fr_Drawer,
+                                       (const char *)dialog->fr_File, 0, path);
+
+    arg = &dialog->fr_ArgList[index];
+    if (!arg->wa_Lock)
+        return AAR_E_IO;
+    if (!X_NAME_FROM_LOCK(arg->wa_Lock, (STRPTR)drawer, sizeof(drawer)))
+        return X_IO_ERR() == ERROR_LINE_TOO_LONG ? AAR_E_NOSPC : AAR_E_IO;
+    return requester_selected_path(s, drawer, (const char *)arg->wa_Name, 0, path);
+}
+
+static int file_requester_collect_multi(struct aar_serve *s,
+                                        const struct aar_serve_file_requester *r,
+                                        struct aar_serve_done *done)
+{
+    const struct aar_serve_req *q = &r->active.req;
+    uint32_t cap = q->arg[AAR_A_FILE_REQUEST_CAP];
+    uint32_t count = r->dialog->fr_NumArgs ? (uint32_t)r->dialog->fr_NumArgs : 1u;
+    char path[AAR_PATH_MAX + 2u];
+    char *staging = NULL, *reply;
+    uint32_t i, used = 0;
+    int rc;
+
+    /* Each path needs at least a byte and a NUL; reserve the final NUL too. */
+    if (count > (cap - 1u) / 2u)
+        return AAR_E_NOSPC;
+
+    for (i = 0; i < count; ++i) {
+        uint32_t bytes;
+
+        rc = file_requester_multi_path(s, r->dialog, i, path);
+        if (!file_transfer_allowed(s))
+            rc = AAR_E_IO;
+        if (rc != AAR_OK)
+            goto done;
+        bytes = (uint32_t)strlen(path) + 1u;
+        if (bytes >= cap - used) {
+            rc = AAR_E_NOSPC;
+            goto done;
+        }
+
+        /* One path fits locally. Keep a longer reply private until every
+         * selection has passed the path and live-claim checks. */
+        if (count > 1u) {
+            if (!staging) {
+                uint32_t max_bytes = count * (AAR_PATH_MAX + 1u) + 1u;
+
+                staging = X_ALLOC_VEC(cap < max_bytes ? cap : max_bytes, MEMF_PUBLIC);
+                if (!staging)
+                    return AAR_E_NOMEM;
+            }
+            memcpy(staging + used, path, bytes);
+        }
+        used += bytes;
+    }
+
+    reply = staging ? staging : path;
+    reply[used] = '\0';
+    memcpy(q->buf, reply, used + 1u);
+    done->out[AAR_R_FILE_REQUEST_LEN] = used;
+    rc = 1;
+done:
+    if (staging)
+        X_FREE_VEC(staging);
+    return rc;
+}
+
 static void file_requester_pump(struct aar_serve *s, struct aar_serve_file_requester *r,
                                 int stopping)
 {
@@ -288,6 +366,9 @@ static void file_requester_pump(struct aar_serve *s, struct aar_serve_file_reque
     done.result = r->result;
     if (stopping || r->cancelled || !file_transfer_allowed(s)) {
         done.result = AAR_E_IO;
+    } else if (done.result == 1 &&
+               r->active.req.arg[AAR_A_FILE_REQUEST_FLAGS] == AAR_FILE_REQUEST_MULTI) {
+        done.result = file_requester_collect_multi(s, r, &done);
     } else if (done.result == 1) {
         done.result = requester_selected_path(s, (const char *)r->dialog->fr_Drawer,
                                                (const char *)r->dialog->fr_File,
@@ -374,13 +455,16 @@ static int file_requester_begin(struct aar_serve *s, const struct aar_serve_req 
 {
     uint32_t bytes = q->arg[AAR_A_FILE_REQUEST_IN_BYTES];
     uint32_t cap = q->arg[AAR_A_FILE_REQUEST_CAP];
+    uint32_t flags = q->arg[AAR_A_FILE_REQUEST_FLAGS];
+    uint32_t cap_max = flags == AAR_FILE_REQUEST_MULTI ?
+        AAR_FILE_REQUEST_MULTI_MAX : AAR_PATH_MAX + 1u;
     const uint8_t *end_title;
     uint32_t title_bytes, initial_bytes;
 
     done->result = AAR_E_INVAL;
-    if (q->flags || q->arg[AAR_A_FILE_REQUEST_FLAGS] > AAR_FILE_REQUEST_SAVE ||
+    if (q->flags || (flags && flags != AAR_FILE_REQUEST_SAVE && flags != AAR_FILE_REQUEST_MULTI) ||
         !q->buf || bytes < 2u || bytes > 2u * (AAR_PATH_MAX + 1u) ||
-        !cap || cap > AAR_PATH_MAX + 1u || q->buf_len != (bytes > cap ? bytes : cap))
+        !cap || cap > cap_max || q->buf_len != (bytes > cap ? bytes : cap))
         return AAR_SERVE_REQ_DONE;
     end_title = memchr(q->buf, 0, bytes - 1u);
     if (!end_title)
