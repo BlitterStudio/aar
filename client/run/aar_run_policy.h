@@ -975,7 +975,7 @@ struct aar_run_settings {
     int joy_port0;        /* JOYPORT0 */
     uint32_t cd32_ports;  /* CD32: 0 to 3; 0 when not given */
     int audio_ahi;        /* AUDIO=AHI */
-    int have_mode;        /* MODE was given */
+    int have_mode;        /* non-empty MODE was given */
     uint32_t mode;
     uint32_t maxmem_mib;  /* 0: not given */
     uint32_t hostmem_mib;
@@ -1012,11 +1012,11 @@ static inline int aar_run_tt_settings(const struct aar_run_tt_chain *chain,
     s->abs_paths = aar_run_flag_value(aar_run_tt_get(chain, "ABS"));
     s->net = aar_run_flag_value(aar_run_tt_get(chain, "NET"));
     value = aar_run_tt_get(chain, "MODE");
-    if (value && !aar_run_parse_mode(value, &s->mode)) {
+    s->have_mode = value && value[0];
+    if (s->have_mode && !aar_run_parse_mode(value, &s->mode)) {
         *bad_key = "MODE";
         return 0;
     }
-    s->have_mode = value != NULL;
     s->joy_port0 = aar_run_flag_value(aar_run_tt_get(chain, "JOYPORT0"));
     value = aar_run_tt_get(chain, "CD32");
     if (value && !aar_run_cd32_value(value, &s->cd32_ports)) {

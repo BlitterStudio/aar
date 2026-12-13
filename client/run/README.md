@@ -279,7 +279,7 @@ document is too long.`
 | `ROOT` | Root directory for relative app file paths, instead of the directory of the app image. Write it with a volume or assign name. An empty value means the default. |
 | `ABS` | Enabled when the ToolType has no value, is exactly `1` or `y`, or begins with `ye` or `t` (case-insensitive). Permits app paths containing an Amiga volume or assign colon. The root check does not apply to those paths. |
 | `NET` | Enabled by the same values as `ABS`. Allows the app to use the Amiga network. `NET=NO` on the project icon can turn off `NET` on the tool icon. |
-| `MODE` | Optional Picasso96 DisplayID, in decimal, `$` hexadecimal, or `0x` hexadecimal. The app still chooses width, height, and RGB format. |
+| `MODE` | Optional Picasso96 DisplayID, in decimal, `$` hexadecimal, or `0x` hexadecimal. An empty value selects the default mode, even if the tool icon specifies a mode. The app still chooses width, height, and RGB format. |
 | `ARGS` | Arguments for the app, separated by spaces or tabs. Double quotes keep spaces in one argument. |
 | `JOYPORT0` | Enabled by the same values as `ABS`. Enables joystick port 0 as well as port 1. |
 | `CD32=<ports>` | The game ports to read as CD32 pads with lowlevel.library `ReadJoyPort`: bit 0 is port 0 and bit 1 is port 1, so `0` to `3`. The default (`0`) keeps the read-only `JOYxDAT` path. `ReadJoyPort` senses the controller by driving the port pins, which is why it is an explicit opt-in; a port named here is read even without `JOYPORT0`. |
@@ -295,8 +295,8 @@ A value in the project icon replaces the one in aar-run's icon. That holds for
 a flag too: `ABS=NO` in the project icon turns off an `ABS` of aar-run's icon.
 The `ARGS` of the project replace the `ARGS` of aar-run's icon and are not
 added to them. A value that cannot be used prints `bad <key> ToolType` and the
-usage and returns 10: an `APP` or `ROOT` of 256 characters or more, a `MODE`
-that is not a number, an `AUDIO` other than `AHI`, a `MAXMEM`, `HOSTMEM` or
+usage and returns 10: an `APP` or `ROOT` of 256 characters or more, a non-empty
+`MODE` that is not a number, an `AUDIO` other than `AHI`, a `MAXMEM`, `HOSTMEM` or
 `WEIGHT` that is not a positive decimal number, a `PROFILE` that is not 1 to
 `AAR_PROFILE_HZ_MAX`, and an empty `CRASHLOG` or `PROFILEFILE`. Each of the three
 is taken from the project icon when it sets it, else from aar-run's icon, so
