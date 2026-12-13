@@ -1263,10 +1263,10 @@ static void test_project_tooltypes_come_before_the_tool_icon(void)
 static void test_a_project_flag_set_off_beats_the_tool_icon(void)
 {
     static const char *const project[] = {"ABS", "NO", "JOYPORT0", "0",
-                                          "ROOT", "", "NET", "NO", NULL};
+                                          "ROOT", "", "NET", "NO", "MODE", "", NULL};
     static const char *const tool[] = {"ABS", "", "JOYPORT0", "YES",
                                        "AUDIO", "AHI", "ROOT", "Work:g",
-                                       "APP", "Work:t.elf", "NET", "", NULL};
+                                       "APP", "Work:t.elf", "NET", "", "MODE", "$1234", NULL};
     struct aar_run_tt_chain chain = chain_of(project, tool);
     struct aar_run_settings s;
     const char *bad;
@@ -1275,8 +1275,8 @@ static void test_a_project_flag_set_off_beats_the_tool_icon(void)
     assert(!s.abs_paths && !s.joy_port0 && !s.net);
     /* AUDIO has no off value: the tool's stays */
     assert(s.audio_ahi);
-    /* an empty ROOT of the project is a value: the tool's is not used */
-    assert(s.root[0] == '\0');
+    /* An empty project ROOT or MODE selects the default instead of inheriting. */
+    assert(s.root[0] == '\0' && !s.have_mode && s.mode == 0u);
     /* a key only the tool has */
     assert(strcmp(s.app, "Work:t.elf") == 0);
 }
@@ -1317,13 +1317,17 @@ static void test_cd32_argument_and_tooltype(void)
 
 static void test_tooltypes_without_a_project_icon(void)
 {
-    static const char *const tool[] = {"ABS", "", "MAXMEM", "128", "CD32", "3", NULL};
+    static const char *const tool[] = {"ABS", "", "MAXMEM", "128", "CD32", "3", "MODE", "", NULL};
+    static const char *const project[] = {"NET", "NO", NULL};
     struct aar_run_tt_chain chain = chain_of(NULL, tool);
     struct aar_run_settings s;
     const char *bad;
 
     assert(aar_run_tt_settings(&chain, &s, &bad));
     assert(s.abs_paths && s.maxmem_mib == 128u && s.cd32_ports == 3u && !s.have_mode && !s.args);
+    /* A project without MODE inherits the shipped tool icon's automatic mode. */
+    chain = chain_of(project, tool);
+    assert(aar_run_tt_settings(&chain, &s, &bad) && !s.have_mode && s.mode == 0u);
     /* no icon at all */
     chain = chain_of(NULL, NULL);
     assert(aar_run_tt_settings(&chain, &s, &bad));
@@ -1338,7 +1342,6 @@ static void test_a_bad_project_value_is_not_masked_by_the_tool_icon(void)
     static const char *const project_host[] = {"HOSTMEM", "12x", NULL};
     static const char *const project_weight[] = {"WEIGHT", "", NULL};
     static const char *const project_mode[] = {"MODE", "zz", NULL};
-    static const char *const project_mode_empty[] = {"MODE", "", NULL};
     static const char *const project_audio[] = {"AUDIO", "PAULA", NULL};
     char long_value[257]; /* 256 characters: one more than APP and ROOT take */
     const char *project_long_app[3];
@@ -1362,11 +1365,9 @@ static void test_a_bad_project_value_is_not_masked_by_the_tool_icon(void)
     chain = chain_of(project_weight, tool);
     assert(!aar_run_tt_settings(&chain, &s, &bad));
     assert(strcmp(bad, "WEIGHT") == 0);
-    /* a MODE that is not a number, an AUDIO other than AHI and a name that
-     * does not fit are refused too, and so is an empty MODE */
+    /* a non-empty MODE that is not a number, an AUDIO other than AHI and a
+     * name that does not fit are refused too */
     chain = chain_of(project_mode, tool);
-    assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "MODE") == 0);
-    chain = chain_of(project_mode_empty, tool);
     assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "MODE") == 0);
     chain = chain_of(project_audio, tool);
     assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "AUDIO") == 0);
