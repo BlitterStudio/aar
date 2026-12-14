@@ -377,7 +377,7 @@ Seen through `AARStatus` (client side):
 
 After a fault a platform MAY report `FAULTED` until `AARClose` or return to `IDLE`. A client MUST treat `IDLE` and `FAULTED` alike as ended and read `end_reason` (and, for `USER_FAULT`, the fault record) to learn why. The ZZ9000 returns to `IDLE`.
 
-This version does not define the state and end reason a platform reports after a load that fails, or after a stop request, a lease loss, a reset or a fault before the entry is reached; section 13 asks about them. Note: a client that closes the handle after any failed load and opens a new one works on every platform. The ZZ9000 ends the claim when a load fails at its end, and when it refuses a load at its begin for lack of memory.
+This version does not define the state and end reason a platform reports after a load that fails, or after a stop request, a lease loss, a reset or a fault before the entry is reached; section 13 asks about them. Note: a client that closes the handle after any failed load and opens a new one works on every platform. The ZZ9000 ends the claim when a load fails at its end and keeps it when it refuses a load at its begin; older firmware also ended it on a refusal at the begin for lack of memory.
 
 ### 5.2 Load, start, stop
 

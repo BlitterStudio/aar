@@ -614,8 +614,9 @@ the handle and open another. A load the platform refused to begin (for example
 load may be tried on it if the platform kept the claim. The specification
 leaves that to the platform (spec 5.1), so a client that closes the handle and
 opens another after any failed load works everywhere. **ZZ9000 note.** A load
-refused at its begin for lack of memory, and a load that fails at its end, end
-the claim on the card.
+that fails at its end ends the claim on the card. A load refused at its begin
+keeps it; older firmware ended the claim when it refused a load at its begin
+for lack of memory.
 
 ### AARStart
 
