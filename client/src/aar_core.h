@@ -344,8 +344,10 @@ int aar_core_set_tags(aar_core *c, AARHandle *h, const struct aar_core_tags *t);
  * the most bytes one chunk takes. AAR_E_BUSY when a load already began or the
  * app started, or when a load was tried on the handle before and did not finish.
  * A load the platform refused to begin leaves the handle as it was, and a new
- * one may be tried. Once begun, a load that fails or is not finished leaves the
- * handle unstartable and closed to a new load: AAR_E_INVAL from start and
+ * one may be tried if the platform kept the claim (spec 5.1 leaves that to the
+ * platform; the ZZ9000 ends it on a refusal for lack of memory). Once begun,
+ * a load that fails or is not finished leaves the handle unstartable and
+ * closed to a new load: AAR_E_INVAL from start and
  * from the chunk and end calls, AAR_E_BUSY from a new begin.
  */
 int aar_core_load_begin(aar_core *c, AARHandle *h, uint32_t image_bytes,
