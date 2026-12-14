@@ -11,7 +11,8 @@
  *
  * Layout rules (all structures here):
  *   - Fixed-width integers only. Plain `int` is used only in the signatures of
- *     table calls, where it is a return code or an exit status.
+ *     table calls: return codes, the exit status, file, list and socket ids,
+ *     and `whence`.
  *   - Every fixed-width field has the same offset on A32 (ILP32) and A64
  *     (LP64). Where a structure carries pointers they come last, at an offset
  *     that is a multiple of 8 on both profiles, so no padding differs. The
@@ -78,11 +79,11 @@ extern "C" {
 #define AAR_E_BUSY      -4  /* queue full, resource in use, flip pending */
 #define AAR_E_NOENT     -5  /* no such file, or no further directory entry */
 #define AAR_E_ACCES     -6  /* refused by the client's policy */
-#define AAR_E_NOSYS     -7  /* slot absent or NULL; codec or format not implemented */
-#define AAR_E_TIMEDOUT  -8  /* file wait expired, or msg_wait timeout */
+#define AAR_E_NOSYS     -7  /* slot absent or NULL; operation not served; codec, format, socket family or type not provided */
+#define AAR_E_TIMEDOUT  -8  /* file wait expired; msg_wait, vblank or connect timeout; temporary name resolution failure */
 #define AAR_E_FAULT     -9  /* bad pointer in a call (isolated runtimes only) */
 #define AAR_E_NOSPC    -10  /* a result does not fit */
-#define AAR_E_EXIST    -11  /* the file exists and AAR_FILE_EXCL was set */
+#define AAR_E_EXIST    -11  /* the object exists: AAR_FILE_EXCL, rename target, dir_create, or a delete of a non-empty directory */
 #define AAR_E_BADF     -12  /* bad id, or an id used for a direction it was not opened for */
 #define AAR_E_PROFILE  -13  /* image profile or note not acceptable on this platform */
 #define AAR_E_NOGROUP  -14  /* image requires a group the runtime lacks */
@@ -554,7 +555,8 @@ typedef struct aar_menu_entry {
 #define AAR_AUDIO_RATE_44100 44100u
 #define AAR_AUDIO_RATE_48000 48000u
 
-/* Interleaved S16LE ring shared by the app and the runtime (not the client).
+/* Interleaved S16LE ring shared by the app and its consumer: the runtime, or on
+ * the AHI route the client library.
  * The indices are free-running uint32_t frame counters that wrap; `frames` is a
  * power of two. The app writes ahead of *read_frame but never more than
  * `frames` ahead. Non-pointer fields first; the pointers are at offset 16 on
@@ -564,7 +566,7 @@ typedef struct aar_audio {
     uint32_t rate, channels;         /* granted */
     uint32_t flags;                  /* none defined; 0 */
     int16_t           *samples;
-    volatile uint32_t *read_frame;   /* the runtime advances */
+    volatile uint32_t *read_frame;   /* the consumer advances */
     volatile uint32_t *write_frame;  /* the app advances */
 } aar_audio;
 

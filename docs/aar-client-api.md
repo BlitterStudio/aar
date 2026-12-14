@@ -611,7 +611,11 @@ failed chunk or end, a Ctrl-C, a read error) leaves the handle unloaded for good
 `AARStart` returns `AAR_E_INVAL` and a new load returns `AAR_E_BUSY`. Close
 the handle and open another. A load the platform refused to begin (for example
 `AAR_E_NORESOURCE` with a `reason`) leaves the handle as it was, and a new
-load may be tried on it.
+load may be tried on it if the platform kept the claim. The specification
+leaves that to the platform (spec 5.1), so a client that closes the handle and
+opens another after any failed load works everywhere. **ZZ9000 note.** A load
+refused at its begin for lack of memory, and a load that fails at its end, end
+the claim on the card.
 
 ### AARStart
 

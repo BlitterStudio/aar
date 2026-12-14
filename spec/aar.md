@@ -210,7 +210,7 @@ One code space for the table and the client library. `AAR_OK` is 0. Errors are n
 | `AAR_E_TIMEDOUT` | -8 | file request deadline, `msg_wait` or display vblank timeout, socket connect timeout, or temporary name resolution failure |
 | `AAR_E_FAULT` | -9 | bad pointer in a call (isolated runtimes only) |
 | `AAR_E_NOSPC` | -10 | a result does not fit (a file too large for `map_file`, a decode output that does not fit its buffer) |
-| `AAR_E_EXIST` | -11 | the file exists and `AAR_FILE_EXCL` was set |
+| `AAR_E_EXIST` | -11 | the object exists: an existing file opened with `AAR_FILE_EXCL`, an existing rename target without `AAR_RENAME_REPLACE`, an existing object at the path of `dir_create`, or a directory to delete that is not empty |
 | `AAR_E_BADF` | -12 | bad id, or an id used for a direction it was not opened for |
 | `AAR_E_PROFILE` | -13 | image profile (or note profile word) not acceptable on this platform |
 | `AAR_E_NOGROUP` | -14 | image requires a group the runtime lacks |
@@ -376,6 +376,8 @@ Seen through `AARStatus` (client side):
 `AARLoadFile` and `AARLoadMemory` do not change the state: it is `LOADING` from the start of the load until `AARStart` is accepted, including after the load call has returned. A client cannot rely on observing `STARTING`, because it lasts only until the entry is reached.
 
 After a fault a platform MAY report `FAULTED` until `AARClose` or return to `IDLE`. A client MUST treat `IDLE` and `FAULTED` alike as ended and read `end_reason` (and, for `USER_FAULT`, the fault record) to learn why. The ZZ9000 returns to `IDLE`.
+
+This version does not define the state and end reason a platform reports after a load that fails, or after a stop request, a lease loss, a reset or a fault before the entry is reached; section 13 asks about them. Note: a client that closes the handle after any failed load and opens a new one works on every platform. The ZZ9000 ends the claim when a load fails at its end, and when it refuses a load at its begin for lack of memory.
 
 ### 5.2 Load, start, stop
 
@@ -658,7 +660,7 @@ its normal right-button capture on removal.
 
 ### 8.4 Audio (`AAR_GROUP_AUDIO`)
 
-`aar_audio` (`aar/app.h`) is filled by `aar_audio_open(rate, channels, &out)`: `frames` (capacity, a power of two), `rate`, `channels` (granted) and `flags` (none defined, 0), then three pointers at offset 16 on both profiles: `samples` (interleaved S16LE), `read_frame` (the runtime advances) and `write_frame` (the app advances). `aar_audio_close()` detaches the stream. `aar_audio_stats` (`aar_audio_get_stats`) carries a `size` that the caller sets and a cumulative `underruns` count.
+`aar_audio` (`aar/app.h`) is filled by `aar_audio_open(rate, channels, &out)`: `frames` (capacity, a power of two), `rate`, `channels` (granted) and `flags` (none defined, 0), then three pointers at offset 16 on both profiles: `samples` (interleaved S16LE), `read_frame` (the consumer advances: the runtime, or on the AHI route the client library) and `write_frame` (the app advances). `aar_audio_close()` detaches the stream. `aar_audio_stats` (`aar_audio_get_stats`) carries a `size` that the caller sets and a cumulative `underruns` count.
 
 - The app requests a rate and channel count. The runtime writes the granted pair into `out`. Valid requests are 22050, 44100 or 48000 Hz, stereo; other combinations return `AAR_E_INVAL`. A platform with audio MUST support 22050 Hz. The granted rate may differ from the requested rate.
 - The ring is shared between the app and its consumer: the runtime, or on the AHI route the client library. Indices are free-running `uint32_t` counters that wrap; capacity is a power of two. The app writes ahead of `*read_frame` but never more than `frames` ahead. The app stores samples before a release store of `write_frame` and reads `read_frame` with an acquire load; it does not call `aar_publish` for the ring. The platform MUST give every consumer, the 68k client included, a mapping on which this order holds (coherent, or non-cacheable), and the library maps the ring accordingly. `channels` MUST be 2. The consumer of the ring counts underruns in the ring header (the word at 0x44): one count each time it needed frames and the ring held fewer, that is, once per starved period for a platform mixer that plays in periods and once per `AARAudioRead` that returns fewer frames than asked for on the AHI route. The unit is the consumer's, not a number of frames. The count is cumulative from open, never decreases, and `aar_audio_get_stats` (slot `audio_stats`, which may be NULL and then returns `AAR_E_NOSYS`) returns the same value as the ring word when present.
@@ -1050,9 +1052,9 @@ The host runner (SDL) passes the suite for the core group and serves as the refe
 
 ### 11.2 The suite
 
-The suite is in aar [`conformance/`](../conformance) (MIT). It tests API 0.5, and the calls that API 0.6 adds get their rows when the platforms implement them; [`conformance/README.md`](../conformance/README.md) says how to build and run it.
+The suite is in aar [`conformance/`](../conformance) (MIT). It tests API 0.6. A row marked `todo` in the catalogue is not tested yet and says why, for example C-TABLE.26 (the order and offsets of all 99 slots); [`conformance/README.md`](../conformance/README.md) says how to build and run it.
 
-- [`conformance/TESTS.md`](../conformance/TESTS.md) lists every test id, grouped in areas (C-ELF, C-ENTRY, C-TABLE, C-MEM, C-SHARED, C-MSG, C-QUEUE, C-FILE, C-CON, C-TIME, C-LIFE, C-CLIENT, C-DISPLAY, C-INPUT, C-AUDIO, C-GL, C-SERVICES, C-FREE). Each row gives the spec section, MUST, SHOULD or MAY, group (core, display, audio, gl, services, input, or the `zz9000` extension), profile, and who judges it: payload, runner, operator, or none. A row judged by none says why (no observable effect, or nothing in the API to see it with). The rows for concurrent apps (admission, release, CPU share; 5.6) are in C-QUEUE: they use the claim and the queue pair of section 10. C-LIFE holds the rows for one app.
+- [`conformance/TESTS.md`](../conformance/TESTS.md) lists every test id, grouped in areas (C-ELF, C-ENTRY, C-TABLE, C-MEM, C-SHARED, C-MSG, C-QUEUE, C-FILE, C-CON, C-TIME, C-HOST, C-LIFE, C-CLIENT, C-DISPLAY, C-INPUT, C-AUDIO, C-GL, C-SERVICES, C-NET, C-FREE). Each row gives the spec section, MUST, SHOULD or MAY, group (core, display, audio, gl, services, input, net, or the `zz9000` extension), profile, and who judges it: payload, runner, operator, or none. A row judged by none says why (no observable effect, or nothing in the API to see it with). The rows for concurrent apps (admission, release, CPU share; 5.6) are in C-QUEUE: they use the claim and the queue pair of section 10. C-LIFE holds the rows for one app.
 - The payloads are ARM apps (`conf_<area>.elf`) that judge their area from the inside and print `AAR-CONF <id> PASS|FAIL|SKIP <detail>`, then `AAR-CONF-END <area> pass= fail= skip=`. The runner passes facts in argv words (`info:<key>=<n>`, `conf:peer=1`), and peer steps use `CONF-<AREA>-*` message keywords.
 - The runner `aar-conf` is an m68k program that uses only `aar.library` and `libaarserve.a`. Its options are `DIR PROFILE TO ONLY ROOT INTERACTIVE`. It dumps `AARInfo` (`AAR-CONF-INFO` lines), runs the payloads, plays the client side, judges the runner tests, and ends with `AAR-CONF-SUMMARY pass= fail= skip= verdict=CONFORMS|DOES-NOT-CONFORM|PARTIAL` (`PARTIAL` for an `ONLY` run).
 - `conformance/negative/` holds the corpus: the images (A32 and A64) for C-ELF, generated by `gen_negative.py`, with a `MANIFEST` of the allowed refusals.
@@ -1130,6 +1132,7 @@ Questions 7, 28, 38, 49 and 63 also have a proposal for a later minor (appendix)
 9. A `console_write` of up to 1024 bytes into an empty buffer returns without waiting for the client (7.2). Is 1024 bytes a number every platform's console buffer can hold?
 10. Input rates: the runtime keeps at least 64 events and the client merges mouse motion (8.3, 10.4). Does your platform need event batching, further coalescing or a separate event ring?
 11. The A64 baseline assumes no crypto, CRC32, LSE, dot-product or SVE (2.1). Does it match your cores? Can you confirm the A64 encodings given for `AAR_FAULT_ALIGN` (5.3), and for AArch32 under an AArch64 kernel, where the alignment status is 100001?
+12. Lifecycle edges (5.1): which state and end reason should a platform report after a load that fails, and after a stop request, a lease loss, a reset or a fault before the app's entry is reached? Should a load refused at its begin leave the claim usable for another load?
 
 ## Appendix: Planned for a later minor
 

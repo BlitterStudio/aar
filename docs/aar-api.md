@@ -194,7 +194,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_EXIST
 
-`-11`. The file exists and `AAR_FILE_EXCL` was set. Returned for `aar_file_open`.
+`-11`. The object exists. `aar_file_open` returns it for an existing file with `AAR_FILE_CREATE | AAR_FILE_EXCL`, `aar_file_rename` for an existing target without `AAR_RENAME_REPLACE`, `aar_dir_create` for an existing object, and `aar_file_delete` for a directory that is not empty.
 
 ### AAR_E_BADF
 
@@ -968,7 +968,7 @@ typedef struct aar_audio {
 An interleaved S16LE ring shared by the app and its consumer: the runtime, or
 on the AHI route the client library. `frames` is the capacity, a power of two.
 `rate` and `channels` are what was granted. `flags` is 0. `*write_frame` is
-advanced by the app and `*read_frame` by the runtime; both are free-running
+advanced by the app and `*read_frame` by the consumer; both are free-running
 `uint32_t` frame counters that wrap. The app writes ahead of `*read_frame` but
 never more than `frames` ahead. The pointers are at offset 16 on both
 profiles.
@@ -982,7 +982,7 @@ The indices order the PCM. The app stores the samples first, then publishes
 `__ATOMIC_RELEASE` on GCC and Clang). Before it computes the free space or
 reuses a slot, it reads `*read_frame` with an acquire load
 (`__atomic_load_n` with `__ATOMIC_ACQUIRE`), so it never writes a slot the
-runtime has not finished with. The runtime does the converse: it acquires
+consumer has not finished with. The consumer does the converse: it acquires
 `*write_frame` before it reads the samples, and releases `*read_frame` after it
 is done with them. `volatile` alone gives no such ordering between the sample
 stores and the index, on either side. The platform provides what makes this
@@ -1036,7 +1036,7 @@ The parameters of `aar_image_open`. `codec` is `AAR_IMAGE_*`.
 `output_format` must be `AAR_FMT_BGRA8888`. `tile` must hold `stride * rows`
 bytes, `tile_bytes` is that capacity, and the buffer stays valid for every
 decode call on the session. It stays caller-owned. The pointer is last, at
-offset 24 on both profiles. Pass 0 in `flags` in API 0.5; see
+offset 24 on both profiles. Pass 0 in `flags` in API 0.6; see
 [spec section 8.6](../spec/aar.md) for the portable image-session contract.
 
 ### aar_image_result
@@ -3105,13 +3105,13 @@ Every stream except LHA ends itself. An LHA stream has no end marker, so
 `dst_bytes` must be exactly the plain size. The specification, section 8.6, has
 the details.
 
-**Image sessions.** In API 0.5 the tile buffer must hold all image pixels and an
+**Image sessions.** In API 0.6 the tile buffer must hold all image pixels and an
 app passes 0 in `aar_image_params.flags`. `aar_image_decode` takes `flags` bit 0
 to say that the input ends with the call. The image is complete after a call
 with that bit that consumed all its input and returned result `flags` bit 1
 (more output pending) clear. A call with `src_bytes` 0 is valid only with bit 0
 set and drains what the decoder still holds. Result `flags` bit 0 means the
-header is known. Bit 2 means the output was scaled (not used in 0.5).
+header is known. Bit 2 means the output was scaled (not used in 0.6).
 
 **Lossy decoders** (JPEG, WebP) are not bit exact across platforms: a platform
 may use a faster IDCT or a cheaper chroma upsampling than libjpeg and libwebp.
@@ -3153,7 +3153,7 @@ int aar_image_open(const aar_image_params *params, uint32_t *session,
 Starts one tile-buffer session and writes `*session`. NULL required pointers, a
 zero stride, row count or tile size, or an output format other than
 `AAR_FMT_BGRA8888` is `AAR_E_INVAL`. The tile buffer stays caller-owned. In
-API 0.5 it must hold all image pixels and the app passes 0 in `params->flags`
+API 0.6 it must hold all image pixels and the app passes 0 in `params->flags`
 (a runtime may accept bits it defines). Gate:
 `AAR_API_COVERS(api, image_open)`. Missing slot: `AAR_E_NOSYS`. Minimum minor:
 5.
