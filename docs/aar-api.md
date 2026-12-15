@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR API reference (0.6)
+# AAR API reference (0.7)
 
 The public contract of `include/aar/app.h`, `note.h`, `gl.h` and
 `ext_zz9000.h`. The transport headers for platform implementers are covered in
@@ -13,9 +13,10 @@ and run an app is in the [developer guide](aar-developer-guide.md). The Amiga
 side, `aar.library`, which a launcher uses to load, start and serve an app, is
 in [aar-client-api.md](aar-client-api.md).
 
-`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 6. Each entry's "Minimum minor"
+`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 7. Each entry's "Minimum minor"
 gives the version that introduced it. Compatibility starts at the first
-shipped baseline; this draft accepts only API 0.6.
+shipped baseline; this draft accepts API 0.6 and 0.7. Minor 7 only appends,
+so an app built for 0.6 runs on a runtime of 0.7.
 
 ## How an app reaches the runtime
 
@@ -51,7 +52,8 @@ calls `aar_main`.
   is absent or NULL.
 - An app has one thread. No call is reentrant and no call takes variable
   arguments. A call that parks (files, requesters, console, display flip,
-  `aar_msg_wait`, network calls that wait) returns when the work completes,
+  `aar_msg_wait`, network calls that wait, synchronous block transfers)
+  returns when the work completes,
   on stop (`AAR_E_IO`), or on its own timeout if it has one. Native
   requesters have no timeout, and the runtime sets none for a network call
   (a socket has timeout options of its own). A sleep is also ended by a
@@ -122,7 +124,7 @@ structurally valid image declares a different API major.
 
 ### AAR_API_MINOR
 
-`6u`. Increments for each release that adds table slots, constants or groups.
+`7u`. Increments for each release that adds table slots, constants or groups.
 Compatible releases preserve the values of constants and the layouts and
 meanings of structures used by accepted older minors. The runtime returns
 `AAR_E_VERSION` if a structurally valid image needs a minor above this value
@@ -136,7 +138,9 @@ binaries. A compatible release appends new calls and can keep the floor only
 if it preserves the offsets, signatures and semantics of every slot available
 to every accepted older minor. An incompatible release raises the floor
 unless it implements the older ABI. `AAR_NOTE_EX` rejects a minor outside
-the supported range at compile time. Minimum minor: 6.
+the supported range at compile time. Minor 7 only appends slots, groups,
+constants and `aar_info` fields, so the floor stays 6 and an image that
+requires 0.6 still loads. Minimum minor: 6.
 
 ### AAR_API_VERSION
 
@@ -162,19 +166,19 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_NOMEM
 
-`-3`. Memory, a quota, a table or a session limit is exhausted: the private heap pool or cap, the shared limit, the open file or list table (`aar_info.max_files`), the open sockets (`aar_info.max_sockets`) or the native sockets of the client, or the decode sessions of one kind (`AAR_MIN_DECODE_SESSIONS`). `aar_alloc` reports this as a NULL pointer, not as this code.
+`-3`. Memory, a quota, a table or a session limit is exhausted: the private heap pool or cap, the shared limit, the open file or list table (`aar_info.max_files`), the open sockets (`aar_info.max_sockets`) or the native sockets of the client, the decode sessions of one kind (`AAR_MIN_DECODE_SESSIONS`), the code memory or code regions of an app (`aar_info.code_limit`, `AAR_MIN_CODE_REGIONS`), or the open block stores of an app (`AAR_MIN_BLOCK_OPEN`). `aar_alloc` reports this as a NULL pointer, not as this code.
 
 ### AAR_E_BUSY
 
-`-4`. The queue is full (`aar_msg_send`), a resource is in use (the app's one display is already open, no audio stream is free), or a flip is still pending. A platform can run several apps at once, subject to its admission limits.
+`-4`. The queue is full (`aar_msg_send`), a resource is in use (the app's one display is already open, no audio stream is free, a block store is open in a way that excludes this open, the app's one block ticket is pending), a flip is still pending, or a block transfer has not finished (`aar_block_collect`). A platform can run several apps at once, subject to its admission limits.
 
 ### AAR_E_NOENT
 
-`-5`. `aar_file_list_next` has no further directory entry, or the path does not exist.
+`-5`. `aar_file_list_next` has no further directory entry, the path does not exist, or no block store has the name given to `aar_block_open`.
 
 ### AAR_E_ACCES
 
-`-6`. The client's policy refused the call: a relative path that leaves the root, a path with a volume or assign prefix when the client did not allow it, or any network call when the client does not give the app network access.
+`-6`. The client's policy refused the call: a relative path that leaves the root, a path with a volume or assign prefix when the client did not allow it, or any network call when the client does not give the app network access. `aar_block_open` returns it for a write open of a store the user made read-only (`AAR_BLOCKF_READONLY`).
 
 ### AAR_E_NOSYS
 
@@ -198,7 +202,7 @@ transport statuses to these; that mapping is private to the platform.
 
 ### AAR_E_BADF
 
-`-12`. The file or list id is not open or was never issued, or it was opened for a direction the call does not use: `aar_file_write` through an id opened without `AAR_FILE_WRITE`, or `aar_file_read` through an id opened without `AAR_FILE_READ`. An `aar_file_*` call on a socket id, and an `aar_net_*` call on a file id or on an id that is not an open socket, return it too.
+`-12`. The file or list id is not open or was never issued, or it was opened for a direction the call does not use: `aar_file_write` through an id opened without `AAR_FILE_WRITE`, or `aar_file_read` through an id opened without `AAR_FILE_READ`. An `aar_file_*` call on a socket id, and an `aar_net_*` call on a file id or on an id that is not an open socket, return it too. The block calls return it for a block id that is not open, and for a write through a block id opened without `AAR_BLOCK_WRITE`.
 
 ### AAR_E_PROFILE
 
@@ -215,7 +219,8 @@ transport statuses to these; that mapping is private to the platform.
 ### AAR_E_STALE
 
 `-16`. The handle generation no longer names a live app, or an async file
-ticket is not current. A request that names it changes nothing.
+ticket or a block ticket is not current. A request that names it changes
+nothing.
 
 ### AAR_E_OWNER
 
@@ -540,13 +545,26 @@ call that needs it.
 
 `(1u << 5)`. Stream and datagram sockets, polling and name resolution: the `aar_net_*` calls. Optional, and the client can still refuse the calls by policy. Minimum minor: 6.
 
+### AAR_GROUP_CODEGEN
+
+`(1u << 6)`. Code regions for generated code: the `aar_code_*` calls (see
+[Code generation group](#code-generation-group)). Optional, and served by the
+runtime alone. Minimum minor: 7.
+
+### AAR_GROUP_BLOCK
+
+`(1u << 7)`. Block stores that the platform keeps on its own storage: the
+`aar_block_*` calls (see [Block storage group](#block-storage-group)).
+Optional, and served by the runtime alone. Minimum minor: 7.
+
 ### AAR_GROUPS_DEFINED
 
-`0x0000003Fu`. Every group bit this version defines.
+`0x000000FFu`. Every group bit this version defines. It was `0x0000003Fu` in
+minor 6.
 
 ### AAR_GROUPS_EXPERIMENTAL
 
-`0xF0000000u`. Bits 28 to 31, for experiments of a platform. Bits 6 to 27 are reserved for later versions of the standard. A platform must not set them.
+`0xF0000000u`. Bits 28 to 31, for experiments of a platform. Bits 8 to 27 are reserved for later versions of the standard. A platform must not set them.
 
 ## Limits the standard fixes
 
@@ -639,13 +657,20 @@ typedef struct aar_info {
     uint64_t shared_used;
     uint32_t max_files;
     uint32_t max_sockets;
-    uint32_t reserved[4];
+    uint64_t code_limit;
+    uint64_t code_used;
+    uint32_t time_resolution_ns;
+    uint32_t time_call_ns;
+    uint32_t app_cores;
+    uint32_t reserved[3];
 } aar_info;
 ```
 
 The structure `aar_get_info` fills. The caller sets `size`; the runtime fills
 at most that many bytes and zeroes the rest, so a field the runtime does not
-know stays 0. 88 bytes on both profiles.
+know stays 0. 112 bytes on both profiles. Minor 7 grew it from 88 bytes: the
+fields from `code_limit` (offset 72) on are new, and a runtime of minor 6
+leaves them 0.
 
 | Field | Meaning |
 |---|---|
@@ -663,7 +688,13 @@ know stays 0. 88 bytes on both profiles.
 | `cpu_features` | `AAR_CPU_A32_*` or `AAR_CPU_A64_*` for the profile. |
 | `shared_limit` | Bytes of shared buffers this app may hold. |
 | `shared_used` | Bytes of shared buffers in use, including the runtime's service buffers. |
+| `max_files` | Open files, and separately open directory lists, at least 16 (`AAR_MIN_FILES`). |
 | `max_sockets` | Open sockets, at least 16 (`AAR_MIN_SOCKETS`) with `AAR_GROUP_NET`; 0 without it. |
+| `code_limit` | Bytes of code regions this app may hold, at most the private limit; 0 without `AAR_GROUP_CODEGEN`. Minimum minor: 7. |
+| `code_used` | Bytes of code regions the app holds now. They are also counted in `aar_heap_info.committed`. Minimum minor: 7. |
+| `time_resolution_ns` | Tick of the clock behind `aar_time_us`, in nanoseconds; 0 unknown. **ZZ9000:** 3. Minimum minor: 7. |
+| `time_call_ns` | Typical cost of one `aar_time_us` call as measured on the platform, in nanoseconds; 0 unknown. Minimum minor: 7. |
+| `app_cores` | CPU cores the platform runs apps on; 0 unknown. **ZZ9000:** 1. Minimum minor: 7. |
 | `reserved` | Zero. |
 
 ### aar_heap_info
@@ -677,7 +708,8 @@ typedef struct aar_heap_info {
 ```
 
 All fields are bytes. `committed` is all the private memory the app holds: its
-image, its stack and its heap, each in whole `heap_granule` units. The heap that
+image, its stack, its heap and its code regions, each in whole `heap_granule`
+units. The heap that
 `aar_heap_range` reports is therefore smaller than `committed`. A successful
 `aar_heap_grow` of `n` bytes raises `committed` by `n`, and a successful
 `aar_heap_shrink` lowers it by the bytes returned. `limit` is the effective
@@ -1101,6 +1133,46 @@ One record of `aar_net_poll`, 8 bytes. `id` is a socket id; a negative id is
 skipped and its `revents` set to 0. `events` holds `AAR_POLL_IN`,
 `AAR_POLL_OUT` or both. `aar_net_poll` writes `revents`. Minimum minor: 6.
 
+### aar_code_region
+
+```c
+typedef struct aar_code_region {
+    uint64_t bytes;
+    uint32_t flags;
+    uint32_t reserved;
+    void    *rw;
+    void    *rx;
+} aar_code_region;
+```
+
+One code region, filled by `aar_code_alloc`. `bytes` is the granted size, in
+whole `heap_granule` units, and `flags` the granted mode, `AAR_CODE_DUAL` or
+`AAR_CODE_RWX`. `rw` is the view to write instructions through and `rx` the
+view to execute them from; with `AAR_CODE_RWX` they are equal. `rw` is at
+offset 16 on both profiles: 24 bytes on A32, 32 on A64. `aar_code_free`
+zeroes it. Minimum minor: 7.
+
+### aar_block_info
+
+```c
+typedef struct aar_block_info {
+    uint64_t sector_count;
+    uint32_t sector_size;
+    uint32_t flags;
+    uint32_t max_sectors;
+    uint32_t reserved[3];
+    char     name[64];
+} aar_block_info;
+```
+
+One record of `aar_block_list`, or the result of `aar_block_open`. 96 bytes
+on both profiles. `sector_count` is the size of the store in sectors and
+`sector_size` the bytes of one sector, a power of two, at least 512. `flags`
+holds `AAR_BLOCKF_READONLY` and `AAR_BLOCKF_IN_USE`. `max_sectors` is the most
+sectors one read or write moves, at least `AAR_MIN_BLOCK_SECTORS`. `name` is
+NUL-terminated, at most `AAR_BLOCK_NAME_MAX` bytes before the NUL. Minimum
+minor: 7.
+
 ### aar_api
 
 The function table, described under [How an app reaches the
@@ -1134,8 +1206,14 @@ runtime](#how-an-app-reaches-the-runtime). The slot order is fixed until 1.0:
 5. Optional async files: `file_read_async`, `file_write_async`, `file_collect`.
 6. Optional native requesters: `file_request`, `requester`.
 7. Optional native menu: `display_set_menu` (zero-based slot 98).
+8. Minor 7 groups, in this order: codegen (`code_alloc`, `code_sync`,
+   `code_sync_all`, `code_free`), block (`block_list`, `block_open`,
+   `block_close`, `block_read`, `block_write`, `block_flush`,
+   `block_read_async`, `block_write_async`, `block_collect`). They follow the
+   group rule: with the bit set every slot is non-NULL, with it clear every
+   slot is absent or NULL.
 
-The table has 99 pointer slots after the header. The table is const and apps
+The table has 112 pointer slots after the header; a table of minor 6 has 99. The table is const and apps
 must not write to it. A wrapper has the slot's name with an `aar_` prefix, except
 that a slot whose name is a type name gets a `get`: `aar_get_info`,
 `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`,
@@ -1161,7 +1239,8 @@ structures.
 
 ### AAR_API_SLOT_COUNT
 
-`99u`. The number of pointer slots in `aar_api` after the 16-byte header.
+`112u`. The number of pointer slots in `aar_api` after the 16-byte header,
+from `exit` to `block_collect`. It was 99 in minor 6.
 
 ### AAR_API_CORE_SLOT_COUNT
 
@@ -1262,9 +1341,13 @@ uint64_t aar_time_us(void);
 
 Monotonic microseconds, non-decreasing, from an epoch the platform chooses. It
 is not wall-clock time; `aar_time_unix_us` is. The
-resolution is 1 ms or finer. Does not block, and counts as activity. Missing
-slot: 0. **ZZ9000:** the source is the global timer, which counts at half the
-666666687 Hz APU clock. Minimum minor: 5.
+resolution is 1 ms or finer. Does not block, and counts as activity. From
+minor 7, `aar_info.time_resolution_ns` gives the tick of the source and
+`aar_info.time_call_ns` the typical cost of a call, so an app can decide how
+often to read the clock. No user-mode timer read is promised: this call is
+the portable clock. Missing slot: 0. **ZZ9000:** the source is the global
+timer, which counts at half the 666666687 Hz APU clock. Its page also holds
+the GIC CPU interface, so it is not mapped for apps. Minimum minor: 5.
 
 ### aar_sleep_us
 
@@ -2514,7 +2597,11 @@ int aar_display_set_palette(uint32_t id, uint32_t first, uint32_t count,
 
 Writes `count` CLUT8 entries as `0x00RRGGBB` words starting at `first`. The
 surface must be CLUT8. `count` must be non-zero and `first + count` at most 256.
-Does not block. Gate: `AAR_API_COVERS(api, display_set_palette)`. Missing slot:
+Does not block. Without `AAR_DISPCAP_PALETTE_SYNC` the change takes effect when
+the client handles it and can tear against the pixels on screen. With the cap
+it takes effect together with the frame of the next flip or present, never
+before that frame is shown, and several calls between two flips apply in call
+order with that frame. Gate: `AAR_API_COVERS(api, display_set_palette)`. Missing slot:
 `AAR_E_NOSYS`. Minimum minor: 5.
 
 ### aar_display_close
@@ -2909,6 +2996,26 @@ window and keeps the aspect ratio. Minimum minor: 6.
 `(1u << 9)`. The runtime supports tracked presents for this display; no open
 flag is needed. `AAR_PRESENT_ASYNC` still requires `AAR_DISPCAP_ASYNC`, and
 GL needs a bound context that supports tracked swaps. Minimum minor: 6.
+
+### AAR_DISPLAY_PALETTE_SYNC
+
+`(1u << 8)`. Open flag: palette changes take effect with the next flipped
+frame. The granted caps say whether it is in effect
+(`AAR_DISPCAP_PALETTE_SYNC`). A runtime of minor 6 does not know the bit and
+refuses the open with `AAR_E_INVAL`; pass it only when the table covers the
+minor 7 slots (`AAR_API_COVERS(aar_api_ptr, block_collect)`). An emulator
+that fades its palette, as a VGA DAC fade does, uses it so that each step
+appears with its frame. Minimum minor: 7.
+
+### AAR_DISPCAP_PALETTE_SYNC
+
+`(1u << 10)`. `aar_surface.caps`: palette changes made with
+`aar_display_set_palette` take effect together with the frame of the next
+flip or present (`aar_display_flip`, `aar_display_flip_async`, a LATEST flip
+or `aar_display_present` of a buffer flip), never before it, in call order.
+Without it a change takes effect when the client handles it, as in minor 6.
+The client grants it in the `DISPLAY_OPEN` reply. A palette change in the
+middle of a frame is out of scope. Minimum minor: 7.
 
 ### AAR_DISPINFO_WINDOW
 
@@ -3757,6 +3864,294 @@ minor: 6.
 ### AAR_NET_WAIT_FOREVER
 
 `0xFFFFFFFFu`. The `aar_net_poll` timeout with no limit. Minimum minor: 6.
+
+## Code generation group
+
+Requires `AAR_GROUP_CODEGEN`. The calls give an app memory it can write
+machine code into and execute, for a JIT compiler or a dynamic recompiler.
+The group is optional and the runtime serves it alone, with no request to the
+client. A runtime that sets the bit implements all four slots and reports
+`aar_info.code_limit`. The rules are in
+[spec 8.10](../spec/aar.md#810-code-generation-aar_group_codegen).
+
+- A code region has two views of the same pages with `AAR_CODE_DUAL`: write
+  instructions through `rw`, which is never executable, and run them from
+  `rx`, which is never writable. Every platform with the group grants it.
+  `AAR_CODE_RWX` asks for one view that is both, and a platform may refuse it
+  with `AAR_E_NOSYS`.
+- After writing, call `aar_code_sync` on the `rx` range before executing it.
+  Executing code that was written and not synced has an undefined result.
+- Code regions are private memory: they count in `aar_heap_info.committed`
+  and against its `limit`, and `aar_info.code_used` reports them. They are
+  never shared buffers. A fault in generated code ends only the app.
+- Exit, stop and fault free every region.
+- Every call below has the gate `AAR_GROUP_CODEGEN` set in `groups` and
+  `AAR_API_COVERS(api, <slot>)`. A missing slot is `AAR_E_NOSYS` from the
+  wrapper, and the minimum minor is 7. Without the group an app interprets
+  instead of compiling.
+
+### aar_code_alloc
+
+```c
+int aar_code_alloc(uint64_t bytes, uint32_t flags, aar_code_region *out);
+```
+
+Allocates a code region of at least `bytes` bytes, rounded up to whole
+`heap_granule` units, and zeroes it. `flags` is exactly one of
+`AAR_CODE_DUAL` and `AAR_CODE_RWX`; any other value, or a `bytes` of 0, is
+`AAR_E_INVAL`. On `AAR_OK`, `out->bytes` is the granted size, `out->flags` the
+granted mode, and `out->rw` and `out->rx` the views (`rw != rx` for
+`AAR_CODE_DUAL`, `rw == rx` for `AAR_CODE_RWX`). `AAR_CODE_RWX` on a platform
+that refuses it is `AAR_E_NOSYS`. An allocation over `aar_info.code_limit` or
+the private limit, one the pool cannot satisfy, or one beyond the platform's
+number of regions (at least `AAR_MIN_CODE_REGIONS` live regions) is
+`AAR_E_NOMEM`. Gate: `AAR_GROUP_CODEGEN` and `AAR_API_COVERS(api,
+code_alloc)`. Missing slot: `AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_code_sync
+
+```c
+int aar_code_sync(const void *rx, uint64_t bytes);
+```
+
+Makes the instructions written through `rw` visible to instruction fetch for
+the `rx` range `rx` to `rx + bytes`, on whichever core runs the app. Call it
+after writing and before executing any of the range, and again after
+changing code that has run. The range must lie inside the `rx` view of one
+live region; any other range, or a `bytes` of 0, is `AAR_E_INVAL`. The call is
+cheap: it does no cache-wide clean or invalidate for a small range, so
+a JIT calls it once per translated block. Gate: `AAR_GROUP_CODEGEN` and
+`AAR_API_COVERS(api, code_sync)`. Missing slot: `AAR_E_NOSYS`. Minimum minor:
+7. **ZZ9000:** the A32 cache maintenance by address is privileged, so the
+slot is a trap into the runtime.
+
+### aar_code_sync_all
+
+```c
+int aar_code_sync_all(const aar_code_region *region);
+```
+
+Does what `aar_code_sync` does, for every byte of the region, for example after the
+app flushed its translation cache and wrote it anew. `region->rx` must be
+the base of a live region; otherwise the call is `AAR_E_INVAL`. Gate:
+`AAR_GROUP_CODEGEN` and `AAR_API_COVERS(api, code_sync_all)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_code_free
+
+```c
+int aar_code_free(aar_code_region *region);
+```
+
+Unmaps both views, returns the memory and zeroes `*region`. A `region->rx`
+that is not the base of a live region is `AAR_E_INVAL`. `aar_info.code_used`
+and `aar_heap_info.committed` fall by `region->bytes`. Gate:
+`AAR_GROUP_CODEGEN` and `AAR_API_COVERS(api, code_free)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 7.
+
+### AAR_CODE_DUAL
+
+`(1u << 0)`. `aar_code_alloc` mode: two views of the same pages, `rw`
+writable and never executable, `rx` executable and never writable. Every
+platform with `AAR_GROUP_CODEGEN` grants it. Minimum minor: 7.
+
+### AAR_CODE_RWX
+
+`(1u << 1)`. `aar_code_alloc` mode: one view that is writable and
+executable, `rw == rx`. A platform may refuse it with `AAR_E_NOSYS`, for
+example to keep every page either writable or executable. Minimum minor: 7.
+
+### AAR_MIN_CODE_REGIONS
+
+`4u`. Live code regions per app, at least, with `AAR_GROUP_CODEGEN`.
+Minimum minor: 7.
+
+## Block storage group
+
+Requires `AAR_GROUP_BLOCK`. A block store is a named, fixed-size array of
+sectors that the platform keeps on its own storage, such as a disk image for
+an emulated PC. The group is optional and the runtime serves it alone: the
+sectors never pass through the client. A runtime that sets the bit implements
+all nine slots. The rules are in
+[spec 8.11](../spec/aar.md#811-block-storage-aar_group_block).
+
+- The user decides which stores exist and which are read-only. An app opens
+  only the stores the platform lists by name, never a device, a partition or
+  a path. **ZZ9000:** a store is a preallocated image file in a folder on the
+  FAT32 partition of the SD card.
+- A name is 1 to `AAR_BLOCK_NAME_MAX` bytes of `A`-`Z`, `a`-`z`, `0`-`9`,
+  `.`, `_` and `-`, not starting with `.`, and is compared without regard to
+  ASCII case. Any other name is `AAR_E_INVAL`; a name that names no store is
+  `AAR_E_NOENT`.
+- Block ids are their own id space, separate from files and sockets, and
+  start at 0.
+- One writer at a time: a write open excludes every other open of the store,
+  by any app or by the platform. Readers share a store.
+- When the app exits, stops or faults, the runtime flushes and closes every
+  store it has open.
+- Every call below has the gate `AAR_GROUP_BLOCK` set in `groups` and
+  `AAR_API_COVERS(api, <slot>)`. A missing slot is `AAR_E_NOSYS` from the
+  wrapper, and the minimum minor is 7. Without the group an app keeps its
+  image in an AmigaDOS file and uses `aar_file_seek` and `aar_file_read`.
+
+### aar_block_list
+
+```c
+int aar_block_list(aar_block_info *out, uint32_t max, uint32_t *out_n);
+```
+
+Sets `*out_n` to the number of stores and writes up to `max` records to
+`out`. When there are more stores than `max` it returns `AAR_E_NOSPC` with
+`*out_n` set. A `max` of 0 with a NULL `out` only counts. In a record,
+`AAR_BLOCKF_IN_USE` means the store is open for writing now. The order is
+unspecified but stays the same while no store changes. Gate:
+`AAR_GROUP_BLOCK` and `AAR_API_COVERS(api, block_list)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_block_open
+
+```c
+int aar_block_open(const char *name, uint32_t mode, aar_block_info *info);
+```
+
+Opens the store `name` and returns a block id of 0 or more, or a negative
+code. `mode` is `AAR_BLOCK_READ` or `AAR_BLOCK_READ | AAR_BLOCK_WRITE`; any
+other mode is `AAR_E_INVAL`. When `info` is not NULL the call fills it with
+the store's record, in which `AAR_BLOCKF_IN_USE` reflects this open. A write
+open while any other open of the store exists, or a read open while a
+writer has it, is `AAR_E_BUSY`. A write open of a store with
+`AAR_BLOCKF_READONLY` is `AAR_E_ACCES`. An open beyond the app's limit (at
+least `AAR_MIN_BLOCK_OPEN`) is `AAR_E_NOMEM`. Gate: `AAR_GROUP_BLOCK` and
+`AAR_API_COVERS(api, block_open)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 7.
+
+### aar_block_close
+
+```c
+int aar_block_close(int id);
+```
+
+Flushes the id as `aar_block_flush` does, then closes it. When a ticket on
+the id is pending, the call waits for that transfer first; the ticket can
+still be collected. An id that is not open is `AAR_E_BADF`. Gate:
+`AAR_GROUP_BLOCK` and `AAR_API_COVERS(api, block_close)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_block_read
+
+```c
+int aar_block_read(int id, uint64_t sector, uint32_t count, void *buf);
+```
+
+Reads `count` sectors starting at `sector` into `buf`, which has no alignment
+rule. `count` is 1 to the store's `max_sectors`, and `sector + count` is at
+most `sector_count` with no wrap; anything else is `AAR_E_INVAL`. An id that
+is not open is `AAR_E_BADF`, and an error of the medium is `AAR_E_IO`. The
+call parks the app, and a stop may end it with `AAR_E_IO`. Gate:
+`AAR_GROUP_BLOCK` and `AAR_API_COVERS(api, block_read)`. Missing slot:
+`AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_block_write
+
+```c
+int aar_block_write(int id, uint64_t sector, uint32_t count, const void *buf);
+```
+
+Writes `count` sectors starting at `sector` from `buf`, with the range rules
+of `aar_block_read`. An id opened without `AAR_BLOCK_WRITE` is `AAR_E_BADF`.
+The call parks the app. If a stop ends it with `AAR_E_IO`, the write
+completed or did not, and no sector is promised to be whole beyond what the
+medium promises. Success does not mean the sectors are on the medium; call
+`aar_block_flush` for that. Gate: `AAR_GROUP_BLOCK` and
+`AAR_API_COVERS(api, block_write)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 7.
+
+### aar_block_flush
+
+```c
+int aar_block_flush(int id);
+```
+
+Returns when every write on this id that has completed is on the medium. An
+id that is not open is `AAR_E_BADF`. Gate: `AAR_GROUP_BLOCK` and
+`AAR_API_COVERS(api, block_flush)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 7.
+
+### aar_block_read_async
+
+```c
+int aar_block_read_async(int id, uint64_t sector, uint32_t count, void *buf,
+                         uint32_t *ticket);
+```
+
+Starts the read that `aar_block_read` would do and returns without waiting.
+The arguments are checked as for the synchronous call, and an error is
+returned at once with no ticket. On `AAR_OK`, `*ticket` is nonzero and `buf`
+is borrowed: do not read or change it until a terminal `aar_block_collect`.
+An app has at most one pending block ticket. A ticket counts as pending until
+a terminal `aar_block_collect` consumes it, even when the transfer has already
+finished; a second asynchronous submission before that is `AAR_E_BUSY`.
+Gate: `AAR_GROUP_BLOCK` and `AAR_API_COVERS(api, block_read_async)`. Missing
+slot: `AAR_E_NOSYS`. Minimum minor: 7.
+
+### aar_block_write_async
+
+```c
+int aar_block_write_async(int id, uint64_t sector, uint32_t count,
+                          const void *buf, uint32_t *ticket);
+```
+
+Starts the write that `aar_block_write` would do, with the ticket and buffer
+rules of `aar_block_read_async`. Gate: `AAR_GROUP_BLOCK` and
+`AAR_API_COVERS(api, block_write_async)`. Missing slot: `AAR_E_NOSYS`.
+Minimum minor: 7.
+
+### aar_block_collect
+
+```c
+int aar_block_collect(uint32_t ticket, int32_t *status);
+```
+
+Returns `AAR_E_BUSY` while the transfer runs; poll again later.
+`AAR_OK` consumes the ticket and writes the result of the transfer, `AAR_OK`
+or its error, to `*status`; `buf` is then the app's again. A ticket that is
+unknown or already consumed is `AAR_E_STALE`. Gate: `AAR_GROUP_BLOCK` and
+`AAR_API_COVERS(api, block_collect)`. Missing slot: `AAR_E_NOSYS`. Minimum
+minor: 7.
+
+### AAR_BLOCK_READ
+
+`1u`. `aar_block_open` mode: read the store. Minimum minor: 7.
+
+### AAR_BLOCK_WRITE
+
+`2u`. `aar_block_open` mode bit, together with `AAR_BLOCK_READ`: write the
+store. Exclusive: no other open of the store may exist, by any app or by the
+platform. Minimum minor: 7.
+
+### AAR_BLOCKF_READONLY
+
+`(1u << 0)`. `aar_block_info.flags`: the user made the store read-only, and a
+write open is `AAR_E_ACCES`. Minimum minor: 7.
+
+### AAR_BLOCKF_IN_USE
+
+`(1u << 1)`. `aar_block_info.flags`: the store is open for writing now, by
+any app or by the platform. In the record `aar_block_open` fills, it
+reflects that open. Minimum minor: 7.
+
+### AAR_BLOCK_NAME_MAX
+
+`63u`. The longest store name in bytes, excluding the NUL. Minimum minor: 7.
+
+### AAR_MIN_BLOCK_OPEN
+
+`4u`. Open stores per app, at least, with `AAR_GROUP_BLOCK`. Minimum minor: 7.
+
+### AAR_MIN_BLOCK_SECTORS
+
+`128u`. The least `aar_block_info.max_sectors` a runtime may report. Minimum
+minor: 7.
 
 ## The GL group
 

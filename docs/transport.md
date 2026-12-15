@@ -498,6 +498,9 @@ runtime must consume it. An asynchronous flip or an asynchronous file
 transfer can be in flight beside the parking request. The runtime must not
 assume one outstanding request.
 
+The code generation and block storage groups of minor 7 (spec 8.10 and 8.11)
+have no operations: the runtime serves them without the client.
+
 A published request borrows the ranges it names until the matching
 completion, or until terminal release after the client has stopped accessing
 them. Keep those ranges allocated and reserve them for the request. Keep
@@ -546,9 +549,9 @@ at the app API; it never goes on the wire.
 | `AAR_OP_FILE_SET_COMMENT` | `0x23` | request | `buf` holds the path, a NUL, then zero to 79 native comment bytes. Zero comment bytes clear it. |
 | `AAR_OP_FILE_REQUEST` | `0x24` | request | Args `AAR_A_FILE_REQUEST_FLAGS`, `AAR_A_FILE_REQUEST_IN_BYTES`, `AAR_A_FILE_REQUEST_CAP`. On result `1`, the selected path replaces the input and `AAR_R_FILE_REQUEST_LEN` gives its length excluding the NUL. Framing below. |
 | `AAR_OP_REQUESTER` | `0x25` | request | No arguments. `buf` holds title, a NUL, text, a NUL, button labels and a NUL. On `AAR_OK`, `out[AAR_R_REQUESTER_CHOICE]` is the 1-based button choice. |
-| `AAR_OP_DISPLAY_OPEN` | `0x30` | request | Args `AAR_A_DISPLAY_OPEN_W`, `_H`, `_FORMAT`, `_FLAGS`; out `AAR_R_DISPLAY_OPEN_ID`, `_PITCH`, `_LAYOUT`, `_FRONT`, `_BACK`, `_SPARE`. The reply's `flags` carry the `AAR_DISPCAP_*` caps and may carry `AAR_DISP_REPLY_SCANOUT`. |
+| `AAR_OP_DISPLAY_OPEN` | `0x30` | request | Args `AAR_A_DISPLAY_OPEN_W`, `_H`, `_FORMAT`, `_FLAGS`; out `AAR_R_DISPLAY_OPEN_ID`, `_PITCH`, `_LAYOUT`, `_FRONT`, `_BACK`, `_SPARE`. The reply's `flags` carry the `AAR_DISPCAP_*` caps and may carry `AAR_DISP_REPLY_SCANOUT`. From minor 7 the client may set `AAR_DISPCAP_PALETTE_SYNC` (bit 10) there when the open asked for `AAR_DISPLAY_PALETTE_SYNC` and it holds palette requests until the next flip. |
 | `AAR_OP_DISPLAY_FLIP` | `0x31` | request | Args `AAR_A_DISPLAY_ID`, `AAR_A_DISPLAY_FLIP_FLAGS`. Replied when shown; out `AAR_R_DISPLAY_FLIP_FRONT`, `_BACK`, `_PITCH`, `_LAYOUT`, `_DROPPED`. A platform that owns the display buffers (a card-owned latest-frame mode) may complete a flip itself and never send it to the client. |
-| `AAR_OP_DISPLAY_PALETTE` | `0x32` | request | Args `AAR_A_DISPLAY_ID`, `AAR_A_DISPLAY_PALETTE_FIRST`, `AAR_A_DISPLAY_PALETTE_COUNT`. The colors are big-endian `0x00RRGGBB` words in `buf`, which stay unchanged until the completion. The API call that submits it does not park the app, so more requests can be in flight. |
+| `AAR_OP_DISPLAY_PALETTE` | `0x32` | request | Args `AAR_A_DISPLAY_ID`, `AAR_A_DISPLAY_PALETTE_FIRST`, `AAR_A_DISPLAY_PALETTE_COUNT`. The colors are big-endian `0x00RRGGBB` words in `buf`, which stay unchanged until the completion. The API call that submits it does not park the app, so more requests can be in flight. When the display has `AAR_DISPCAP_PALETTE_SYNC`, the runtime posts every palette request the app made before a flip ahead of that flip's `AAR_OP_DISPLAY_FLIP` in the submission queue, and the client holds the requests and applies them, in queue order, just before it shows that flip's frame (spec 8.2). |
 | `AAR_OP_DISPLAY_CLOSE` | `0x33` | request | Arg `AAR_A_DISPLAY_ID`. |
 | `AAR_OP_DISPLAY_INFO` | `0x34` | request | Arg `AAR_A_DISPLAY_ID`; out `AAR_R_DISPLAY_INFO_WIDTH`, `_HEIGHT`, `_REFRESH_MHZ`, `_SCREEN_W`, `_SCREEN_H`, `_FLAGS`. |
 | `AAR_OP_DISPLAY_MODES` | `0x35` | request | `buf` is the room for records of `AAR_DISPLAY_MODE_REC_BYTES` bytes, six big-endian words in `aar_display_mode` order; out `AAR_R_DISPLAY_MODES_COUNT` written, `AAR_R_DISPLAY_MODES_TOTAL` the client has in all. |
