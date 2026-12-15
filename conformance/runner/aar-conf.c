@@ -973,6 +973,21 @@ static void dump_info(void)
         conf_emitf("AAR-CONF-INFO platform%d=0x%lx", k, (unsigned long)i->platform[k]);
 }
 
+/* BLOCK is <rw store> or <rw store>,<ro store>, each name 1 to AAR_BLOCK_NAME_MAX bytes. The
+ * payload checks the characters; the length bounds the argument the runner builds. */
+static int block_option_ok(const char *v)
+{
+    size_t rw = strcspn(v, ",");
+    const char *ro;
+
+    if (rw == 0 || rw > AAR_BLOCK_NAME_MAX)
+        return 0;
+    if (v[rw] == '\0')
+        return 1;
+    ro = v + rw + 1;
+    return ro[0] != '\0' && strlen(ro) <= AAR_BLOCK_NAME_MAX && strchr(ro, ',') == NULL;
+}
+
 static int stack_ok(void)
 {
     struct Task *task = FindTask(NULL);
@@ -1164,6 +1179,10 @@ int main(void)
     }
     if (!stack_ok()) {
         put_text("aar-conf: run Stack 32768 first.\n");
+        goto done;
+    }
+    if (conf_g.block && !block_option_ok(conf_g.block)) {
+        put_text("aar-conf: BLOCK takes <rw store> or <rw store>,<ro store>, each name 1 to 63 bytes.\n");
         goto done;
     }
     AARBase = OpenLibrary((CONST_STRPTR)AAR_LIB_NAME, AAR_LIB_VERSION);

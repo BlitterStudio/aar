@@ -3,8 +3,8 @@
  * share: the variants, the arguments and the exit codes.
  *
  * The operator names the stores the suite may use: aar-conf BLOCK=<rw>,<ro>. The
- * runner passes them as the argument conf:block=<rw>,<ro> (the ro part is
- * optional). The rw store is overwritten by the tests; the ro store must be one
+ * runner passes them as two arguments, conf:block=<rw> and conf:block-ro=<ro> (the
+ * second only when the ro part is there), so that each fits in AAR_MIN_ARG_BYTES. The rw store is overwritten by the tests; the ro store must be one
  * the platform lists as AAR_BLOCKF_READONLY and is only read.
  *
  * Variants (conf:variant=<name>):

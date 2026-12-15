@@ -4,7 +4,7 @@
  * the arguments and the variants the runner starts.
  *
  * The rows that need a store use the ones the operator named
- * (conf:block=<rw>,<ro>). The rw store is overwritten. Without a named store
+ * (conf:block=<rw> and conf:block-ro=<ro>). The rw store is overwritten. Without a named store
  * those rows are skipped with a reason; the rows that need no store (the list,
  * the name rules, bad ids) always run.
  *
@@ -19,7 +19,7 @@
 
 AAR_NOTE(0, 0, 0, AAR_GROUP_BLOCK)
 
-#define BLK_LIST_MAX 32u
+#define BLK_LIST_TRIES 8u
 #define BLK_COLLECT_US 10000000u
 #define BLK_BUF_MAX ((uint64_t)32u * 1024u * 1024u)
 #define BLK_MIN_SECTORS 8u /* the rw store the tests need: they use sectors 0 to 6 and the last */
@@ -31,6 +31,8 @@ static struct {
     aar_block_info rwi; /* the list record of the rw store, when listed */
     aar_block_info roi;
     int rw_listed, ro_listed;
+    int rw_long, ro_long; /* a named store has more than 63 bytes */
+    int list_rc;          /* block_list while looking for them */
 } g;
 
 /* ---- Helpers ----------------------------------------------------------------------- */
@@ -153,8 +155,24 @@ static const char *rw_missing(void)
 {
     if (!g.rw[0])
         return g.have_peer ? "no store: run aar-conf with BLOCK=<rw store>,<ro store>"
-                           : "host: no store named (conf:block=<rw store>,<ro store>)";
+                           : "host: no store named (conf:block=<rw store>)";
     return 0;
+}
+
+/* Why a named store was not found: its name, the list call, or its absence. */
+static void why_unlisted(struct conf_test *t, const char *name, int too_long)
+{
+    t->failed = 1;
+    if (too_long) {
+        conf_buf_str(&t->why, "a BLOCK store name has more than 63 bytes");
+    } else if (g.list_rc != AAR_OK) {
+        conf_buf_str(&t->why, "block_list of every store returned ");
+        conf_buf_i64(&t->why, g.list_rc);
+    } else {
+        conf_buf_str(&t->why, "the BLOCK store ");
+        conf_buf_str(&t->why, name);
+        conf_buf_str(&t->why, " is not in block_list");
+    }
 }
 
 /* Begins a row that needs the rw store. Returns 0 when it was skipped or failed. */
@@ -168,10 +186,7 @@ static int need_rw(struct conf_test *t, const char *id)
     }
     conf_begin(t, id);
     if (!g.rw_listed) {
-        conf_buf_str(&t->why, "the BLOCK store ");
-        conf_buf_str(&t->why, g.rw);
-        conf_buf_str(&t->why, " is not in block_list");
-        t->failed = 1;
+        why_unlisted(t, g.rw, g.rw_long);
         conf_end(t);
         return 0;
     }
@@ -230,18 +245,57 @@ static int collect(uint32_t ticket, int32_t *status)
     }
 }
 
-/* Reads the store list into out (at most BLK_LIST_MAX). Returns the call's code. */
-static int list(aar_block_info *out, uint32_t *n)
+/* Reads every record of the store list into memory from aar_alloc (*out, NULL when there
+ * are none; the caller frees it) and sets *n. The spec sets no limit on the number of
+ * stores, so the buffer is sized by the count; when the list grows between the counting
+ * call and the full one, the call is repeated with the new count. Returns the code of the
+ * last block_list (AAR_OK when *out holds the list), or AAR_E_NOMEM without memory. */
+static int list_all(aar_block_info **out, uint32_t *n)
 {
-    *n = 0xFFFFFFFFu;
-    return aar_block_list(out, BLK_LIST_MAX, n);
+    uint32_t want = 0;
+    uint32_t tries;
+    int rc;
+
+    *out = 0;
+    *n = 0;
+    rc = aar_block_list(0, 0u, &want);
+    if (rc != AAR_OK && rc != AAR_E_NOSPC)
+        return rc;
+    for (tries = 0; tries < BLK_LIST_TRIES; tries++) {
+        aar_block_info *recs = 0;
+        uint32_t got = 0;
+
+        if (want) {
+            recs = (aar_block_info *)aar_alloc((uint64_t)want * sizeof *recs, 16u);
+            if (!recs)
+                return AAR_E_NOMEM;
+        }
+        rc = aar_block_list(recs, want, &got);
+        if (rc == AAR_OK && got <= want) {
+            *out = recs;
+            *n = got;
+            return AAR_OK;
+        }
+        if (recs)
+            aar_free(recs);
+        if (rc != AAR_E_NOSPC || got <= want)
+            return rc == AAR_OK ? AAR_E_NOSPC : rc;
+        want = got;
+    }
+    return AAR_E_NOSPC;
+}
+
+static void list_free(aar_block_info *recs)
+{
+    if (recs)
+        aar_free(recs);
 }
 
 static uint32_t find(const aar_block_info *recs, uint32_t n, const char *name)
 {
     uint32_t i;
 
-    for (i = 0; i < n && i < BLK_LIST_MAX; i++) {
+    for (i = 0; i < n; i++) {
         if (name_eq_nocase(recs[i].name, name))
             return i;
     }
@@ -277,8 +331,8 @@ static void check_record(struct conf_test *t, const aar_block_info *r)
 static void test_list(void)
 {
     struct conf_test t;
-    aar_block_info recs[BLK_LIST_MAX];
-    aar_block_info again[BLK_LIST_MAX];
+    aar_block_info *recs;
+    aar_block_info *again;
     aar_block_info two[2];
     uint32_t count = 0xFFFFFFFFu;
     uint32_t n;
@@ -293,27 +347,25 @@ static void test_list(void)
         why_code(&t, "block_list with max 0 and no stores", rc, AAR_OK);
     else
         why_code(&t, "block_list with max 0", rc, AAR_E_NOSPC);
-    rc = list(recs, &n);
-    if (n > BLK_LIST_MAX)
-        why_code(&t, "block_list of more stores than the test reads", rc, AAR_E_NOSPC);
-    else
-        why_code(&t, "block_list", rc, AAR_OK);
+    rc = list_all(&recs, &n);
+    why_code(&t, "block_list with room for every store", rc, AAR_OK);
     if (n != count && conf_fail_first(&t)) {
         conf_buf_str(&t.why, "the counting call says ");
         conf_buf_u64(&t.why, count);
         conf_buf_str(&t.why, " stores, the full call ");
         conf_buf_u64(&t.why, n);
     }
-    for (i = 0; i < n && i < BLK_LIST_MAX; i++) {
+    for (i = 0; i < n; i++) {
         check_record(&t, &recs[i]);
         for (j = 0; j < i; j++) {
             if (name_eq_nocase(recs[i].name, recs[j].name))
                 conf_check(&t, 0, "two records have the same name, ignoring case");
         }
     }
-    rc = list(again, &n2);
+    rc = list_all(&again, &n2);
+    why_code(&t, "a second block_list", rc, AAR_OK);
     conf_check(&t, n2 == n, "a second block_list gives another count");
-    for (i = 0; i < n && i < n2 && i < BLK_LIST_MAX; i++) {
+    for (i = 0; i < n && i < n2; i++) {
         if (!name_eq(recs[i].name, again[i].name)) {
             conf_check(&t, 0, "a second block_list gives another order");
             break;
@@ -329,6 +381,8 @@ static void test_list(void)
         conf_check(&t, name_eq(two[0].name, recs[0].name), "block_list with max 1 wrote another record");
         conf_check(&t, two[1].sector_size == 0xA5A5A5A5u, "block_list with max 1 wrote a second record");
     }
+    list_free(recs);
+    list_free(again);
     conf_buf_u64(&t.note, n);
     conf_buf_str(&t.note, " stores listed");
     conf_end(&t);
@@ -342,7 +396,7 @@ static void test_names(void)
         "", ".conf", "a/b", "a:b", "a b", "a\\b", "a*", "conf\xc3\xa9",
     };
     struct conf_test t;
-    aar_block_info recs[BLK_LIST_MAX];
+    aar_block_info *recs;
     char longname[AAR_BLOCK_NAME_MAX + 2u];
     uint32_t n;
     uint32_t i;
@@ -368,7 +422,8 @@ static void test_names(void)
     why_code(&t, "block_open of a 64-byte name", rc, AAR_E_INVAL);
     if (rc >= 0)
         (void)aar_block_close(rc);
-    (void)list(recs, &n);
+    rc = list_all(&recs, &n);
+    why_code(&t, "block_list", rc, AAR_OK);
     longname[AAR_BLOCK_NAME_MAX] = '\0'; /* 63 bytes: a valid name */
     if (find(recs, n, longname) == 0xFFFFFFFFu) {
         rc = aar_block_open(longname, AAR_BLOCK_READ, 0);
@@ -382,6 +437,7 @@ static void test_names(void)
         if (rc >= 0)
             (void)aar_block_close(rc);
     }
+    list_free(recs);
     conf_buf_str(&t.note, "bad names are AAR_E_INVAL, unknown ones AAR_E_NOENT");
     conf_end(&t);
 }
@@ -474,15 +530,21 @@ static void test_open(void)
 
 /* ---- C-BLOCK.5: one writer ------------------------------------------------------------------ */
 
+/* The flags of the store's record, or 0xFFFFFFFF when the list fails or lacks it. */
 static uint32_t listed_flags(const char *name)
 {
-    aar_block_info recs[BLK_LIST_MAX];
+    aar_block_info *recs;
     uint32_t n;
     uint32_t k;
+    uint32_t flags = 0xFFFFFFFFu;
 
-    (void)list(recs, &n);
+    if (list_all(&recs, &n) != AAR_OK)
+        return flags;
     k = find(recs, n, name);
-    return k == 0xFFFFFFFFu ? 0xFFFFFFFFu : recs[k].flags;
+    if (k != 0xFFFFFFFFu)
+        flags = recs[k].flags;
+    list_free(recs);
+    return flags;
 }
 
 static void test_exclusive(void)
@@ -558,10 +620,7 @@ static void test_readonly(void)
         return;
     }
     if (!g.ro_listed) {
-        conf_buf_str(&t.why, "the BLOCK store ");
-        conf_buf_str(&t.why, g.ro);
-        conf_buf_str(&t.why, " is not in block_list");
-        t.failed = 1;
+        why_unlisted(&t, g.ro, g.ro_long);
         conf_end(&t);
         return;
     }
@@ -1100,44 +1159,56 @@ static int persist(int write, uint32_t seed)
 
 /* ---- main ------------------------------------------------------------------------------------------- */
 
-/* conf:block=<rw>[,<ro>] into g.rw and g.ro, at most 63 bytes each. */
-static void read_stores(int argc, char **argv)
+/* The value of argument `name` into dst. A value of more than 63 bytes sets *too_long and
+ * leaves a placeholder, so that the rows fail and say why instead of using a cut name. */
+static void read_store(int argc, char **argv, const char *name, char *dst, int *too_long)
 {
-    const char *v = conf_arg(argc, argv, "conf:block");
+    const char *v = conf_arg(argc, argv, name);
     uint32_t n = 0;
 
-    g.rw[0] = g.ro[0] = '\0';
+    dst[0] = '\0';
+    *too_long = 0;
     if (!v)
         return;
-    while (*v && *v != ',' && n < AAR_BLOCK_NAME_MAX)
-        g.rw[n++] = *v++;
-    g.rw[n] = '\0';
-    while (*v && *v != ',')
-        v++;
-    if (*v == ',') {
-        v++;
-        n = 0;
-        while (*v && n < AAR_BLOCK_NAME_MAX)
-            g.ro[n++] = *v++;
-        g.ro[n] = '\0';
+    while (v[n])
+        n++;
+    if (n > AAR_BLOCK_NAME_MAX) {
+        *too_long = 1;
+        dst[0] = '?';
+        dst[1] = '\0';
+        return;
     }
+    for (n = 0; v[n]; n++)
+        dst[n] = v[n];
+    dst[n] = '\0';
+}
+
+/* conf:block=<rw> and conf:block-ro=<ro> into g.rw and g.ro: two arguments, so that each
+ * stays within AAR_MIN_ARG_BYTES. */
+static void read_stores(int argc, char **argv)
+{
+    read_store(argc, argv, "conf:block", g.rw, &g.rw_long);
+    read_store(argc, argv, "conf:block-ro", g.ro, &g.ro_long);
 }
 
 static void find_stores(void)
 {
-    aar_block_info recs[BLK_LIST_MAX];
+    aar_block_info *recs;
     uint32_t n;
     uint32_t k;
 
-    (void)list(recs, &n);
-    if (g.rw[0] && (k = find(recs, n, g.rw)) != 0xFFFFFFFFu) {
+    g.list_rc = list_all(&recs, &n);
+    if (g.list_rc != AAR_OK)
+        return;
+    if (g.rw[0] && !g.rw_long && (k = find(recs, n, g.rw)) != 0xFFFFFFFFu) {
         g.rwi = recs[k];
         g.rw_listed = 1;
     }
-    if (g.ro[0] && (k = find(recs, n, g.ro)) != 0xFFFFFFFFu) {
+    if (g.ro[0] && !g.ro_long && (k = find(recs, n, g.ro)) != 0xFFFFFFFFu) {
         g.roi = recs[k];
         g.ro_listed = 1;
     }
+    list_free(recs);
 }
 
 static const struct {

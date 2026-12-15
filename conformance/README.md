@@ -296,7 +296,8 @@ cannot have in a conforming report. Pass `BLOCK` to the full run as well.
 
 If the platform does not declare `AAR_GROUP_BLOCK`, the runner reports
 `SKIP group not declared`. With the SDL host runner, start the payload with
-`--block-dir <directory>` and the app argument `conf:block=<rw>,<ro>` (see the
+`--block-dir <directory>` and the app arguments `conf:block=<rw>` and
+`conf:block-ro=<ro>` (see the
 [host runner](../host-runner/README.md)).
 
 ### Audio routes
