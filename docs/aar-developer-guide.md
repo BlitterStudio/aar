@@ -763,8 +763,11 @@ like the heap, and `aar_info.code_used` reports them on their own.
 `aar_info.code_limit` is the most code memory the app may hold. A region
 over either limit is `AAR_E_NOMEM`, and so is a region beyond the
 platform's count, which is at least `AAR_MIN_CODE_REGIONS` (4). Allocate a
-few large regions and manage the space inside them yourself. Exit, stop and
-fault free every region.
+few large regions and manage the space inside them yourself. Keep each
+`aar_code_region` descriptor outside the region it describes:
+`aar_code_free` zeroes it after unmapping the region, so a descriptor inside
+it is `AAR_E_INVAL` and nothing is freed. Exit, stop and fault free every
+region.
 
 A fault in generated code, such as an undefined instruction or a write
 through `rx`, ends the app with a fault report like any other app fault, and

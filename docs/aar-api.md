@@ -2665,7 +2665,12 @@ answered as `aar_display_open` is; `*out` is refreshed and the app uses the new
 `front` and `back` from then on. The client keeps showing the old frame until
 the next flip. `AAR_E_NOSYS` without `AAR_DISPCAP_RESIZE`, `AAR_E_BUSY` while a
 flip is pending, and `AAR_E_INVAL` for a size outside 1 to
-`AAR_DISPLAY_MAX_DIM`, an unknown id or a NULL `out`. Gate:
+`AAR_DISPLAY_MAX_DIM`, an unknown id or a NULL `out`. It is also `AAR_E_INVAL`,
+before anything changes, when any byte of `*out` lies inside the app's
+mapping of one of the display's buffers, because the resize replaces those
+mappings before it writes `*out`; keep the `aar_surface` outside the surface
+buffers.
+A runtime must make this check from minor 7. Gate:
 `AAR_API_COVERS(api, display_resize)`. Missing slot: `AAR_E_NOSYS`. Minimum
 minor: 6.
 
@@ -3944,7 +3949,10 @@ int aar_code_free(aar_code_region *region);
 ```
 
 Unmaps both views, returns the memory and zeroes `*region`. A `region->rx`
-that is not the base of a live region is `AAR_E_INVAL`. `aar_info.code_used`
+that is not the base of a live region is `AAR_E_INVAL`. So is a descriptor
+with any byte inside the `rw` view or the `rx` view of the region it names,
+which the call would otherwise write after unmapping it; the call then frees
+nothing. A descriptor kept inside a different region is valid. `aar_info.code_used`
 and `aar_heap_info.committed` fall by `region->bytes`. Gate:
 `AAR_GROUP_CODEGEN` and `AAR_API_COVERS(api, code_free)`. Missing slot:
 `AAR_E_NOSYS`. Minimum minor: 7.
