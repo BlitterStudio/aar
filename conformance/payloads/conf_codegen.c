@@ -717,6 +717,73 @@ static void test_limits(void)
     conf_end(&t);
 }
 
+/* ---- C-CODEGEN.20: a descriptor inside the region it names -------------------------------------- */
+
+/* Copies the descriptor of r into its own writable view at off and frees through that copy:
+ * the call must be AAR_E_INVAL and leave the region alone (the copy keeps its bytes and the
+ * region still runs code). Returns 1 when the refusal held. */
+static int cg_free_from_inside(struct conf_test *t, aar_code_region *r, uint64_t off,
+                               const char *what)
+{
+    aar_code_region *inside = (aar_code_region *)(void *)((uint8_t *)r->rw + off);
+    uint32_t got;
+    int rc;
+
+    *inside = *r;
+    rc = aar_code_free(inside);
+    if (rc != AAR_E_INVAL && conf_fail_first(t)) {
+        conf_buf_str(&t->why, "code_free of a descriptor in the ");
+        conf_buf_str(&t->why, what);
+        conf_buf_str(&t->why, " returned ");
+        conf_buf_i64(&t->why, rc);
+        conf_buf_str(&t->why, ", want AAR_E_INVAL");
+    }
+    if (rc == AAR_OK)
+        return 0; /* the region is gone: nothing else to use */
+    if (inside->rw != r->rw || inside->rx != r->rx || inside->bytes != r->bytes ||
+        inside->flags != r->flags) {
+        if (conf_fail_first(t)) {
+            conf_buf_str(&t->why, "the refused code_free changed the descriptor in the ");
+            conf_buf_str(&t->why, what);
+        }
+    }
+    got = cg_run(r, 0, 55u, &rc);
+    if (rc != AAR_OK)
+        why_rc(t, "code_sync after the refused code_free", rc);
+    else
+        why_value(t, "the region's function after the refused code_free", got, 55u);
+    return 1;
+}
+
+static void test_free_inside(void)
+{
+    struct conf_test t;
+    aar_code_region r;
+    int rc;
+
+    conf_begin(&t, "C-CODEGEN.20");
+    if (cg_alloc(&t, granule, &r)) {
+        /* At the start of rw, then past the first function. */
+        if (cg_free_from_inside(&t, &r, 0, "rw view") &&
+            cg_free_from_inside(&t, &r, 4096u, "rw view"))
+            cg_free(&t, &r);
+    }
+    cg_clear(&r);
+    rc = aar_code_alloc(granule, AAR_CODE_RWX, &r);
+    if (rc == AAR_OK) {
+        if (cg_free_from_inside(&t, &r, 4096u, "RWX view"))
+            cg_free(&t, &r);
+        conf_buf_str(&t.note, "refused for a descriptor in the rw view and in the RWX view; "
+                              "the regions kept working and freed normally");
+    } else {
+        if (rc != AAR_E_NOSYS)
+            why_rc(&t, "code_alloc RWX", rc);
+        conf_buf_str(&t.note, "refused for a descriptor in the rw view (RWX not granted); "
+                              "the region kept working and freed normally");
+    }
+    conf_end(&t);
+}
+
 /* ---- C-CODEGEN.12: the cost of a small sync ------------------------------------------------------- */
 
 static void test_sync_cost(void)
@@ -825,6 +892,7 @@ static const struct {
     {"C-CODEGEN.10", test_free},
     {"C-CODEGEN.11", test_limits},
     {"C-CODEGEN.12", test_sync_cost},
+    {"C-CODEGEN.20", test_free_inside},
 };
 
 int aar_main(int argc, char **argv)

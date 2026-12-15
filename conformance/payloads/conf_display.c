@@ -1155,6 +1155,80 @@ static void test_resize(void)
     conf_end(&t);
 }
 
+/* C-DISPLAY.40: an output surface that lies in one of the display's own buffers is refused
+ * before anything changes. One refusal for the back buffer and one for the front buffer when
+ * there is one; then the display has its old size, flips, and takes a normal resize. */
+static int resize_into(struct conf_test *t, const aar_surface *s, void *buf, const char *what)
+{
+    aar_surface *inside = (aar_surface *)(void *)((uint8_t *)buf + 64u);
+    uint8_t *b = (uint8_t *)inside;
+    uint32_t i;
+    int rc;
+
+    for (i = 0; i < (uint32_t)sizeof *inside; i++)
+        b[i] = (uint8_t)(0x5Au + i);
+    rc = aar_display_resize(s->id, 200, 120, inside);
+    if (rc != AAR_E_INVAL && conf_fail_first(t)) {
+        conf_buf_str(&t->why, "display_resize with the output in the ");
+        conf_buf_str(&t->why, what);
+        conf_buf_str(&t->why, " returned ");
+        conf_buf_i64(&t->why, rc);
+        conf_buf_str(&t->why, ", want AAR_E_INVAL");
+    }
+    if (rc == AAR_OK)
+        return 0;
+    for (i = 0; i < (uint32_t)sizeof *inside; i++) {
+        if (b[i] != (uint8_t)(0x5Au + i)) {
+            if (conf_fail_first(t)) {
+                conf_buf_str(&t->why, "the refused display_resize wrote into the ");
+                conf_buf_str(&t->why, what);
+            }
+            break;
+        }
+    }
+    return 1;
+}
+
+static void test_resize_inside(void)
+{
+    struct conf_test t;
+    aar_surface s, r;
+    aar_display_info info;
+    int ok;
+
+    conf_begin(&t, "C-DISPLAY.40");
+    if (!open_s(&t, &s, 160, 100, AAR_FMT_RGB565,
+                AAR_DISPLAY_VSYNC | AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE)) {
+        conf_end(&t);
+        return;
+    }
+    if ((s.caps & AAR_DISPCAP_RESIZE) == 0u || !s.back) {
+        conf_buf_str(&t.note, "AAR_DISPCAP_RESIZE was not granted: display_resize is not served");
+        close_s(&t, &s);
+        conf_end(&t);
+        return;
+    }
+    ok = resize_into(&t, &s, s.back, "back buffer");
+    if (ok && s.front)
+        ok = resize_into(&t, &s, s.front, "front buffer");
+    if (ok) {
+        info.size = (uint32_t)sizeof info;
+        if (aar_display_get_info(s.id, &info) == AAR_OK)
+            conf_check(&t, info.width == 160u && info.height == 100u,
+                       "display_info reports another size after the refused resize");
+        conf_check(&t, aar_display_flip(s.id) == AAR_OK, "flip after the refused resize");
+        if (expect_rc(&t, aar_display_resize(s.id, 200, 120, &r), AAR_OK,
+                      "display_resize to 200x120 after the refusals")) {
+            conf_check(&t, r.width == 200u && r.height == 120u, "the resized surface has another size");
+            s = r;
+        }
+    }
+    close_s(&t, &s);
+    conf_buf_str(&t.note, s.front ? "refused with the output in the back and the front buffer"
+                                  : "refused with the output in the back buffer (no front buffer)");
+    conf_end(&t);
+}
+
 /* C-DISPLAY.26 */
 static void test_vblank(void)
 {
@@ -1409,6 +1483,7 @@ static void variant_window(void)
     test_title();
     test_pointer();
     test_resize();
+    test_resize_inside();
     test_vblank();
     test_new_served();
     test_present_feedback();
