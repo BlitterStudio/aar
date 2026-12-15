@@ -794,6 +794,242 @@ static int test_net(void)
     return rc;
 }
 
+/* The minor 7 slots: each fake records its arguments and returns its own
+ * mark, so a wrapper that calls the wrong slot or drops or reorders an
+ * argument fails. On A32 a uint64_t takes an even register pair or 8 aligned
+ * stack bytes, which moves the arguments after it. */
+static struct {
+    int calls;
+    int id;
+    uint64_t u64;
+    uint32_t u32;
+    const void *p;
+    const void *q;
+} m7;
+
+static void m7_note(int id, uint64_t u64, uint32_t u32, const void *p, const void *q)
+{
+    m7.calls++;
+    m7.id = id;
+    m7.u64 = u64;
+    m7.u32 = u32;
+    m7.p = p;
+    m7.q = q;
+}
+
+static int m7_code_alloc(uint64_t bytes, uint32_t flags, aar_code_region *out)
+{
+    m7_note(0, bytes, flags, out, NULL);
+    return 201;
+}
+
+static int m7_code_sync(const void *rx, uint64_t bytes)
+{
+    m7_note(0, bytes, 0, rx, NULL);
+    return 202;
+}
+
+static int m7_code_sync_all(const aar_code_region *region)
+{
+    m7_note(0, 0, 0, region, NULL);
+    return 203;
+}
+
+static int m7_code_free(aar_code_region *region)
+{
+    m7_note(0, 0, 0, region, NULL);
+    return 204;
+}
+
+static int m7_block_list(aar_block_info *out, uint32_t max, uint32_t *out_n)
+{
+    m7_note(0, 0, max, out, out_n);
+    return 205;
+}
+
+static int m7_block_open(const char *name, uint32_t mode, aar_block_info *info)
+{
+    m7_note(0, 0, mode, name, info);
+    return 206;
+}
+
+static int m7_block_close(int id)
+{
+    m7_note(id, 0, 0, NULL, NULL);
+    return 207;
+}
+
+static int m7_block_read(int id, uint64_t sector, uint32_t count, void *buf)
+{
+    m7_note(id, sector, count, buf, NULL);
+    return 208;
+}
+
+static int m7_block_write(int id, uint64_t sector, uint32_t count, const void *buf)
+{
+    m7_note(id, sector, count, buf, NULL);
+    return 209;
+}
+
+static int m7_block_flush(int id)
+{
+    m7_note(id, 0, 0, NULL, NULL);
+    return 210;
+}
+
+static int m7_block_read_async(int id, uint64_t sector, uint32_t count, void *buf,
+                               uint32_t *ticket)
+{
+    m7_note(id, sector, count, buf, ticket);
+    return 211;
+}
+
+static int m7_block_write_async(int id, uint64_t sector, uint32_t count,
+                                const void *buf, uint32_t *ticket)
+{
+    m7_note(id, sector, count, buf, ticket);
+    return 212;
+}
+
+static int m7_block_collect(uint32_t ticket, int32_t *status)
+{
+    m7_note(0, 0, ticket, status, NULL);
+    return 213;
+}
+
+static void m7_install(aar_api *t)
+{
+    t->code_alloc = m7_code_alloc;
+    t->code_sync = m7_code_sync;
+    t->code_sync_all = m7_code_sync_all;
+    t->code_free = m7_code_free;
+    t->block_list = m7_block_list;
+    t->block_open = m7_block_open;
+    t->block_close = m7_block_close;
+    t->block_read = m7_block_read;
+    t->block_write = m7_block_write;
+    t->block_flush = m7_block_flush;
+    t->block_read_async = m7_block_read_async;
+    t->block_write_async = m7_block_write_async;
+    t->block_collect = m7_block_collect;
+}
+
+/* Every minor 7 wrapper returns AAR_E_NOSYS without calling its slot when
+ * the codegen group (code) or the block group (block) is not served. */
+static int m7_refused(int code, int block)
+{
+    aar_code_region region = {0};
+    aar_block_info info = {0};
+    uint32_t n = 0, ticket = 0;
+    int32_t status = 0;
+    char buf[4] = {0};
+
+    m7.calls = 0;
+    if (code) {
+        CHECK(aar_code_alloc(4096, AAR_CODE_DUAL, &region) == AAR_E_NOSYS);
+        CHECK(aar_code_sync(buf, 4) == AAR_E_NOSYS);
+        CHECK(aar_code_sync_all(&region) == AAR_E_NOSYS);
+        CHECK(aar_code_free(&region) == AAR_E_NOSYS);
+    }
+    if (block) {
+        CHECK(aar_block_list(&info, 1, &n) == AAR_E_NOSYS);
+        CHECK(aar_block_open("disk", AAR_BLOCK_READ, &info) == AAR_E_NOSYS);
+        CHECK(aar_block_close(3) == AAR_E_NOSYS);
+        CHECK(aar_block_read(3, 0, 1, buf) == AAR_E_NOSYS);
+        CHECK(aar_block_write(3, 0, 1, buf) == AAR_E_NOSYS);
+        CHECK(aar_block_flush(3) == AAR_E_NOSYS);
+        CHECK(aar_block_read_async(3, 0, 1, buf, &ticket) == AAR_E_NOSYS);
+        CHECK(aar_block_write_async(3, 0, 1, buf, &ticket) == AAR_E_NOSYS);
+        CHECK(aar_block_collect(1, &status) == AAR_E_NOSYS);
+    }
+    CHECK(m7.calls == 0);
+    return 0;
+}
+
+static int m7_passes(void)
+{
+    const uint64_t big = 0x123456789ABCDEF0ull;
+    aar_code_region region = {0};
+    aar_block_info info = {0};
+    uint32_t n = 0, ticket = 0;
+    int32_t status = 0;
+    char buf[4] = {0};
+
+    m7.calls = 0;
+    CHECK(aar_code_alloc(big, AAR_CODE_RWX, &region) == 201 &&
+          m7.u64 == big && m7.u32 == AAR_CODE_RWX && m7.p == &region);
+    CHECK(aar_code_sync(buf + 1, big) == 202 && m7.p == buf + 1 && m7.u64 == big);
+    CHECK(aar_code_sync_all(&region) == 203 && m7.p == &region);
+    CHECK(aar_code_free(&region) == 204 && m7.p == &region);
+    CHECK(aar_block_list(&info, 0x80000001u, &n) == 205 &&
+          m7.p == &info && m7.u32 == 0x80000001u && m7.q == &n);
+    CHECK(aar_block_open("disk", AAR_BLOCK_READ | AAR_BLOCK_WRITE, &info) == 206 &&
+          strcmp((const char *)m7.p, "disk") == 0 &&
+          m7.u32 == (AAR_BLOCK_READ | AAR_BLOCK_WRITE) && m7.q == &info);
+    CHECK(aar_block_close(-7) == 207 && m7.id == -7);
+    CHECK(aar_block_read(5, big, 0xFFFFFFFEu, buf) == 208 &&
+          m7.id == 5 && m7.u64 == big && m7.u32 == 0xFFFFFFFEu && m7.p == buf);
+    CHECK(aar_block_write(6, ~big, 3, buf + 2) == 209 &&
+          m7.id == 6 && m7.u64 == ~big && m7.u32 == 3 && m7.p == buf + 2);
+    CHECK(aar_block_flush(8) == 210 && m7.id == 8);
+    CHECK(aar_block_read_async(9, big, 128, buf, &ticket) == 211 &&
+          m7.id == 9 && m7.u64 == big && m7.u32 == 128 && m7.p == buf && m7.q == &ticket);
+    CHECK(aar_block_write_async(10, ~big, 2, buf + 3, &ticket) == 212 &&
+          m7.id == 10 && m7.u64 == ~big && m7.u32 == 2 && m7.p == buf + 3 &&
+          m7.q == &ticket);
+    CHECK(aar_block_collect(0xFEDCBA98u, &status) == 213 &&
+          m7.u32 == 0xFEDCBA98u && m7.p == &status);
+    CHECK(m7.calls == 13);
+    return 0;
+}
+
+static int test_codegen_block(void)
+{
+    const aar_api *saved = aar_api_ptr;
+    aar_api fake = {0};
+    int rc;
+
+    /* The loader's table serves neither group. */
+    if (m7_refused(1, 1))
+        return 1;
+    memcpy(&fake, saved, saved->size < sizeof fake ? saved->size : sizeof fake);
+    aar_api_ptr = &fake;
+    m7_install(&fake);
+    /* A minor 6 table: the slots lie beyond size. */
+    fake.size = (uint32_t)offsetof(aar_api, code_alloc);
+    rc = m7_refused(1, 1);
+    /* Codegen covered, block not. */
+    if (!rc) {
+        aar_code_region region = {0};
+
+        fake.size = (uint32_t)offsetof(aar_api, block_list);
+        rc = m7_refused(0, 1) || aar_code_free(&region) != 204;
+    }
+    if (!rc) {
+        fake.size = sizeof fake;
+        rc = m7_passes();
+    }
+    /* Covered and NULL: not implemented. */
+    if (!rc) {
+        fake.code_alloc = NULL;
+        fake.code_sync = NULL;
+        fake.code_sync_all = NULL;
+        fake.code_free = NULL;
+        fake.block_list = NULL;
+        fake.block_open = NULL;
+        fake.block_close = NULL;
+        fake.block_read = NULL;
+        fake.block_write = NULL;
+        fake.block_flush = NULL;
+        fake.block_read_async = NULL;
+        fake.block_write_async = NULL;
+        fake.block_collect = NULL;
+        rc = m7_refused(1, 1);
+    }
+    aar_api_ptr = saved;
+    return rc;
+}
+
 int aar_main(int argc, char **argv)
 {
     CHECK(argc == 2 && strcmp(argv[0], "app") == 0 && strcmp(argv[1], "one") == 0);
@@ -802,7 +1038,7 @@ int aar_main(int argc, char **argv)
         test_open_flags() || test_big_size() || test_wrappers() ||
         test_names() || test_truncate() || test_modes() || test_fstat_descriptor() ||
         test_utime() ||
-        test_clock() || test_env() || test_net())
+        test_clock() || test_env() || test_net() || test_codegen_block())
         return 1;
     printf("printf %d %s %5.2f\n", 42, "ok", 3.14159);
     puts("runtime_test PASS");

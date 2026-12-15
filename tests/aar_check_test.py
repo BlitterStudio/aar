@@ -32,7 +32,7 @@ def align(value, to):
 
 
 def note_bytes(profile, *, stack=0, heap=0, req=0, opt=0, magic=0x4E524141,
-               version=1, prof=None, major=0, minor=6, reserved=0,
+               version=1, prof=None, major=0, minor=7, reserved=0,
                owner=b"AAR\x00", namesz=None, descsz=None, ntype=1,
                name_pad=b""):
     """One AAR note. Defaults are what AAR_NOTE(stack, heap, req, opt) emits."""
@@ -265,19 +265,22 @@ def elf_rules():
         ok("stack 1 MiB [%s]" % profile,
            build(profile, note=note_bytes(profile, stack=1 << 20)))
         ok("every defined group [%s]" % profile,
-           build(profile, note=note_bytes(profile, req=0x3F, opt=0x3F, heap=4)))
+           build(profile, note=note_bytes(profile, req=0xFF, opt=0xFF, heap=4)))
         ok("experimental group bits [%s]" % profile,
            build(profile, note=note_bytes(profile, opt=0x80000000)))
         # Spec 8.1: the group words are not judged. A platform refuses a required
         # group it lacks (AAR_E_NOGROUP), whether the bit is defined, reserved or
         # experimental; unknown optional bits are a hint.
-        ok("reserved group bits 6 to 27, required [%s]" % profile,
-           build(profile, note=note_bytes(profile, req=0x0FFFFFC0)))
-        ok("reserved group bits 6 to 27, optional [%s]" % profile,
-           build(profile, note=note_bytes(profile, opt=0x0FFFFFC0)))
+        ok("reserved group bits 8 to 27, required [%s]" % profile,
+           build(profile, note=note_bytes(profile, req=0x0FFFFF00)))
+        ok("reserved group bits 8 to 27, optional [%s]" % profile,
+           build(profile, note=note_bytes(profile, opt=0x0FFFFF00)))
         ok("experimental group bits, required [%s]" % profile,
            build(profile, note=note_bytes(profile, req=0xF0000000)))
         ok("api minor of the header [%s]" % profile,
+           build(profile, note=note_bytes(profile, minor=7)))
+        # Minor 7 only appends to the table, so a minor 6 image still loads.
+        ok("api minor 6, the oldest [%s]" % profile,
            build(profile, note=note_bytes(profile, minor=6)))
         ok("two relocations, PT_LOAD with BSS [%s]" % profile,
            build(profile, reloc_count=2))
@@ -398,7 +401,7 @@ def note_rules():
              "A64 note in an A32 image", "does not match", prof=3 - PROFILE_NUMBER[profile])
         case("unknown profile word", "does not match", prof=9)
         case("api major 1", "note api major 1 is not 0", major=1)
-        case("api minor 7", "above 6", minor=7)
+        case("api minor 8", "above 7", minor=8)
         case("api minor 5", "below 6", minor=5)
         case("api minor 0", "below 6", minor=0)
         case("stack 4", "note stack 4", stack=4)
@@ -482,7 +485,7 @@ def expect_note_rules():
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "app.elf")
             with open(path, "wb") as fh:
-                fh.write(build(profile, note=note_bytes(profile, minor=5)))
+                fh.write(build(profile, note=note_bytes(profile, minor=6)))
             proc = subprocess.run(
                 [sys.executable, CHECK, "--expect-note", path, "0", "0", "0", "0"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
