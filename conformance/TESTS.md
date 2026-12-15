@@ -1,7 +1,7 @@
 # AAR conformance catalogue
 
-Suite version: 0.2
-Specification: AAR API 0.6 (draft), section 11
+Suite version: 0.3
+Specification: AAR API 0.7 (draft), section 11
 
 The runner (`runner/aar-conf.c`) and payloads (`payloads/`) use
 `AAR-CONF <id> PASS|FAIL|SKIP <detail>` for results. The tools parse the
@@ -17,7 +17,7 @@ Columns, in this order: `id`, `spec` (section of the specification), `level`,
 | Column | Values |
 |---|---|
 | level | `MUST`: the statement says MUST or MUST NOT, or states a rule without a keyword (a platform behaviour that is not optional). `SHOULD`: the statement says SHOULD. `MAY`: a permission; never tested, listed so that nothing is lost. |
-| group | `core`, `display`, `input`, `audio`, `gl`, `services`, `net`: the group that must be declared in `AARInfo.groups` for the test to apply. `zz9000`: applies when `AARInfo.platform_id` is `AAR_PLATFORM_ZZ9000` (a platform extension of the standard, section 8.8). |
+| group | `core`, `display`, `input`, `audio`, `gl`, `services`, `net`, `codegen`, `block`: the group that must be declared in `AARInfo.groups` for the test to apply. `zz9000`: applies when `AARInfo.platform_id` is `AAR_PLATFORM_ZZ9000` (a platform extension of the standard, section 8.8). |
 | profile | `any`, `a32` or `a64`. A test of another profile is not printed and does not count. |
 | judged by | `payload`: a conformance app judges it from inside and prints the line (the runner relays it and fails the id if it is missing); the check text says when the runner takes part as a peer. `runner`: the client side judges it, black box, through `aar.library`. `operator`: needs a person or an external event; `SKIP manual` unless the runner is started with `INTERACTIVE`. `none`: not tested; the check text says why. |
 | impl | `yes`: the suite reports this id. `todo`: the test is not implemented. The runner skips applicable `todo` tests with reason `suite: not implemented in this version`, except `none` rows, which it does not select. An applicable `MUST` test skipped for that reason prevents a `CONFORMS` verdict. |
@@ -81,7 +81,7 @@ and `AARProbeMemory`.
 | C-ELF.34 | 2.3 | MUST | core | any | runner | yes | a nonzero `stack_bytes` below 64 KiB refused with `AAR_E_INVAL` by both load and probe, including when `api_major` is also wrong |
 | C-ELF.35 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` that is not a multiple of 16 refused with `AAR_E_INVAL` by both load and probe |
 | C-ELF.36 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` 0, 64 KiB and 1 MiB all load and run |
-| C-ELF.37 | 2.3 | MUST | core | any | runner | yes | `groups_required` with a bit that no platform sets (reserved bit 6 or 27, experimental bit 28 or 31) refused with `AAR_E_NOGROUP`; unknown bits of `groups_optional` are ignored: the image loads and runs [spec question 4] |
+| C-ELF.37 | 2.3 | MUST | core | any | runner | yes | `groups_required` with a bit that no platform sets (reserved bit 8 or 27, experimental bit 28 or 31) refused with `AAR_E_NOGROUP`; unknown bits of `groups_optional` are ignored: the image loads and runs [spec question 4] |
 | C-ELF.38 | 2.3 | MUST | core | any | runner | yes | wrong note name or descriptor size is refused; a nonzero reserved word returns `AAR_E_INVAL` from both load and probe, even with `api_minor_required` below the floor |
 | C-ELF.39 | 5.2 | MUST | core | any | runner | yes | `AARInfo.max_image_bytes` is at least 16 MiB |
 | C-ELF.40 | 4.1 | MUST | core | any | runner | yes | `min_heap_mib` above anything the platform can commit (0xFFFFFFFF, and 0x10000001, which wraps to 1 MiB in 32-bit bytes) is refused. The load call returns `AAR_E_NOMEM`, or `AAR_E_NORESOURCE` with a reason in `AARStatusInfo.reason` [spec questions 40 and 60] |
@@ -137,7 +137,7 @@ because the registers differ.
 | C-TABLE.5 | 3.3 | MUST | audio | any | payload | yes | with the audio group declared the table covers `audio_open` and `audio_close` and they are non-NULL (`audio_stats` may be NULL) |
 | C-TABLE.6 | 3.3 | MUST | gl | any | payload | yes | with the GL group declared the table covers and fills `gl_bind`, `gl_swap`, `gl_unbind` |
 | C-TABLE.7 | 3.3 | MUST | services | any | payload | yes | with the services group declared the table covers and fills the eight services slots |
-| C-TABLE.8 | 3.3 | MUST | core | any | payload | yes | for each group whose bit is clear, every slot of the group that `size` covers is NULL (a slot that is present fails the row and is not called), and the group's wrappers (including the fourteen `aar_net_*` calls) return `AAR_E_NOSYS` (or 0, NULL, nothing) and never fault (spec 3.3 rule 2) |
+| C-TABLE.8 | 3.3 | MUST | core | any | payload | yes | for each group whose bit is clear, every slot of the group that `size` covers is NULL (a slot that is present fails the row and is not called), and the group's wrappers (including the fourteen `aar_net_*`, four `aar_code_*` and nine `aar_block_*` calls) return `AAR_E_NOSYS` (or 0, NULL, nothing) and never fault (spec 3.3 rule 2) |
 | C-TABLE.9 | 3.3 | MUST | core | any | payload | yes | `aar_map_file`, `aar_unmap_file` and `aar_ext` are either absent (the wrapper gives `AAR_E_NOSYS`, `ext` gives NULL) or work: a 16-byte file the payload writes maps with the right bytes, and `AAR_E_NOSYS` from a present `map_file` is accepted (7.1: a platform MAY) |
 | C-TABLE.10 | 3.3 | MUST | core | any | payload | yes | `platform_id` in the table equals `aar_info.platform_id` and the runner's `AARInfo.platform_id`, and `aar_info.shared_granule` equals `AARInfo.shared_granule` (spec 3.4) |
 | C-TABLE.11 | 3.4 | MUST | core | any | payload | yes | `aar_get_info` with a `size` of 16 changes only the first 16 bytes of the caller's structure |
@@ -155,14 +155,17 @@ because the registers differ.
 | C-TABLE.23 | 8.8 | MUST | zz9000 | any | payload | yes | `aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)` returns a table whose `size` covers `build_id`; `gl_bind_flags` is NULL when the GL group is absent |
 | C-TABLE.24 | 3.5 | MUST | core | any | payload | yes | the error codes a call returns are the ones of section 3.5: over a battery of failing calls the payload makes (files, heap, shared buffers, groups, absent slots), no code is outside -1 to -29 (the codes of the network group, -19 to -29, are included) |
 | C-TABLE.25 | 3.6 | MUST | core | any | none | todo | not tested here: the major and minor check on the client's view is C-CLIENT.3 |
-| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 99 slots (42 core, five optional slots, the groups including the fourteen network slots, three async file slots, two optional native requesters and one optional native menu slot) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
+| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 112 slots (42 core, five optional slots, the groups including the fourteen network slots, three async file slots, two optional native requesters, one optional native menu slot, then the four code generation and nine block storage slots of minor 7) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
 | C-TABLE.27 | 3.3 | MUST | core | any | none | todo | not tested: apps MUST NOT gate on `version`; an obligation of the app |
 | C-TABLE.28 | 3.5 | MUST | core | any | none | todo | not tested: the numeric values of the error codes are pinned by the header and `tests/abi_check.sh` |
 | C-TABLE.29 | 8.8 | SHOULD | core | any | none | todo | not tested: an app that uses an extension SHOULD say it is not portable; documentation of the app |
-| C-TABLE.30 | 8.1 | MUST | core | any | payload | yes | neither the table `groups` word nor `aar_info.groups` has a bit from 6 to 27 set (reserved for later versions of the standard, spec 8.1); bits 28 to 31 are for experiments and are allowed; the client's `AARInfo.groups` is checked by C-CLIENT.5 |
+| C-TABLE.30 | 8.1 | MUST | core | any | payload | yes | neither the table `groups` word nor `aar_info.groups` has a bit from 8 to 27 set (reserved for later versions of the standard, spec 8.1); bits 28 to 31 are for experiments and are allowed; the client's `AARInfo.groups` is checked by C-CLIENT.5 |
 | C-TABLE.31 | 3.3 | MUST | core | any | none | todo | not tested: `AAR_API_COVERS` and the wrapper gating belong to libaar, tested by `libaar/tests/runtime_test.sh` (`CORE_ONLY=1`) |
 | C-TABLE.32 | 3.3 | MUST | net | any | payload | yes | with the network group declared the table covers and fills the fourteen network slots (`net_socket` to `net_resolve`) |
 | C-TABLE.33 | 3.4 | MUST | core | any | payload | yes | `aar_info.max_sockets` is at least 16 (`AAR_MIN_SOCKETS`) when the network group is declared and 0 when it is not (`AARInfo` has no such field: the limit is per app) |
+| C-TABLE.34 | 3.3 | MUST | codegen | any | payload | yes | with the code generation group declared the table covers and fills the four code generation slots (`code_alloc` to `code_free`) |
+| C-TABLE.35 | 3.3 | MUST | block | any | payload | yes | with the block storage group declared the table covers and fills the nine block slots (`block_list` to `block_collect`) |
+| C-TABLE.36 | 3.4 | MUST | core | any | payload | yes | `aar_info.code_limit` and `code_used` are 0 without the code generation group; with it `code_limit` is above 0 and not above `aar_heap_info.limit`, and `code_used` is 0 before the first `code_alloc`. The three `reserved` words after `app_cores` are 0 |
 
 ## C-MEM: private memory (section 4.1)
 
@@ -403,6 +406,7 @@ runs on the host runner and under qemu user mode.
 | C-TIME.11 | 7.3 | MUST | core | any | payload | yes | wall-clock time moves with the monotonic clock: across a 200 ms sleep `aar_time_unix_us` and `aar_time_us` differ in elapsed time by less than 150 ms (a `DateStamp` tick is 20 ms; a runtime may answer from a base plus elapsed time) |
 | C-TIME.12 | 7.3 | MAY | core | any | none | todo | not tested: a runtime MAY fetch the time once and answer from that base plus `aar_time_us`; the value can step when the user sets the clock |
 | C-TIME.13 | 3.8 | MUST | core | any | none | todo | not tested: `time`, `gettimeofday`, `clock` and `times` in the libc glue belong to libaar, tested by `libaar/tests/runtime_test.sh` (C-FILE.35) |
+| C-TIME.14 | 3.4, 7.3 | SHOULD | core | any | payload | yes | the timing words of `aar_info`, each judged only when it is not 0 (unknown): the smallest step of `aar_time_us` over 50 ms is not finer than `time_resolution_ns` allows, and `time_call_ns` is within a factor of 10 of the cost of one `aar_time_us` call measured over 100000 calls. `app_cores` is reported. A SHOULD because the measured cost depends on the load of the run |
 
 ## C-HOST: host environment: locale, environment variables, clipboard (section 7.4)
 
@@ -569,6 +573,8 @@ runner's replacement display. Run it separately with
 | C-DISPLAY.35 | 8.2 | MUST | display | any | payload | yes | variant present-latest: when LATEST and feedback are granted, four tracked frames each get one acknowledgement or replacement with their ID and a timestamp between submission and collection. The last frame is acknowledged and the replacement count agrees with the results |
 | C-DISPLAY.36 | 3.3, 8.2, 9.6 | MUST | display | any | payload | yes | variant std: installing and clearing a native menu on the runner's replacement display return `AAR_E_NOSYS`. The same calls on a runtime with no menu slot return `AAR_E_NOSYS`. With a slot and input available, a wrong surface ID, missing entries, bad group order, duplicate IDs or shortcuts, bad flags or reserved bytes, and exceeded count, label or wire limits return `AAR_E_INVAL` |
 | C-DISPLAY.37 | 8.2, 8.3 | SHOULD | display | any | runner | yes | exact `ONLY=C-DISPLAY.37 INTERACTIVE`: the app asserts the order, IDs and fields of real menu events, rejects any Save event or raw right input while attached, and requires a right press/release both after clear and after close/reopen without a menu. The operator checks the native labels, disabled Save and check mark before/after replacement and absence of the strip after clear/reopen. Return in the window confirms the observations; Escape fails. The app has 90 seconds; the runner requests stop at 100 seconds. `AAR_E_NOSYS` on the first install skips |
+| C-DISPLAY.38 | 8.2 | MUST | display | any | payload | yes | variant std, runner peer: CLUT8 opened without `AAR_DISPLAY_PALETTE_SYNC` has no `AAR_DISPCAP_PALETTE_SYNC`; with the flag the open succeeds and the cap may or may not be granted (not without `AAR_DISPCAP_CLUT8`). A palette set before a flip is in the client's table when the flip has returned, also when set in two calls. With the cap, a palette set after a flip is still not in the client's table 200 ms later and arrives with the next flip |
+| C-DISPLAY.39 | 8.2 | SHOULD | display | any | operator | yes | for 8 seconds four vertical bars, red, green, blue and white, stay steady with no black flashes, while the app moves the pixels between two sets of palette indices every frame and changes the palette before each flip (variant palette-sync, the client's own display opened with `AAR_DISPLAY_PALETTE_SYNC`; the display must grant `AAR_DISPCAP_PALETTE_SYNC`) |
 
 ## C-INPUT: events and input (sections 8.3, 9.6, 10.4)
 
@@ -747,6 +753,76 @@ runner can also exercise IPv6 when the host stack supports it.
 | C-NET.48 | 8.9 | MUST | net | any | none | todo | not tested here: the libc socket glue maps AAR error codes to POSIX `errno` and maps `AAR_E_NOHOST` to `EAI_NONAME` for `getaddrinfo`. The payload calls the AAR wrappers directly |
 | C-NET.49 | 8.9 | MUST | net | any | none | todo | not tested separately: claim release closes the client's sockets and frees the runtime's ids. C-NET.38 checks port reuse after a normal exit and release |
 
+## C-CODEGEN: code generation group (section 8.10)
+
+`conf_codegen` writes a two-instruction function that returns a constant
+through the `rw` view of a region, calls `aar_code_sync` on the `rx` range and
+calls it through `rx`. Patches rewrite only the instruction that holds the
+constant and sync only those bytes, so a stale instruction cache shows as the
+old value. C-CODEGEN.13 to C-CODEGEN.15 run variants of the payload and judge
+the end of the app.
+
+The runner skips C-CODEGEN when `AAR_GROUP_CODEGEN` is not declared. The
+payload also skips when run without the group. C-TABLE.8, C-TABLE.34 and
+C-TABLE.36 check the slots and the `aar_info` words.
+
+| id | spec | level | group | profile | judged by | impl | check |
+|---|---|---|---|---|---|---|---|
+| C-CODEGEN.1 | 8.10, 3.4 | MUST | codegen | any | payload | yes | `aar_info.code_limit` is above 0, whole heap granules and not above `aar_heap_info.limit`; `code_used` is 0 before the first `code_alloc` |
+| C-CODEGEN.2 | 8.10 | MUST | codegen | any | payload | yes | `code_alloc` of 1 byte, one granule and one granule plus a byte with `AAR_CODE_DUAL` returns `AAR_OK` with `rw` and `rx` non-NULL, page aligned and different, `flags` `AAR_CODE_DUAL`, `reserved` 0 and `bytes` rounded up to `heap_granule`; the memory reads as zero, also for a region allocated after one that was written and freed |
+| C-CODEGEN.3 | 8.10 | MUST | codegen | any | payload | yes | two regions raise `aar_info.code_used` and `aar_heap_info.committed` by their granted bytes, `code_used` stays within `code_limit`, and both fall back after `code_free` |
+| C-CODEGEN.4 | 8.10 | MUST | codegen | any | payload | yes | a function written through `rw` and synced with `code_sync` on its `rx` range returns 42 when called through `rx`; the same at the last 8 bytes of the region |
+| C-CODEGEN.5 | 8.10 | MUST | codegen | any | payload | yes | 16 functions 256 bytes apart are called once, then patched in place 2000 times; each patch rewrites one instruction (one immediate on x86-64) through `rw`, syncs only those 4 bytes of `rx`, and the call returns the new value |
+| C-CODEGEN.6 | 8.10 | MUST | codegen | any | payload | yes | a function every 4 KiB of a region is rewritten three times with new values, each time followed by one `code_sync_all`; every call returns the new value |
+| C-CODEGEN.7 | 8.10 | MUST | codegen | any | payload | yes | `code_alloc` with `AAR_CODE_RWX` returns `AAR_E_NOSYS`, or `AAR_OK` with `rw` equal to `rx`, `flags` `AAR_CODE_RWX` and one granule; then write, sync, call and a patch work through the one view |
+| C-CODEGEN.8 | 8.10 | MUST | codegen | any | payload | yes | `AAR_E_INVAL` for `code_alloc` with flags 0, `DUAL` with `RWX`, 4 or 0 bytes; for `code_sync` of 0 bytes, of a stack address, over or past the region's end, of the `rw` view and of a wrapping range; for `code_sync_all` and `code_free` of a region whose `rx` is not a region base. The region still syncs afterwards |
+| C-CODEGEN.9 | 8.10 | MUST | codegen | any | payload | yes | `AAR_MIN_CODE_REGIONS` (4) DUAL regions are live at once, do not overlap, and each runs its own function |
+| C-CODEGEN.10 | 8.10 | MUST | codegen | any | payload | yes | `code_free` returns `AAR_OK` and zeroes the structure; a second free with a copy of the old structure, `code_sync` and `code_sync_all` of the freed region are `AAR_E_INVAL` |
+| C-CODEGEN.11 | 8.10 | MUST | codegen | any | payload | yes | `code_alloc` of `code_limit` plus one granule is `AAR_E_NOMEM`; regions of one granule are granted until a call fails with `AAR_E_NOMEM` (at least four; the test stops at 64), and after freeing them a region is granted again |
+| C-CODEGEN.12 | 8.10 | SHOULD | codegen | any | payload | yes | 1000 calls of `code_sync` over 4 bytes take at most 20 ms (20 us each): a small range is not a whole-cache flush. A SHOULD because the cost of a call depends on the platform |
+| C-CODEGEN.13 | 8.10, 5.3 | MUST | codegen | any | runner | yes | variant fault-write-rx: a store to the `rx` view of a DUAL region ends the app with `AAR_END_USER_FAULT`, fault class `AAR_FAULT_DATA` and `fault_addr` equal to the `rx` address the app reported |
+| C-CODEGEN.14 | 8.10, 5.3 | MUST | codegen | any | runner | yes | variant fault-exec-rw: where `AARInfo.flags` has `AAR_INFOF_ISOLATED`, a call into the `rw` view (holding a valid, synced function) ends the app with `AAR_END_USER_FAULT`, class `AAR_FAULT_FETCH` and `fault_pc` equal to the `rw` address. Without the flag the row passes with a note |
+| C-CODEGEN.15 | 8.10 | MUST | codegen | any | runner | yes | variant fill: an app that takes regions of one granule until `AAR_E_NOMEM` (at most 64) and exits without freeing them, run four times with a fault-write-rx run (which holds a region when it faults) after the second; every run gets the same number of regions, at least four |
+| C-CODEGEN.16 | 8.10 | MUST | codegen | any | none | todo | not tested: a stop frees the regions as exit and fault do (C-CODEGEN.15); the runner has no variant that holds regions until a stop |
+| C-CODEGEN.17 | 8.10 | MUST | codegen | any | none | todo | not tested: after `code_sync` the range is visible to instruction fetch on whichever core runs the app; a payload cannot choose or see the core it runs on. C-CODEGEN.5 covers the core it runs on |
+| C-CODEGEN.18 | 8.10 | MUST | codegen | any | none | todo | not tested here: the image's text stays read-only and no `PT_LOAD` segment is writable and executable; C-ELF.11 refuses a W+X segment |
+| C-CODEGEN.19 | 8.10 | MAY | codegen | a64 | none | todo | not tested: where the OS sets `SCTLR_EL1.UCI` the `code_sync` slot MAY be a user-mode function that does the cache maintenance inline; an implementation choice |
+
+## C-BLOCK: block storage group (section 8.11)
+
+The rows that need a store use the stores the operator names:
+`aar-conf BLOCK=<rw store>,<ro store>`. The first must be a writable store of
+at least 8 sectors whose contents may be destroyed; the second, optional, a
+store the platform lists as read-only. Without `BLOCK` those rows are skipped with the reason
+`no store`, which a declared group does not allow in a report. C-BLOCK.1,
+C-BLOCK.2 and C-BLOCK.9 run without a store. See the
+[block group instructions](README.md#block-group).
+
+The runner skips C-BLOCK when `AAR_GROUP_BLOCK` is not declared. C-TABLE.8 and
+C-TABLE.35 check the slots.
+
+| id | spec | level | group | profile | judged by | impl | check |
+|---|---|---|---|---|---|---|---|
+| C-BLOCK.1 | 8.11 | MUST | block | any | payload | yes | `block_list(NULL, 0, &n)` returns `AAR_OK` with no stores and `AAR_E_NOSPC` otherwise, with the same count as a full call; every record has a valid name, a power-of-two `sector_size` of at least 512, `max_sectors` of at least 128, at least one sector, only defined flags and `reserved` 0; names are unique ignoring case; a second call gives the same order; with two stores or more `max` 1 returns `AAR_E_NOSPC`, the full count and only the first record |
+| C-BLOCK.2 | 8.11 | MUST | block | any | payload | yes | `block_open` of the names "", ".conf", "a/b", "a:b", "a b", "a\\b", "a*", a non-ASCII name and a 64-byte name returns `AAR_E_INVAL`; a valid 63-byte name and `conf-no-such-store` that are not listed return `AAR_E_NOENT` |
+| C-BLOCK.3 | 8.11 | MUST | block | any | payload | yes | the rw store opens by its name with the case of every letter flipped, and the record names the same store |
+| C-BLOCK.4 | 8.11 | MUST | block | any | payload | yes | modes 0, `AAR_BLOCK_WRITE` alone, 4, 7 and `0x80000001` are `AAR_E_INVAL`; a read open returns an id and a record equal to the list record without `AAR_BLOCKF_IN_USE`; a second read open with `info` NULL gets another id; a write open's record has `AAR_BLOCKF_IN_USE` and not `AAR_BLOCKF_READONLY` |
+| C-BLOCK.5 | 8.11 | MUST | block | any | payload | yes | with a write open, another read open and another write open are `AAR_E_BUSY` and `block_list` shows `AAR_BLOCKF_IN_USE`; after the close it does not; two read opens share the store, a write open beside them is `AAR_E_BUSY`, and the list does not show `IN_USE` |
+| C-BLOCK.6 | 8.11 | MUST | block | any | payload | yes | the ro store is listed with `AAR_BLOCKF_READONLY`; its write open is `AAR_E_ACCES`; a read open reads sector 0; `block_write` on a read open, of the ro store and of the rw store, is `AAR_E_BADF`. Without a named ro store (a platform may have none) only the last check runs |
+| C-BLOCK.7 | 8.11 | MUST | block | any | payload | yes | `block_read`, `block_write` and both async calls with count 0, `max_sectors` + 1, the sector after the last, two sectors from the last, sector 2^64-1 and a range that wraps return `AAR_E_INVAL`, and the async calls write no ticket; the last sector itself reads |
+| C-BLOCK.8 | 8.11 | MUST | block | any | payload | yes | one call moves `max_sectors` sectors (or every sector of a smaller store) both ways intact; a one-sector write changes that sector and not its neighbours |
+| C-BLOCK.9 | 8.11 | MUST | block | any | payload | yes | ids -1, 9999 and 2^31-1 and, with a store, a closed id are `AAR_E_BADF` for read, write, flush, close and both async calls, and a refused async call writes no ticket |
+| C-BLOCK.10 | 8.11 | MUST | block | any | payload | yes | patterns written to the first and the last sector from buffers one and three bytes off alignment read back intact into buffers of the other misalignment |
+| C-BLOCK.11 | 8.11 | MUST | block | any | payload | yes | `block_flush` returns `AAR_OK` with nothing written, after a write and on a read open; `block_close` returns `AAR_OK`; afterwards close and flush of that id are `AAR_E_BADF` |
+| C-BLOCK.12 | 8.11 | MUST | block | any | payload | yes | `block_write_async` returns `AAR_OK` and a nonzero ticket; a second submission before the ticket is collected is `AAR_E_BUSY` and writes no ticket, even when the first transfer has finished; `block_collect` returns `AAR_E_BUSY` while pending, then `AAR_OK` with status `AAR_OK`, then `AAR_E_STALE`; `block_read_async` reads the data back into a misaligned buffer; tickets 0 and one never given are `AAR_E_STALE`; `block_close` with a ticket pending returns `AAR_OK`, the ticket is still collected with `AAR_OK`, and its data is on the store |
+| C-BLOCK.13 | 8.11 | MUST | block | any | payload | yes | a sector written, closed and read after a new read open holds the data |
+| C-BLOCK.14 | 8.11 | MUST | block | any | payload | yes | at least `AAR_MIN_BLOCK_OPEN` (4) read opens of the rw store are open at once; the next open beyond the per-app limit is `AAR_E_NOMEM` (the test stops at 64); after closing them a new open works |
+| C-BLOCK.15 | 8.11 | MUST | block | any | runner | yes | variants persist-write and persist-read: an app writes a pattern to the first and last sectors of the rw store and returns without `block_flush` or `block_close`; a second app sees the store without `AAR_BLOCKF_IN_USE`, opens it for writing and reads the pattern back |
+| C-BLOCK.16 | 8.11 | MUST | block | any | none | todo | not tested: a write open excludes the opens of other apps and the platform's own use; C-BLOCK.5 checks the rule within one app |
+| C-BLOCK.17 | 8.11 | MUST | block | any | none | todo | not tested: a medium error (`AAR_E_IO`) and a stop while a transfer is parked need fault injection into the platform's storage |
+| C-BLOCK.18 | 8.11 | MUST | block | any | none | todo | not tested: a platform never exposes its boot data as a writable store, documents how a user creates and exposes stores, and exposes no raw device, partition or arbitrary path; these are properties of the platform's configuration |
+| C-BLOCK.19 | 8.11 | MUST | block | any | none | todo | not tested here: the runtime flushes and closes the stores of an app that stops or faults; C-BLOCK.15 checks a normal exit |
+
 ## C-FREE: freestanding build, leaks, release (sections 3.8, 5.6, 8.6, 10.2)
 
 | id | spec | level | group | profile | judged by | impl | check |
@@ -788,8 +864,8 @@ a question still before the platform developers.
    only the APSR bits, and `CurrentEL` and `DAIF` trap at EL0. Either name an
    observable consequence or drop the sentence from the test surface.
    settled: spec 3.2 (the mode shows in two effects: the profile's instruction state, and a fault on a privileged instruction where the runtime isolates; C-ENTRY.23 and C-ENTRY.24)
-4. **Group bits** (8.1). Bits 5 to 27 were neither defined nor reserved (bit 5 is now `AAR_GROUP_NET`).
-   settled: spec 8.1 (bits 6 to 27 are reserved for later versions and no platform sets one, bits 28 to 31 are for experiments of a platform; a required group the platform lacks is `AAR_E_NOGROUP` whether the bit is defined, reserved or experimental, and unknown bits of `groups_optional` are ignored: C-ELF.37)
+4. **Group bits** (8.1). Bits 5 to 27 were neither defined nor reserved (bits 5 to 7 are now `AAR_GROUP_NET`, `AAR_GROUP_CODEGEN` and `AAR_GROUP_BLOCK`).
+   settled: spec 8.1 (bits 8 to 27 are reserved for later versions and no platform sets one, bits 28 to 31 are for experiments of a platform; a required group the platform lacks is `AAR_E_NOGROUP` whether the bit is defined, reserved or experimental, and unknown bits of `groups_optional` are ignored: C-ELF.37)
 5. **LOW_MEMORY** (4.1) has no thresholds ("once per low-water crossing", "high-water
    mark"). A test has to exhaust the pool, which the host runner cannot do
    (heap arena fixed at 8 MiB with no trigger), so C-MEM.12 cannot pass there

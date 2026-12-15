@@ -26,8 +26,9 @@
  * the frame in its pixel memory and answers with a result message (ok, count = bytes or
  * pixels that differ). */
 #define CD_K_FRAME   "CONF-DISPLAY-FRAME"
-/* The runner compares the palette it received with cd_pal and answers with a result message
- * (ok, count = entries it has, errors = entries that differ). */
+/* a = which palette (0: cd_pal, 1: cd_pal2). The runner compares the palette it received with
+ * it and answers with a result message (ok, count = entries it has, errors = entries that
+ * differ). */
 #define CD_K_PALETTE "CONF-DISPLAY-PAL"
 
 #define CD_MENU_VARIANT "menu"
@@ -52,6 +53,12 @@ static inline uint8_t cd_row(uint32_t y)
 static inline uint32_t cd_pal(uint32_t i)
 {
     return ((i & 0xFFu) << 16) | (((255u - i) & 0xFFu) << 8) | ((i * 3u) & 0xFFu);
+}
+
+/* The second palette of the PALETTE_SYNC test: every entry differs from cd_pal. */
+static inline uint32_t cd_pal2(uint32_t i)
+{
+    return cd_pal(i) ^ 0x00FFFFFFu;
 }
 
 /* Layouts and formats as in aar/app.h (repeated so that the runner needs no more than

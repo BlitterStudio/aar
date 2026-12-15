@@ -6,6 +6,7 @@
  *
  *   aar-conf [DIR <payload directory>] [PROFILE a32|a64] [TO <file>]
  *            [ONLY <id prefix>] [ROOT <directory>] [INTERACTIVE]
+ *            [BLOCK <rw store>,<ro store>]
  *
  * It prints, to the Shell and to TO,
  *
@@ -1135,7 +1136,7 @@ static int report(void)
     return ok || (conf_g.only && must_fail == 0) ? RETURN_OK : RETURN_ERROR;
 }
 
-enum { A_DIR, A_PROFILE, A_TO, A_ONLY, A_ROOT, A_INTERACTIVE, A_COUNT };
+enum { A_DIR, A_PROFILE, A_TO, A_ONLY, A_ROOT, A_INTERACTIVE, A_BLOCK, A_COUNT };
 
 int main(void)
 {
@@ -1144,7 +1145,7 @@ int main(void)
     int code = RETURN_FAIL;
 
     memset(args, 0, sizeof args);
-    rda = ReadArgs((CONST_STRPTR)"DIR,PROFILE/K,TO/K,ONLY/K,ROOT/K,INTERACTIVE/S",
+    rda = ReadArgs((CONST_STRPTR)"DIR,PROFILE/K,TO/K,ONLY/K,ROOT/K,INTERACTIVE/S,BLOCK/K",
                    args, NULL);
     if (!rda) {
         PrintFault(IoErr(), (CONST_STRPTR)"aar-conf");
@@ -1154,6 +1155,7 @@ int main(void)
     conf_g.root = args[A_ROOT] ? (const char *)args[A_ROOT] : DEFAULT_ROOT;
     conf_g.only = args[A_ONLY] ? (const char *)args[A_ONLY] : NULL;
     conf_g.interactive = args[A_INTERACTIVE] != 0;
+    conf_g.block = args[A_BLOCK] ? (const char *)args[A_BLOCK] : NULL;
     out_fh = Output();
     if (args[A_TO]) {
         to_fh = Open((CONST_STRPTR)args[A_TO], MODE_NEWFILE);

@@ -133,11 +133,11 @@ static void peer_frame(struct conf_run *run, const AARMessage *msg)
 
 static void peer_palette(struct conf_run *run, const AARMessage *msg)
 {
+    ULONG which = cm_get32(msg->bytes, 20);
     ULONG i, bad = 0;
 
-    (void)msg;
     for (i = 0; i < 256UL; i++) {
-        if (gfx.palette[i] != cd_pal(i))
+        if (gfx.palette[i] != (which ? cd_pal2(i) : cd_pal(i)))
             bad++;
     }
     send_result(run, bad == 0 && gfx.palette_entries >= 256UL, gfx.palette_entries, bad);
@@ -274,6 +274,57 @@ static int resize_accept(char *why)
     return 1;
 }
 
+/* Variant palette-sync (C-DISPLAY.39): the app says whether the display granted
+ * AAR_DISPCAP_PALETTE_SYNC ("PSNC") or not ("PSNO"). */
+static int psync_granted, psync_refused;
+
+static void psync_message(struct conf_run *run, const AARMessage *m)
+{
+    (void)run;
+    if (memcmp(m->bytes, "PSNC", 5) == 0)
+        psync_granted = 1;
+    else if (memcmp(m->bytes, "PSNO", 5) == 0)
+        psync_refused = 1;
+}
+
+static void prep_palette_sync(struct conf_run *run)
+{
+    gfx_reset();
+    psync_granted = psync_refused = 0;
+    if (!conf_g.interactive)
+        return;
+    run->on_message = psync_message;
+    run->tags = client_caps; /* the built-in screen serves CLUT8 and its palette */
+    run->timeout_s = 60;
+    run->extra_args[run->extra_count++] = "conf:show=1";
+    conf_emitf("# C-DISPLAY.39: for 8 seconds the screen shows four vertical bars, red, green, blue and "
+               "white. The app changes the pixels and the palette together every frame: the bars must "
+               "stay steady, with no black flashes or flicker");
+}
+
+static int psync_review(const struct conf_run *run)
+{
+    (void)run;
+    if (psync_refused)
+        conf_emitf("# C-DISPLAY.39: the display did not grant AAR_DISPCAP_PALETTE_SYNC");
+    else if (!psync_granted)
+        conf_emitf("# C-DISPLAY.39: the app did not open its CLUT8 display");
+    return 0;
+}
+
+static int psync_accept(char *why)
+{
+    if (psync_refused) {
+        conf_detailf(why, "the display did not grant AAR_DISPCAP_PALETTE_SYNC");
+        return 0;
+    }
+    if (!psync_granted) {
+        conf_detailf(why, "operator confirmed but the app did not open its CLUT8 display");
+        return 0;
+    }
+    return 1;
+}
+
 /* The payload receives real Intuition input; Return in the test window
  * confirms the visual conditions without an unbounded Shell prompt. */
 static void t_menu(int idx)
@@ -334,6 +385,7 @@ static const struct conf_operator operators[] = {
     { "C-DISPLAY.17", "picture", NULL, NULL, 0 },
     { "C-DISPLAY.30", "pointer", NULL, NULL, 0 },
     { "C-DISPLAY.31", "resize", resize_review, resize_accept, 0 },
+    { "C-DISPLAY.39", "palette-sync", psync_review, psync_accept, 0 },
 };
 
 static const struct conf_variant variants[] = {
@@ -343,6 +395,7 @@ static const struct conf_variant variants[] = {
     { "present-latest", prep_present_latest },
     { "pointer", prep_pointer },
     { "resize", prep_resize },
+    { "palette-sync", prep_palette_sync },
 };
 
 static void on_end(const struct conf_run *run, const struct conf_outcome *out,

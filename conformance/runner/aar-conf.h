@@ -47,6 +47,7 @@ struct conf_globals {
     const char *dir;           /* DIR: the directory that holds a32/ and a64/ */
     const char *root;          /* ROOT: files of the payloads resolve here */
     const char *only;          /* ONLY filter or NULL */
+    const char *block;         /* BLOCK: "<rw store>,<ro store>" for C-BLOCK, or NULL */
     int interactive;
     int aborted;               /* the user pressed Ctrl-C during a payload run */
     ULONG suite_notes;         /* suite errors: any makes the verdict negative */

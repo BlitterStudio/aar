@@ -18,7 +18,7 @@
 #       is missing. `make conf-bundle` runs it after the payloads were built
 #       and checked with aar-check.
 #   conf_bundle.py manifest <bundle> --commit <sha>
-#       Checks the whole tree (aar-conf present, 16 areas for each profile, every
+#       Checks the whole tree (aar-conf present, every payload area for each profile, every
 #       corpus image the MANIFEST names) and writes <bundle>/MANIFEST.txt.
 #
 # SPDX-License-Identifier: MIT
@@ -174,6 +174,11 @@ def manifest_text(bundle, commit):
     for area in areas:
         out.append("    aar-conf DIR=<this directory> PROFILE=a64 ONLY=%s" % area)
     out += [
+        "",
+        "A platform with block stores: name a scratch store the tests may overwrite and,",
+        "optionally, a read-only one (add BLOCK to the full run as well):",
+        "",
+        "    aar-conf DIR=<this directory> PROFILE=a64 ONLY=C-BLOCK BLOCK=<rw store>,<ro store>",
         "",
         "With a CD32 pad (test the connected port with its exact id):",
         "",

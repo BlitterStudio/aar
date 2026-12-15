@@ -679,6 +679,110 @@ static void test_palette(void)
     conf_end(&t);
 }
 
+/* Asks the runner whether its table holds palette `which`. Returns 1 when it does, 0 when it
+ * does not (count and errors filled), -1 without an answer. */
+static int ask_palette(uint32_t which, uint32_t *count, uint32_t *errors)
+{
+    uint32_t ok = 0;
+
+    (void)cmio_kw(CD_K_PALETTE, which, 0, 0);
+    if (cmio_result(10000000u, &ok, count, errors, 0, 0, 0) != 1)
+        return -1;
+    return ok ? 1 : 0;
+}
+
+static void why_palette(struct conf_test *t, int got, const char *when, uint32_t errors)
+{
+    if (got == 1 || !conf_fail_first(t))
+        return;
+    if (got < 0) {
+        conf_buf_str(&t->why, "no answer from the runner ");
+        conf_buf_str(&t->why, when);
+        return;
+    }
+    conf_buf_str(&t->why, when);
+    conf_buf_str(&t->why, ": ");
+    conf_buf_u64(&t->why, errors);
+    conf_buf_str(&t->why, " entries of the client's palette are not the expected ones");
+}
+
+/* C-DISPLAY.38: AAR_DISPLAY_PALETTE_SYNC. The cap is optional. Either way the palette set
+ * before a flip has reached the client when the flip completes; with the cap, a palette set
+ * after a flip is held until the next one. */
+static void test_palette_sync(void)
+{
+    struct conf_test t;
+    aar_surface s;
+    uint32_t pal[256];
+    uint32_t i;
+    uint32_t count = 0, errors = 0;
+    int granted;
+    int got;
+    int rc;
+
+    if (skip_no_peer("C-DISPLAY.38"))
+        return;
+    conf_begin(&t, "C-DISPLAY.38");
+    rc = aar_display_open(64, 64, AAR_FMT_CLUT8, AAR_DISPLAY_VSYNC, &s);
+    if (rc == AAR_OK) {
+        conf_check(&t, (s.caps & AAR_DISPCAP_PALETTE_SYNC) == 0u,
+                   "AAR_DISPCAP_PALETTE_SYNC was granted without AAR_DISPLAY_PALETTE_SYNC");
+        close_s(&t, &s);
+    }
+    rc = aar_display_open(64, 64, AAR_FMT_CLUT8, AAR_DISPLAY_VSYNC | AAR_DISPLAY_PALETTE_SYNC, &s);
+    if (rc != AAR_OK) {
+        if (rc != AAR_E_NOSYS && rc != AAR_E_INVAL && conf_fail_first(&t))
+            cmio_why_rc(&t, "display_open CLUT8 with AAR_DISPLAY_PALETTE_SYNC", rc);
+        conf_buf_str(&t.note, "CLUT8 is not offered (refused with ");
+        conf_buf_i64(&t.note, rc);
+        conf_buf_str(&t.note, ")");
+        conf_end(&t);
+        return;
+    }
+    if (!(s.caps & AAR_DISPCAP_CLUT8)) {
+        conf_check(&t, (s.caps & AAR_DISPCAP_PALETTE_SYNC) == 0u,
+                   "AAR_DISPCAP_PALETTE_SYNC was granted without AAR_DISPCAP_CLUT8");
+        conf_buf_str(&t.note, "a CLUT8 surface without AAR_DISPCAP_CLUT8: no palette promised");
+        close_s(&t, &s);
+        conf_end(&t);
+        return;
+    }
+    granted = (s.caps & AAR_DISPCAP_PALETTE_SYNC) != 0u;
+    for (i = 0; i < 256u; i++)
+        pal[i] = cd_pal(i);
+    rc = aar_display_set_palette(s.id, 0, 256, pal);
+    conf_check(&t, rc == AAR_OK, "set_palette of the first palette did not return AAR_OK");
+    rc = aar_display_flip(s.id);
+    conf_check(&t, rc == AAR_OK, "the flip after the first palette did not return AAR_OK");
+    got = ask_palette(0u, &count, &errors);
+    why_palette(&t, got, "after the first flip", errors);
+    /* The second palette in two calls, then a pause in which a client without the cap has
+     * time to apply it. */
+    for (i = 0; i < 256u; i++)
+        pal[i] = cd_pal2(i);
+    rc = aar_display_set_palette(s.id, 0, 128, pal);
+    conf_check(&t, rc == AAR_OK, "set_palette of entries 0 to 127 did not return AAR_OK");
+    rc = aar_display_set_palette(s.id, 128, 128, pal + 128);
+    conf_check(&t, rc == AAR_OK, "set_palette of entries 128 to 255 did not return AAR_OK");
+    aar_sleep_us(200000u);
+    if (granted) {
+        got = ask_palette(0u, &count, &errors);
+        if (got != 1 && conf_fail_first(&t))
+            conf_buf_str(&t.why, got < 0 ? "no answer from the runner before the second flip"
+                                         : "with AAR_DISPCAP_PALETTE_SYNC the second palette reached "
+                                           "the client before the flip");
+    }
+    rc = aar_display_flip(s.id);
+    conf_check(&t, rc == AAR_OK, "the flip after the second palette did not return AAR_OK");
+    got = ask_palette(1u, &count, &errors);
+    why_palette(&t, got, "after the second flip", errors);
+    close_s(&t, &s);
+    conf_buf_str(&t.note, granted ? "AAR_DISPCAP_PALETTE_SYNC granted: the palette was held until the flip"
+                                  : "AAR_DISPCAP_PALETTE_SYNC not granted: the palette reached the client "
+                                    "before the flip completed");
+    conf_end(&t);
+}
+
 /* C-DISPLAY.16 */
 static void test_palette_refused(void)
 {
@@ -1646,6 +1750,53 @@ done:
     return t.failed;
 }
 
+/* Variant palette-sync (C-DISPLAY.39, INTERACTIVE only): four bars whose pixels switch between
+ * two sets of palette indices every frame, with the palette changed before each flip so that
+ * the indices of the coming frame have the bar colours and the others are black. With
+ * AAR_DISPCAP_PALETTE_SYNC the bars stay steady; a palette shown a frame early or late
+ * shows black. The app tells the runner whether the cap was granted ("PSNC" or "PSNO"). */
+static void variant_palette_sync(int argc, char **argv)
+{
+    static const uint32_t bars[4] = { 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00FFFFFFu };
+    aar_surface s;
+    uint32_t pal[8];
+    uint64_t start;
+    uint32_t frame;
+    uint32_t x;
+    uint32_t y;
+    uint32_t k;
+    uint8_t m[AAR_MSG_BYTES];
+
+    if (!conf_arg(argc, argv, "conf:show"))
+        return;
+    if (aar_display_open(320, 240, AAR_FMT_CLUT8, AAR_DISPLAY_VSYNC | AAR_DISPLAY_PALETTE_SYNC, &s) !=
+            AAR_OK || !s.back)
+        return;
+    cm_keyword(m, (s.caps & AAR_DISPCAP_PALETTE_SYNC) ? "PSNC" : "PSNO", 0, 0, 0);
+    (void)cmio_send(m, 1000000u);
+    start = aar_time_us();
+    for (frame = 0; aar_time_us() - start < 8000000u && !aar_should_stop(); frame++) {
+        uint32_t base = (frame & 1u) ? 5u : 1u;
+        uint8_t *p = (uint8_t *)s.back;
+
+        for (y = 0; y < 240u; y++) {
+            for (x = 0; x < 320u; x++)
+                p[y * s.pitch + x] = (uint8_t)(base + x / 80u);
+        }
+        for (k = 0; k < 4u; k++) {
+            pal[k] = (frame & 1u) ? 0u : bars[k];         /* indices 1 to 4 */
+            pal[4u + k] = (frame & 1u) ? bars[k] : 0u;    /* indices 5 to 8 */
+        }
+        (void)aar_display_set_palette(s.id, 1u, 8u, pal);
+        (void)aar_display_flip(s.id);
+        (void)aar_display_refresh(&s);
+        if (!s.back)
+            break;
+        aar_sleep_us(20000u);
+    }
+    (void)aar_display_close(s.id);
+}
+
 /* Variant picture (C-DISPLAY.17, INTERACTIVE only): four colours on the screen. */
 static void variant_picture(int argc, char **argv)
 {
@@ -1696,6 +1847,10 @@ int aar_main(int argc, char **argv)
         variant_resize(argc, argv);
         return conf_finish("C-DISPLAY");
     }
+    if (variant && cmio_streq(variant, "palette-sync")) {
+        variant_palette_sync(argc, argv);
+        return conf_finish("C-DISPLAY");
+    }
     if (variant && cmio_streq(variant, "picture")) {
         variant_picture(argc, argv);
         return conf_finish("C-DISPLAY");
@@ -1716,6 +1871,7 @@ int aar_main(int argc, char **argv)
     test_pitch();
     test_palette();
     test_palette_refused();
+    test_palette_sync();
     test_last_present();
     test_menu_fallback();
     if (!have_peer) {
