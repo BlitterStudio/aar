@@ -117,6 +117,8 @@ struct refplat_state {
     uint32_t bad_magic;           /* a claim whose control block has no magic */
     uint32_t chunk_max;           /* the most a chunk may carry (0: REFPLAT_CHUNK_MAX); more than that overruns the staging area, so a test that raises it expects the caller to cap */
     struct aar_plat_info info;    /* the constants; a test may change them */
+    uint32_t api_minor;           /* the minor `query` reports (0: the library's, as the
+                                   * reference platform implements the library's table) */
     uint32_t fail_map_token;      /* a map of this token answers AAR_E_NOMEM (0: none) */
     uint32_t profile_max_hz;      /* the most the profiler grants; 0: the platform has none */
     uint32_t profile_ring_bytes;  /* the profile ring, a power of two up to 4096 (0: 512) */

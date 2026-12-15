@@ -85,6 +85,9 @@ struct aar_plat_query {
     uint32_t groups;             /* AAR_GROUP_* available now (ORed with info.groups) */
     uint32_t queue_depth;        /* entries per queue of a new claim */
     uint32_t platform[8];        /* AARInfo.platform, as platform_id defines it */
+    uint32_t api_minor;          /* the API minor the runtime implements; 0: the
+                                  * library's AAR_API_MINOR. AARInfo.api_minor is
+                                  * the smaller of the two */
 };
 
 /* ---- A claim ------------------------------------------------------------------ */

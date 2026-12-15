@@ -229,7 +229,7 @@ limit or does not report it.
 |---|---|---|
 | 0 | `size` | sizeof, set by the caller |
 | 4 | `api_major` | the API major the platform implements |
-| 8 | `api_minor` | the API minor |
+| 8 | `api_minor` | the API minor the platform's runtime implements (spec 3.6), at most the library's `AAR_API_MINOR` |
 | 12 | `platform_id` | `AAR_PLATFORM_*` |
 | 16 | `profiles` | mask of `AAR_PROFILEF_*` |
 | 20 | `groups` | `AAR_GROUP_*` the platform provides |
@@ -254,8 +254,12 @@ limit or does not report it.
 
 What the probe reports on success (48 bytes). Compare the note's `profile`,
 API version and required groups with the platform's `AARInfo`. The probe
-checks API compatibility against the library, not the platform. On failure
-it leaves the caller's structure unchanged; do not use it as probe output.
+checks API compatibility against the library, not the platform. A runtime can
+implement an older minor than the library: an image whose `api_minor_required`
+is above `AARInfo.api_minor` passes the probe, and its load fails with
+`AAR_E_VERSION`. Comparing the two refuses it before anything is claimed, as
+aar-run does. On failure the probe leaves the caller's structure unchanged; do
+not use it as probe output.
 
 | Offset | Field | Meaning |
 |---|---|---|

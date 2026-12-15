@@ -158,6 +158,7 @@ static int op_query(struct aar_plat *p, struct aar_plat_query *q)
 {
     q->groups = 0u;
     q->queue_depth = REFPLAT_DEPTH;
+    q->api_minor = refplat.api_minor;
     if (p->info->platform_id != AAR_PLATFORM_ZZ9000)
         return AAR_OK;
     q->platform[AAR_ZZ9000_INFO_RECORDS_FREE] = refplat.max_claims - live_count();

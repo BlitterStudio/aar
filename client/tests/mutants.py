@@ -76,6 +76,12 @@ mutant("revoke-not-noticed", "revoke", CORE,
        ("    if (rc == AAR_E_STALE)\n        revoke(h);", "    if (rc == AAR_E_STALE)\n        (void)0;"))
 mutant("revoked-claim-not-released", "revoke", CORE,
        ("    if (h->claim.handle != 0u) {\n        if (h->started", "    if (h->claim.handle != 0u && !h->revoked) {\n        if (h->started"))
+mutant("query-ignores-the-runtime-minor", "query", CORE,
+       ("local.api_minor = q.api_minor && q.api_minor < AAR_API_MINOR ? q.api_minor : AAR_API_MINOR;",
+        "local.api_minor = AAR_API_MINOR;"))
+mutant("query-raises-to-the-runtime-minor", "query", CORE,
+       ("local.api_minor = q.api_minor && q.api_minor < AAR_API_MINOR ? q.api_minor : AAR_API_MINOR;",
+        "local.api_minor = q.api_minor ? q.api_minor : AAR_API_MINOR;"))
 # ---- core: reap ------------------------------------------------------------------
 mutant("tombstone-freed-too-early", "reap", CORE,
        ("owner_look(&memo, owner_state, user, &h->owner) == AAR_OWNER_ABSENT) {\n                gone = h;",
