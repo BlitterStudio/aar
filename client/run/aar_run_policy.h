@@ -772,7 +772,7 @@ aar_run_probe_check(int probe_rc, const AARImageInfo *img,
 static inline void aar_run_group_names(char *buf, size_t size, uint32_t mask)
 {
     static const char *const names[] = {"display", "input", "audio", "gl",
-                                        "services", "net"};
+                                        "services", "net", "codegen", "block"};
     uint32_t known = 0;
     size_t n = 0;
     unsigned i;

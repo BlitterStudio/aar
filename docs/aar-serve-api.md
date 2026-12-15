@@ -58,7 +58,7 @@ structure is size-first and grows at the end only.
 | `console_in`, `console_out` | the streams of the console; 0: `Input()` and `Output()`, each default independent of the other (an output stream alone leaves reads on `Input()`). A stream the caller gives is the caller's to close |
 | `console_spec` | the loop opens this console on first use when no `console_out` handle was supplied, for example `CON:0/0/640/160/aar-run/CLOSE/WAIT`. With `console_in` 0, the new window is also the input. NULL: use the configured streams or the defaults above. I/O fails with `AAR_E_IO` if the needed stream is unavailable |
 | `audio_route` | `AAR_AUDIO_ROUTE_PLATFORM` or `AAR_AUDIO_ROUTE_AHI`: what this loop serves; it must equal the `AAR_TAG_AUDIO_ROUTE` the handle was given |
-| `groups` | `AAR_GROUP_*` to serve; display, audio and network ops of a group not in the mask complete with `AAR_E_NOSYS`. 0: every group |
+| `groups` | `AAR_GROUP_*` to serve; display, audio and network ops of a group not in the mask complete with `AAR_E_NOSYS`. 0: every group. `AAR_GROUP_CODEGEN` and `AAR_GROUP_BLOCK` are accepted and change nothing: the runtime serves them alone, with no op to the client |
 | `joy_ports` | bit 0 port 0, bit 1 port 1; default `AAR_SERVE_DEFAULT_JOY_PORTS` (port 1 only). These ports are read from `JOYxDAT` and the CIA: the axes and one fire button |
 | `cd32_ports` | bit 0 port 0, bit 1 port 1: read these ports with `lowlevel.library` `ReadJoyPort`, which reports the seven buttons of a CD32 pad. A port named here is polled whether or not `joy_ports` names it. Opt-in, because `ReadJoyPort` drives the port pins to sense the controller. `aar_serve_create` answers `AAR_E_NOSYS` when `lowlevel.library` does not open. Default 0 |
 | `poll_us` | the heartbeat of the timer in microseconds; 0: none. Without a heartbeat the loop still wakes for what waits on time: a stop that was asked or a stop event that found the queue full (10 ms), the joysticks of the input window (20 ms), completions waiting for room in the completion queue (1 ms), a claim that is revoked without a signal (250 ms), and the timeout of a waiting `DISPLAY_VBLANK`. Waiting sockets wake at least every 2 ms even without a heartbeat. Default `AAR_SERVE_DEFAULT_POLL_US` |
@@ -160,8 +160,10 @@ replacement table. The table decides the mode:
 
 An `open` that gives no front token or pitch has opened nothing: the result is
 `AAR_E_IO` and `close` is called. A negative result is the table's own failure.
-With `load_rgb32` NULL, palette requests complete with `AAR_E_NOSYS`. `close` is
-called at `DISPLAY_CLOSE` and at `aar_serve_destroy`.
+With `load_rgb32` NULL, palette requests complete with `AAR_E_NOSYS`. A table
+with `load_rgb32` can be granted `AAR_DISPCAP_PALETTE_SYNC` (see "Palette changes
+with the next frame" below). `close` is called at `DISPLAY_CLOSE` and at
+`aar_serve_destroy`.
 
 Seven more members serve the ops of API 0.6, all optional. `present` is called
 after each flip of a one buffer display (the built-in table draws its window or
@@ -378,6 +380,35 @@ device) reads as released. `ReadJoyPort` senses the controller by driving the
 port pins, which is why it is not the default: an earlier launcher that used it
 left the left mouse button repeating and releasing on its own after it had
 exited. The window must have the focus for either kind of reading.
+
+## Palette changes with the next frame
+
+API 0.7 adds the display flag `AAR_DISPLAY_PALETTE_SYNC`. The loop grants
+`AAR_DISPCAP_PALETTE_SYNC` in the `DISPLAY_OPEN` reply when the app asked for it,
+the surface is CLUT8 and the display table has `load_rgb32`. This holds for the
+built-in table and for a replacement table alike, because the loop does the
+holding.
+
+With the cap, a `DISPLAY_PALETTE` request is checked as before and then
+completes at once with `AAR_OK`, so the app does not wait for a frame. Its
+colours are held. The next `DISPLAY_FLIP` loads them with `load_rgb32` just
+before it shows its frame: before `change_buffer` on two screen buffers, before
+`pan` on a panned screen, before `present` on one buffer. Several requests
+between two flips go with the same frame. A later colour of an entry replaces
+an earlier one, and the loop loads the entries that were set, one
+`load_rgb32` table per run of consecutive entries, so the palette ends as the
+requests left it in call order. A flip that arrives while an earlier one waits
+for its `change_buffer` to show takes the colours held up to its own request;
+colours that come after it wait for the flip after it. A flip that is refused
+(another display, `AAR_E_BUSY`) loads nothing. `DISPLAY_CLOSE` drops the
+colours still held. Without the cap, a palette request loads its colours when
+the loop handles it, as in API 0.6.
+
+The runtime sends every palette change made before a flip call ahead of that
+flip's request, so the order the loop sees is the app's order. A platform that
+completes flips itself, without sending them to the client, also has to keep
+the held colours from waiting forever, for example by not passing the flag to
+the client.
 
 ## Files, time, locale, environment and clipboard
 

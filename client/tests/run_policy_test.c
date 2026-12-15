@@ -1026,7 +1026,7 @@ static void test_group_names(void)
     aar_run_group_names(text, sizeof(text), AAR_GROUP_DISPLAY);
     assert(strcmp(text, "display") == 0);
     aar_run_group_names(text, sizeof(text), AAR_GROUPS_DEFINED);
-    assert(strcmp(text, "display, input, audio, gl, services, net") == 0);
+    assert(strcmp(text, "display, input, audio, gl, services, net, codegen, block") == 0);
     aar_run_group_names(text, sizeof(text), AAR_GROUP_INPUT | 0x100u);
     assert(strcmp(text, "input, 0x100") == 0);
     aar_run_group_names(text, sizeof(text), 0u);

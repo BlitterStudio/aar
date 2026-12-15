@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# aar.library client API (0.6)
+# aar.library client API (0.7)
 
 This is the reference for programs that run AAR apps from the Amiga side: a
 launcher, a test tool, a debugger. An app (the ARM side) uses
@@ -38,6 +38,11 @@ The request ops `AAR_OP_*`, the argument and result indexes `AAR_A_*` and
 `AAR_GROUP_NET` in `AARInfo.groups` describes runtime support. Network
 permission is set by the client. Clients using `aar_serve` can opt in with
 `AAR_SERVEF_NET`; see the [serving loop's network policy](aar-serve-api.md#network).
+
+`AARInfo.groups` may also carry `AAR_GROUP_CODEGEN` and `AAR_GROUP_BLOCK` (API
+0.7): the runtime gives its apps code regions and block stores. The runtime
+serves both alone: no request of either group reaches the client. The library
+takes the bits from the platform, like the other groups.
 
 ## Using the library
 

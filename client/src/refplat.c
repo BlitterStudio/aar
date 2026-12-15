@@ -20,8 +20,11 @@ static const struct aar_plat_info info_default = {
     sizeof(struct aar_plat_info),
     AAR_PLATFORM_ZZ9000,
     AAR_PROFILEF_A32 | AAR_PROFILEF_A64,
-    /* The fixture posts raw service requests for every group, including NET. */
-    AAR_GROUPS_DEFINED,
+    /* The fixture posts raw service requests for every group the client takes
+     * part in, including NET. CODEGEN and BLOCK are served by a runtime alone,
+     * and this reference platform has neither. */
+    AAR_GROUP_DISPLAY | AAR_GROUP_INPUT | AAR_GROUP_AUDIO | AAR_GROUP_GL |
+        AAR_GROUP_SERVICES | AAR_GROUP_NET,
     0u,                 /* flags */
     0u,                 /* max_apps: limited by resources */
     0x01000000u,        /* max_image_bytes */
