@@ -96,18 +96,30 @@ static int lower(int c)
     return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
 }
 
-static int same_name(const char *a, const char *b)
+/* Compares without regard to ASCII case. */
+static int fold_cmp(const char *a, const char *b)
 {
     while (*a && lower((unsigned char)*a) == lower((unsigned char)*b)) {
         a++;
         b++;
     }
-    return *a == 0 && *b == 0;
+    return lower((unsigned char)*a) - lower((unsigned char)*b);
 }
 
+static int same_name(const char *a, const char *b)
+{
+    return fold_cmp(a, b) == 0;
+}
+
+/* By folded name, so that case twins are neighbours, then in byte order, so
+ * that the first of them is the one that stays. */
 static int store_order(const void *a, const void *b)
 {
-    return strcmp(((const struct store *)a)->name, ((const struct store *)b)->name);
+    const char *x = ((const struct store *)a)->name;
+    const char *y = ((const struct store *)b)->name;
+    int c = fold_cmp(x, y);
+
+    return c ? c : strcmp(x, y);
 }
 
 static int store_path(const char *name, char *out)

@@ -53,9 +53,11 @@ static uint8_t back[(HOST_BLOCK_MAX_SECTORS + 1u) * HOST_BLOCK_SECTOR];
 
 static const char *const files[] = {
     "Disk.img", "ro.img", "odd.img", "empty.img", ".hidden.img",
-    "bad name.img", LONG64,
+    "bad name.img", LONG64, "A.img", "B.img",
 #ifndef _WIN32
-    "disk.img", /* a case twin, only where the file system tells them apart */
+    /* Case twins, only where the file system tells them apart. In byte order
+     * B.img falls between A.img and a.img. */
+    "disk.img", "a.img",
 #endif
 };
 
@@ -107,8 +109,11 @@ static void setup(void)
     make_file(".hidden.img", HOST_BLOCK_SECTOR);
     make_file("bad name.img", HOST_BLOCK_SECTOR);
     make_file(LONG64, HOST_BLOCK_SECTOR);
+    make_file("A.img", HOST_BLOCK_SECTOR);
+    make_file("B.img", HOST_BLOCK_SECTOR);
 #ifndef _WIN32
     make_file("disk.img", 2u * HOST_BLOCK_SECTOR);
+    make_file("a.img", 2u * HOST_BLOCK_SECTOR);
 #endif
     path_of("sub.img", path, sizeof path);
     CHECK(make_dir(path) == 0);
@@ -132,23 +137,34 @@ static void test_list(void)
     aar_block_info out[8];
     const aar_block_info *d;
     const aar_block_info *r;
+    const aar_block_info *a;
+    aar_block_info info;
     uint32_t n = 99u;
-    uint32_t i;
+    uint32_t i, j;
 
     CHECK_RC(api.block_list(out, 8u, 0), AAR_E_INVAL);
     CHECK_RC(api.block_list(0, 1u, &n), AAR_E_INVAL);
     CHECK_RC(api.block_list(0, 0u, &n), AAR_E_NOSPC);
-    CHECK(n == 2u);
+    CHECK(n == 4u);
     n = 0u;
     memset(out, 0xaa, sizeof out);
     CHECK_RC(api.block_list(out, 1u, &n), AAR_E_NOSPC);
-    CHECK(n == 2u && out[1].sector_size == 0xaaaaaaaau);
+    CHECK(n == 4u && out[1].sector_size == 0xaaaaaaaau);
     memset(out, 0xaa, sizeof out);
     CHECK_RC(api.block_list(out, 8u, &n), AAR_OK);
-    CHECK(n == 2u);
+    CHECK(n == 4u);
     d = find(out, n, "Disk.img");
     r = find(out, n, "ro.img");
-    CHECK(d && r);
+    a = find(out, n, "A.img");
+    CHECK(d && r && a && find(out, n, "B.img"));
+    /* No two listed names are case twins, and open picks the listed one. */
+    for (i = 0; i < n; i++)
+        for (j = i + 1u; j < n; j++)
+            CHECK(!same_name(out[i].name, out[j].name));
+    CHECK(a->sector_count == 1u);
+    i = (uint32_t)api.block_open("a.img", AAR_BLOCK_READ, &info);
+    CHECK((int)i >= 0 && strcmp(info.name, "A.img") == 0 && info.sector_count == 1u);
+    CHECK_RC(api.block_close((int)i), AAR_OK);
     CHECK(d->sector_count == 512u && d->sector_size == 512u && d->flags == 0u &&
           d->max_sectors >= AAR_MIN_BLOCK_SECTORS);
     CHECK(r->sector_count == 8u && r->flags == AAR_BLOCKF_READONLY);
