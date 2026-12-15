@@ -430,6 +430,33 @@ static int test_display(void)
     if (aar_display_set_palette(s.id, 0u, 1u, &rgb) != AAR_E_INVAL)
         return fail(86, "palette on a non-CLUT8 surface");
     aar_display_close(s.id);
+
+    /* resize frees the buffers, so its result must not lie in one. */
+    if (aar_display_open(64u, 48u, AAR_FMT_RGB565,
+                         AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE, &s) != AAR_OK ||
+        (s.caps & AAR_DISPCAP_RESIZE) == 0u)
+        return fail(88, "resizable open");
+    {
+        uint8_t *back = (uint8_t *)s.back;
+        aar_surface *in_back =
+            (aar_surface *)(void *)(back + s.pitch * s.height - sizeof s);
+        aar_surface *in_front = (aar_surface *)(void *)((uint8_t *)s.front + 8);
+        aar_display_info di;
+
+        memset(in_back, 0x77, sizeof s);
+        if (aar_display_resize(s.id, 32u, 24u, in_back) != AAR_E_INVAL ||
+            aar_display_resize(s.id, 32u, 24u, in_front) != AAR_E_INVAL)
+            return fail(89, "resize wrote into a display buffer");
+        if (back[s.pitch * s.height - 1u] != 0x77u)
+            return fail(90, "a refused resize changed the buffer");
+        di.size = (uint32_t)sizeof di;
+        if (aar_display_get_info(s.id, &di) != AAR_OK || di.width != 64u ||
+            di.height != 48u)
+            return fail(91, "a refused resize changed the surface");
+        if (aar_display_resize(s.id, 32u, 24u, &t) != AAR_OK || t.width != 32u)
+            return fail(92, "resize");
+    }
+    aar_display_close(s.id);
     return 0;
 }
 
@@ -892,6 +919,15 @@ static int test_codegen(void)
     if (api->code_alloc(1u, AAR_CODE_DUAL, &r2) != AAR_OK ||
         api->code_alloc(1u, AAR_CODE_DUAL, &r3) != AAR_OK)
         return fail(247, "more regions");
+    {
+        aar_code_region *inside =
+            (aar_code_region *)(void *)((uint8_t *)r2.rw + 64);
+
+        memcpy(inside, &r2, sizeof r2);
+        if (api->code_free(inside) != AAR_E_INVAL ||
+            api->code_sync_all(&r2) != AAR_OK)
+            return fail(250, "code_free took a region struct inside its region");
+    }
     old = r;
     if (api->code_free(&r) != AAR_OK || r.rx || r.bytes ||
         api->code_free(&old) != AAR_E_INVAL || api->code_free(&r) != AAR_E_INVAL)

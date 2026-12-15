@@ -904,6 +904,22 @@ static int api_display_modes(aar_display_mode *out, uint32_t max,
     return count > max ? AAR_E_NOSPC : AAR_OK;
 }
 
+/* 1 when any byte of [p, p + n) lies in one of the surface's buffers. */
+static int in_buffers(const void *p, size_t n)
+{
+    uintptr_t a = (uintptr_t)p;
+    uintptr_t size = (uintptr_t)disp.pitch * disp.h;
+    int i;
+
+    for (i = 0; i < disp.nbuf; i++) {
+        uintptr_t base = (uintptr_t)disp.buf[i];
+
+        if (base && a < base + size && base < a + n)
+            return 1;
+    }
+    return 0;
+}
+
 static int api_display_resize(uint32_t id, uint32_t w, uint32_t h,
                               aar_surface *out)
 {
@@ -918,6 +934,9 @@ static int api_display_resize(uint32_t id, uint32_t w, uint32_t h,
     if (host_stop_requested())
         return AAR_E_IO;
     if (!valid_id(id) || !out)
+        return AAR_E_INVAL;
+    /* The buffers are freed below, so *out must not lie in one of them. */
+    if (in_buffers(out, sizeof *out))
         return AAR_E_INVAL;
     if (!(disp.caps & AAR_DISPCAP_RESIZE))
         return AAR_E_NOSYS;

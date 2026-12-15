@@ -190,6 +190,37 @@ static void test_quota(void)
     CHECK_RC(api.code_free(&extra), AAR_OK);
 }
 
+/* A region struct that lies in the region it names is refused, and the
+ * region stays: freeing it would unmap the struct before zeroing it. */
+static void test_region_inside(void)
+{
+    aar_code_region r;
+    aar_code_region *in_rw;
+    aar_code_region *in_rx;
+
+    CHECK_RC(api.code_alloc(1u, AAR_CODE_DUAL, &r), AAR_OK);
+    in_rw = (aar_code_region *)(void *)((uint8_t *)r.rw + 128);
+    in_rx = (aar_code_region *)(void *)((uint8_t *)r.rx + 128);
+    memcpy(in_rw, &r, sizeof r);
+    CHECK_RC(api.code_free(in_rw), AAR_E_INVAL);
+    CHECK_RC(api.code_free(in_rx), AAR_E_INVAL);
+    in_rw = (aar_code_region *)(void *)((uint8_t *)r.rw + r.bytes - sizeof r);
+    memcpy(in_rw, &r, sizeof r);
+    CHECK_RC(api.code_free(in_rw), AAR_E_INVAL);
+    CHECK(memcmp(in_rw, &r, sizeof r) == 0);
+    CHECK(host_code_used() == r.bytes);
+    CHECK_RC(api.code_sync_all(&r), AAR_OK);
+    CHECK_RC(api.code_free(&r), AAR_OK);
+
+    if (api.code_alloc(1u, AAR_CODE_RWX, &r) == AAR_OK) {
+        in_rw = (aar_code_region *)(void *)((uint8_t *)r.rw + 64);
+        memcpy(in_rw, &r, sizeof r);
+        CHECK_RC(api.code_free(in_rw), AAR_E_INVAL);
+        CHECK_RC(api.code_free(&r), AAR_OK);
+    }
+    CHECK(host_code_used() == 0u);
+}
+
 /* The end of the run frees what the app left. */
 static void test_shutdown(void)
 {
@@ -223,6 +254,7 @@ int main(void)
     test_rwx();
     test_bad_arguments();
     test_quota();
+    test_region_inside();
     test_shutdown();
     host_memory_shutdown();
     puts("codegen_unit: ok");

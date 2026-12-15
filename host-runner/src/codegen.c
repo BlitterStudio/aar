@@ -360,11 +360,24 @@ static int api_code_sync_all(const aar_code_region *region)
     return AAR_OK;
 }
 
+/* 1 when any byte of [p, p + n) lies in [base, base + bytes). */
+static int overlaps(const void *p, size_t n, const uint8_t *base, uint64_t bytes)
+{
+    uintptr_t a = (uintptr_t)p;
+    uintptr_t b = (uintptr_t)base;
+
+    return a < b + bytes && b < a + n;
+}
+
 static int api_code_free(aar_code_region *region)
 {
     struct code_slot *s = region ? slot_at_base(region->rx) : 0;
 
     if (!s)
+        return AAR_E_INVAL;
+    /* *region is zeroed after the unmap, so it must not lie in the region. */
+    if (overlaps(region, sizeof *region, s->rw, s->bytes) ||
+        overlaps(region, sizeof *region, s->rx, s->bytes))
         return AAR_E_INVAL;
     release_slot(s);
     memset(region, 0, sizeof *region);
