@@ -20,7 +20,10 @@ compatibility context (see [GL](#gl)). Otherwise `gl_bind`, `gl_swap` and
 `gl_unbind` are NULL, `aar_gl_bind` returns NULL, and the `gl*` wrappers do
 nothing. Unavailable services return `AAR_E_NOSYS` (see [Services](#services)).
 Network calls return `AAR_E_ACCES` until you enable them with `--net`
-(see [Network](#network)).
+(see [Network](#network)). It adds `AAR_GROUP_CODEGEN` when the host can map
+code regions (see [Code generation](#code-generation)) and `AAR_GROUP_BLOCK`
+with `--block-dir` (see [Block storage](#block-storage)); without them their
+slots are NULL.
 
 For a game, use this runner to exercise the frame loop, input mappings,
 PCM generation and GL code. Check pacing, controller ports and rendered
@@ -73,7 +76,10 @@ skip. Set `AAR_TEST_REQUIRE_GL=1` to make that a failure.
 CTest registers a payload when both `conformance/payloads/conf_<area>.host`
 and the matching C source exist. The test runs with `--headless`. Add a
 `Runner options: <options>` line to the marker to supply more runner
-options. For example, `conf_net.host` adds `--net`.
+options. For example, `conf_net.host` adds `--net`. A marker cannot make
+block stores, so `conf_block` runs without them and skips its store tests;
+`conf_block_stores` runs it again with a `--block-dir` of two stores it
+creates and the app argument `conf:block=rw.img,ro.img`.
 
 ## Run
 
@@ -101,6 +107,7 @@ runner options, or after `--`, are the app's arguments.
 | `--headless` | No visible window. SDL's dummy audio driver, and the offscreen video driver when GL is wanted (see "GL"), else the dummy video driver. |
 | `--no-gl` | Leave the GL group out, as on a host without GL. |
 | `--net` | Allow the network calls. Without it every `aar_net_*` call returns `AAR_E_ACCES`. |
+| `--block-dir DIR` | Offer the block group, with the files of `DIR` as block stores (see [Block storage](#block-storage)). The runner exits with code 10 when it cannot read `DIR`. |
 | `--no-async-files` | Take a ticket for `aar_file_read_async` and `aar_file_write_async` and complete it with `AAR_E_NOSYS`, as a client without nonblocking file I/O does. Use it to test an app's synchronous fallback. |
 | `--frames N` | Set the stop flag after N presented frames. |
 | `--input FILE` | Scripted input events, injected before `aar_main`. |
@@ -260,7 +267,12 @@ mapping, and check Amiga keyboard and mouse behavior there as well.
 4 KiB shared granule, `msg_capacity` 63, a 1 ms sleep granule, a stall limit
 of 10000 ms (the minimum, though the runner has no watchdog), a stop grace of
 0 (the runner never forces a stop), no CPU features, a shared limit of 16 MiB
-and 16 files and 16 sockets. `aar_ext` returns NULL for every extension.
+and 16 files and 16 sockets. With the code generation group `code_limit` is
+8 MiB, the private limit, and `code_used` counts the live code regions.
+`time_resolution_ns` is the tick of SDL's performance counter (1 on Linux,
+where it counts nanoseconds; 100 on a Windows host with a 10 MHz counter),
+`time_call_ns` is 0 because the runner does not measure it, and `app_cores`
+is 1. `aar_ext` returns NULL for every extension.
 
 ### Time
 
@@ -296,7 +308,17 @@ and `aar_display_vsync` without a display are `AAR_E_INVAL`.
 The host shows the surface in an SDL window, so `AAR_DISPLAY_WINDOW` is
 granted whenever it is asked for. The other flags of API 0.6 are granted as
 asked, except that `AAR_DISPLAY_RESIZABLE` needs `AAR_DISPLAY_WINDOW`. A flag
-bit above `AAR_DISPLAY_SCALE` is `AAR_E_INVAL`.
+bit above `AAR_DISPLAY_PALETTE_SYNC` is `AAR_E_INVAL`.
+
+`AAR_DISPLAY_PALETTE_SYNC` is granted (`AAR_DISPCAP_PALETTE_SYNC`) when asked
+for. The runner then keeps `aar_display_set_palette` changes until the next
+flip or present and converts that frame, and the frames after it, with them.
+After an async flip, a change belongs to the flip after it, even while the
+first frame is still pending. In latest mode a frame that replaces a pending
+one also takes that frame's changes. Without the flag a change applies to the
+next frame the runner converts, which can be a frame flipped before the
+change. Tests can read the palette that converts shown frames with
+`aar_host_display_palette` from `aar_host.h`.
 
 The SDL window has no native Amiga menu strip. `aar_display_set_menu`
 returns `AAR_E_NOSYS`, and the input script cannot generate `AAR_EV_MENU`.
@@ -659,7 +681,58 @@ reports the commit, that limit, and the uncommitted remainder as `pool_free`.
 `AAR_EV_LOW_MEMORY`. The event is queued when the free pool falls below
 1 MiB (low-water mark), and again only after it has risen above 2 MiB
 (high-water mark). An app that grows the heap until `AAR_E_NOMEM` gets one
-event; the input script can also enqueue one.
+event; the input script can also enqueue one. Code regions count against the
+same 8 MiB and in `committed`, so heap and code together cannot pass it.
+
+### Code generation
+
+The runner sets `AAR_GROUP_CODEGEN` when, at start, it can map a test region
+twice, once writable and once executable, and read back through the second
+view what it wrote through the first. The host OS decides:
+
+| Host | `AAR_CODE_DUAL` | `AAR_CODE_RWX` |
+| --- | --- | --- |
+| Linux | `memfd_create`, mapped twice with `mmap` | one `mmap` with write and execute |
+| BSD | `shm_open`, mapped twice with `mmap` | one `mmap` with write and execute |
+| macOS | `mach_vm_remap` of a writable allocation, then `mprotect` to read and execute | x86-64: one `mmap`; arm64: `AAR_E_NOSYS` |
+| Windows | one section from `CreateFileMapping`, two `MapViewOfFile` views | `VirtualAlloc` with `PAGE_EXECUTE_READWRITE` |
+
+A host whose policy refuses such mappings (an SELinux rule against executable
+shared memory, or arbitrary code guard on Windows) runs without the group. An
+`AAR_CODE_RWX` mapping the host refuses is `AAR_E_NOSYS`; macOS on arm64
+allows writable code only with `MAP_JIT`, which the API does not use. The
+macOS paths have not been run in CI.
+
+Regions are whole 1 MiB granules, zeroed, at most eight, and charged to the
+private limit. `aar_code_sync` is `__builtin___clear_cache` on the range
+(`FlushInstructionCache` on Windows), which does nothing on x86 and cleans and
+invalidates by address on Arm. The runner unmaps the regions an app leaves
+when it exits. A fault in generated code ends the process, as any fault does
+here.
+
+### Block storage
+
+`--block-dir DIR` sets `AAR_GROUP_BLOCK`. A store is a regular file in `DIR`
+whose name follows the store name rules (1 to 63 bytes of `A` to `Z`, `a` to
+`z`, `0` to `9`, `.`, `_` and `-`, not starting with `.`) and whose size is a
+nonzero multiple of 512 bytes. The store has the file's name and size; the
+runner lists no other file and opens nothing outside `DIR`. Names match
+without regard to ASCII case. Where two files differ only in case, the first
+in byte order is the store and the other is not listed. A store is
+`AAR_BLOCKF_READONLY` when its file has no owner write permission (the
+read-only attribute on Windows) or the runner cannot write it. To make a
+store, create a file of the size you want, for example
+`truncate -s 64M disk.img`, and `chmod a-w` it to make it read-only.
+
+Sectors are 512 bytes, and one read or write moves at most 256. An app can
+have 8 stores open, with ids 0 to 7. A write open excludes any other open of
+the store by this runner; readers share. Another process can still change the
+file. `aar_block_flush` is `fsync` (`FlushFileBuffers` on Windows), and the
+runner flushes and closes every store the app leaves open when it exits.
+
+The async calls move the sectors before they return, so `aar_block_collect`
+never returns `AAR_E_BUSY`. The ticket still counts as pending until it is
+collected, so a second submission before that is `AAR_E_BUSY`.
 
 ### Services
 

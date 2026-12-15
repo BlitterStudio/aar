@@ -564,7 +564,7 @@ static int test_display_caps(void)
               (AAR_DISPCAP_ASYNC | AAR_DISPCAP_PRESENT_FEEDBACK), 232);
         CHECK_RC(aar_display_close(s.id), AAR_OK, 233);
     }
-    CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565, 1u << 8, &s), AAR_E_INVAL, 234);
+    CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565, 1u << 9, &s), AAR_E_INVAL, 234);
     CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565, 0x80000000u, &s), AAR_E_INVAL, 235);
     /* The latest flag still works with the new ones. */
     CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565,

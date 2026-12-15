@@ -2,8 +2,8 @@
  * Host-runner contracts that the templates do not cover: the table and its
  * groups, aar_get_info, path rejection, colon paths, message queue
  * backpressure, services, shared buffers and their tokens, display layout,
- * async flip and latest mode, and the audio ring. Exit status is the failing
- * check.
+ * async flip and latest mode, palette sync, the audio ring, code regions and
+ * block stores. Exit status is the failing check.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -48,11 +48,28 @@ static int test_table(int no_gl)
         return fail(110, "table size");
     if (!AAR_API_AT_LEAST(api, AAR_API_MINOR))
         return fail(111, "table version");
-    if ((api->groups & ~AAR_GROUP_GL) != (AAR_GROUP_DISPLAY | AAR_GROUP_INPUT |
-                                          AAR_GROUP_AUDIO |
-                                          AAR_GROUP_SERVICES | AAR_GROUP_NET) ||
+    if ((api->groups & ~(AAR_GROUP_GL | AAR_GROUP_CODEGEN)) !=
+            (AAR_GROUP_DISPLAY | AAR_GROUP_INPUT | AAR_GROUP_AUDIO |
+             AAR_GROUP_SERVICES | AAR_GROUP_NET) ||
         api->platform_id != AAR_PLATFORM_NONE)
         return fail(112, "table groups or platform");
+#if defined(__linux__) || defined(_WIN32)
+    if (!(api->groups & AAR_GROUP_CODEGEN))
+        return fail(131, "no code generation group on Linux or Windows");
+#endif
+    if ((api->groups & AAR_GROUP_CODEGEN) != 0u) {
+        if (!api->code_alloc || !api->code_sync || !api->code_sync_all ||
+            !api->code_free)
+            return fail(132, "a codegen slot is NULL with the group");
+    } else if (api->code_alloc || api->code_sync || api->code_sync_all ||
+               api->code_free) {
+        return fail(132, "a codegen slot is set without the group");
+    }
+    /* No --block-dir here: the group is absent. */
+    if (api->block_list || api->block_open || api->block_close ||
+        api->block_read || api->block_write || api->block_flush ||
+        api->block_read_async || api->block_write_async || api->block_collect)
+        return fail(133, "a block slot is set without --block-dir");
     if (no_gl && (api->groups & AAR_GROUP_GL))
         return fail(118, "--no-gl left the GL group set");
     if (!api->exit || !api->yield || !api->should_stop || !api->time_us ||
@@ -119,7 +136,14 @@ static int test_table(int no_gl)
         info.shared_limit != ((uint64_t)AAR_SHARED_DEFAULT_MIB << 20) ||
         info.shared_used != 0u || info.cpu_features != 0u)
         return fail(122, "info limits");
-    for (i = 0; i < 4u; i++)
+    if (info.code_used != 0u ||
+        ((api->groups & AAR_GROUP_CODEGEN) ? info.code_limit < AAR_HEAP_GRANULE
+                                           : info.code_limit != 0u))
+        return fail(134, "info code limit or use");
+    if (info.time_resolution_ns == 0u || info.time_resolution_ns > 1000000u ||
+        info.app_cores != 1u)
+        return fail(135, "info clock tick or cores");
+    for (i = 0; i < 3u; i++)
         if (info.reserved[i] != 0u)
             return fail(123, "info reserved");
 
@@ -332,7 +356,7 @@ static int test_display(void)
         aar_display_open(0u, 2u, AAR_FMT_RGB565, 0, &s) != AAR_E_INVAL ||
         aar_display_open(AAR_DISPLAY_MAX_DIM + 1u, 2u, AAR_FMT_RGB565, 0, &s) !=
             AAR_E_INVAL ||
-        aar_display_open(4u, 2u, AAR_FMT_RGB565, 1u << 8, &s) != AAR_E_INVAL ||
+        aar_display_open(4u, 2u, AAR_FMT_RGB565, 1u << 9, &s) != AAR_E_INVAL ||
         aar_display_open(4u, 2u, AAR_FMT_RGB565, 0, 0) != AAR_E_INVAL)
         return fail(61, "bad open arguments");
 
@@ -341,7 +365,8 @@ static int test_display(void)
     if (s.layout != AAR_LAYOUT_RGB565_BE || !s.back || s.back == s.front ||
         s.format != AAR_FMT_RGB565 || s.pitch < 8u)
         return fail(63, "rgb565 layout or buffers");
-    if ((s.caps & AAR_DISPCAP_ASYNC) == 0u || (s.caps & AAR_DISPCAP_LATEST) != 0u)
+    if ((s.caps & AAR_DISPCAP_ASYNC) == 0u || (s.caps & AAR_DISPCAP_LATEST) != 0u ||
+        (s.caps & AAR_DISPCAP_PALETTE_SYNC) != 0u)
         return fail(64, "plain open caps");
     if (aar_api_ptr->display_set_menu ||
         aar_display_set_menu(s.id, menu, 2u) != AAR_E_NOSYS ||
@@ -733,6 +758,216 @@ static int test_net(void)
     return 0;
 }
 
+static uint32_t shown_colour(void)
+{
+    uint32_t rgb = 0xdeadbeefu;
+
+    if (aar_host_display_palette(0u, 1u, &rgb) != AAR_OK)
+        return 0xdeadbeefu;
+    return rgb;
+}
+
+/* AAR_DISPLAY_PALETTE_SYNC: a change is shown with the next flipped frame. */
+static int test_palette(void)
+{
+    const uint32_t red = 0x00ff0000u, green = 0x0000ff00u, blue = 0x000000ffu;
+    aar_surface s;
+    uint32_t rgb;
+
+    /* Without the flag a change applies at once. */
+    if (aar_display_open(4u, 2u, AAR_FMT_CLUT8, 0, &s) != AAR_OK ||
+        (s.caps & AAR_DISPCAP_PALETTE_SYNC) != 0u)
+        return fail(220, "clut8 open without palette sync");
+    if (aar_display_set_palette(s.id, 0u, 1u, &red) != AAR_OK ||
+        shown_colour() != red)
+        return fail(221, "a palette change without the cap waited");
+    aar_display_close(s.id);
+
+    if (aar_display_open(4u, 2u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, &s) !=
+            AAR_OK ||
+        (s.caps & AAR_DISPCAP_PALETTE_SYNC) == 0u)
+        return fail(222, "palette sync was not granted");
+    if (shown_colour() != 0u)
+        return fail(223, "palette entry 0 does not start black");
+    if (aar_display_set_palette(s.id, 0u, 1u, &red) != AAR_OK ||
+        shown_colour() != 0u)
+        return fail(224, "a palette change took effect before the flip");
+    if (aar_display_flip(s.id) != AAR_OK || shown_colour() != red)
+        return fail(225, "a palette change missed the flip");
+    /* Calls between flips apply in order with the next frame. */
+    rgb = blue;
+    if (aar_display_set_palette(s.id, 0u, 1u, &rgb) != AAR_OK ||
+        aar_display_set_palette(s.id, 0u, 1u, &green) != AAR_OK ||
+        aar_display_flip_async(s.id) != AAR_OK || shown_colour() != red)
+        return fail(226, "an async flip showed its palette before its frame");
+    /* A change after the async flip belongs to the frame after it. */
+    if (aar_display_set_palette(s.id, 0u, 1u, &blue) != AAR_OK)
+        return fail(227, "palette while a flip is pending");
+    aar_yield();
+    if (aar_display_flip_idle() != 1 || shown_colour() != green)
+        return fail(228, "the pending frame did not bring its palette");
+    if (aar_display_flip(s.id) != AAR_OK || shown_colour() != blue)
+        return fail(229, "the next flip did not bring the later change");
+    aar_display_close(s.id);
+
+    /* Latest mode: a replaced frame's change goes with its replacement. */
+    if (aar_display_open(4u, 2u, AAR_FMT_CLUT8,
+                         AAR_DISPLAY_LATEST | AAR_DISPLAY_PALETTE_SYNC, &s) != AAR_OK)
+        return fail(230, "latest open with palette sync");
+    if (aar_display_set_palette(s.id, 0u, 1u, &red) != AAR_OK ||
+        aar_display_flip_async(s.id) != AAR_OK ||
+        aar_display_set_palette(s.id, 1u, 1u, &green) != AAR_OK ||
+        aar_display_flip_async(s.id) != AAR_OK || shown_colour() != 0u)
+        return fail(231, "latest flips showed a palette early");
+    aar_yield();
+    if (shown_colour() != red ||
+        aar_host_display_palette(1u, 1u, &rgb) != AAR_OK || rgb != green)
+        return fail(232, "the replacing frame lost a palette change");
+    aar_display_close(s.id);
+    return 0;
+}
+
+/* "return 42" for the host CPU; 0 where this test knows none. */
+static uint32_t ret42(uint8_t *out)
+{
+#if defined(__x86_64__) || defined(__i386__)
+    static const uint8_t code[] = {0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3};
+#elif defined(__aarch64__)
+    static const uint8_t code[] = {0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6};
+#elif defined(__arm__) && !defined(__thumb__)
+    static const uint8_t code[] = {0x2a, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1};
+#else
+#define CONTRACT_NO_RET42 1
+#endif
+#ifdef CONTRACT_NO_RET42
+    (void)out;
+    return 0u;
+#else
+    memcpy(out, code, sizeof code);
+    return (uint32_t)sizeof code;
+#endif
+}
+
+/* A DUAL region runs host code written through rw; the region is charged to
+ * the private limit. Two regions stay live when the app ends. */
+static int test_codegen(void)
+{
+    const aar_api *api = aar_api_ptr;
+    aar_code_region r, r2, r3, old;
+    aar_heap_info hi;
+    aar_info info;
+    int (*fn)(void);
+    const void *entry;
+    uint32_t n;
+
+    if (!(api->groups & AAR_GROUP_CODEGEN))
+        return fail(240, "no code generation group");
+    if (api->code_alloc(0u, AAR_CODE_DUAL, &r) != AAR_E_INVAL ||
+        api->code_alloc(1u, 0u, &r) != AAR_E_INVAL ||
+        api->code_alloc(1u, AAR_CODE_DUAL | AAR_CODE_RWX, &r) != AAR_E_INVAL ||
+        api->code_alloc(1u, AAR_CODE_DUAL, 0) != AAR_E_INVAL)
+        return fail(241, "bad code_alloc arguments");
+    if (api->code_alloc(100u, AAR_CODE_DUAL, &r) != AAR_OK ||
+        r.bytes != AAR_HEAP_GRANULE || r.flags != AAR_CODE_DUAL ||
+        !r.rw || !r.rx || r.rw == r.rx)
+        return fail(242, "dual region");
+    info.size = (uint32_t)sizeof info;
+    if (aar_get_info(&info) != AAR_OK || info.code_used != r.bytes ||
+        aar_get_heap_info(&hi) != AAR_OK || hi.committed < r.bytes)
+        return fail(243, "code bytes are not charged");
+    n = ret42((uint8_t *)r.rw + 32);
+    if (n) {
+        entry = (const uint8_t *)r.rx + 32;
+        if (api->code_sync(entry, n) != AAR_OK)
+            return fail(244, "code_sync");
+        memcpy(&fn, &entry, sizeof fn);
+        if (fn() != 42)
+            return fail(245, "generated code did not return 42");
+    }
+    if (api->code_sync(r.rx, 0u) != AAR_E_INVAL ||
+        api->code_sync(r.rw, 1u) != AAR_E_INVAL ||
+        api->code_sync((const uint8_t *)r.rx + r.bytes - 1u, 2u) != AAR_E_INVAL ||
+        api->code_sync_all(&r) != AAR_OK)
+        return fail(246, "sync ranges");
+    if (api->code_alloc(1u, AAR_CODE_DUAL, &r2) != AAR_OK ||
+        api->code_alloc(1u, AAR_CODE_DUAL, &r3) != AAR_OK)
+        return fail(247, "more regions");
+    old = r;
+    if (api->code_free(&r) != AAR_OK || r.rx || r.bytes ||
+        api->code_free(&old) != AAR_E_INVAL || api->code_free(&r) != AAR_E_INVAL)
+        return fail(248, "free, then free again");
+    if (aar_get_info(&info) != AAR_OK || info.code_used != r2.bytes + r3.bytes)
+        return fail(249, "code_used after a free");
+    return 0;
+}
+
+static int test_blockoff(void)
+{
+    if (aar_api_ptr->groups & AAR_GROUP_BLOCK)
+        return fail(260, "block group without --block-dir");
+    return 0;
+}
+
+/* --block-dir with rw.img (1 MiB) and ro.img (read-only, 64 KiB). The store
+ * rw.img stays open for writing with sector 5 written when the app ends; the
+ * harness checks that the bytes reached the file. */
+static int test_block(void)
+{
+    const aar_api *api = aar_api_ptr;
+    aar_block_info list[4];
+    aar_block_info info;
+    uint8_t sector[512];
+    uint8_t back[512];
+    uint32_t n = 0;
+    uint32_t t = 0;
+    int32_t st = 1;
+    int w, r;
+
+    if (!(api->groups & AAR_GROUP_BLOCK) || !api->block_list ||
+        !api->block_open || !api->block_close || !api->block_read ||
+        !api->block_write || !api->block_flush || !api->block_read_async ||
+        !api->block_write_async || !api->block_collect)
+        return fail(261, "block group or slot missing with --block-dir");
+    if (api->block_list(0, 0u, &n) != AAR_E_NOSPC || n != 2u ||
+        api->block_list(list, 4u, &n) != AAR_OK || n != 2u)
+        return fail(262, "block_list");
+    if (api->block_open("bad/name", AAR_BLOCK_READ, 0) != AAR_E_INVAL ||
+        api->block_open("nosuch.img", AAR_BLOCK_READ, 0) != AAR_E_NOENT ||
+        api->block_open("rw.img", AAR_BLOCK_WRITE, 0) != AAR_E_INVAL ||
+        api->block_open("RO.IMG", AAR_BLOCK_READ | AAR_BLOCK_WRITE, 0) !=
+            AAR_E_ACCES)
+        return fail(263, "block_open errors");
+    w = api->block_open("RW.img", AAR_BLOCK_READ | AAR_BLOCK_WRITE, &info);
+    if (w < 0 || info.sector_count != 2048u || info.sector_size != 512u ||
+        info.max_sectors < AAR_MIN_BLOCK_SECTORS ||
+        info.flags != AAR_BLOCKF_IN_USE || strcmp(info.name, "rw.img") != 0)
+        return fail(264, "write open");
+    if (api->block_open("rw.img", AAR_BLOCK_READ, 0) != AAR_E_BUSY)
+        return fail(265, "a reader got a store open for writing");
+    r = api->block_open("ro.img", AAR_BLOCK_READ, &info);
+    if (r < 0 || r == w || info.flags != AAR_BLOCKF_READONLY ||
+        info.sector_count != 128u)
+        return fail(266, "read open");
+    if (api->block_write(r, 0u, 1u, sector) != AAR_E_BADF ||
+        api->block_read(w, 2048u, 1u, back) != AAR_E_INVAL ||
+        api->block_read(w, 0u, 0u, back) != AAR_E_INVAL ||
+        api->block_read(-1, 0u, 1u, back) != AAR_E_BADF)
+        return fail(267, "transfer errors");
+    memset(sector, 0x5a, sizeof sector);
+    if (api->block_write_async(w, 5u, 1u, sector, &t) != AAR_OK || t == 0u ||
+        api->block_read_async(r, 0u, 1u, back, &t) != AAR_E_BUSY ||
+        api->block_collect(t + 1u, &st) != AAR_E_STALE ||
+        api->block_collect(t, &st) != AAR_OK || st != AAR_OK ||
+        api->block_collect(t, &st) != AAR_E_STALE)
+        return fail(268, "ticket rules");
+    if (api->block_read(w, 5u, 1u, back) != AAR_OK ||
+        memcmp(back, sector, sizeof back) != 0)
+        return fail(269, "read back");
+    if (api->block_close(r) != AAR_OK || api->block_close(r) != AAR_E_BADF)
+        return fail(270, "close");
+    return 0;
+}
+
 int aar_main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "";
@@ -763,6 +998,15 @@ int aar_main(int argc, char **argv)
         return test_netoff();
     if (strcmp(mode, "net") == 0)
         return test_net();
+    if (strcmp(mode, "palette") == 0)
+        return test_palette();
+    if (strcmp(mode, "codegen") == 0)
+        return test_codegen();
+    if (strcmp(mode, "block") == 0)
+        return test_block();
+    if (strcmp(mode, "blockoff") == 0)
+        return test_blockoff();
     return fail(1, "usage: contract <table|reject|abs|input|display|services|"
-                   "memory|audio|msgwait|msgwaitstop|msgwaitidle|netoff|net>");
+                   "memory|audio|msgwait|msgwaitstop|msgwaitidle|netoff|net|"
+                   "palette|codegen|block|blockoff>");
 }

@@ -24,6 +24,15 @@ extern "C" {
 int aar_host_shared_resolve(uint32_t haddr, uint64_t offset, uint64_t bytes,
                             void **out);
 
+/*
+ * Copies count entries from first of the palette the runner converts shown
+ * frames of the open CLUT8 surface with (0x00RRGGBB). With
+ * AAR_DISPCAP_PALETTE_SYNC it changes only when a flipped frame is shown.
+ * Returns AAR_OK, or AAR_E_INVAL without an open CLUT8 surface or for a range
+ * outside 0..255.
+ */
+int aar_host_display_palette(uint32_t first, uint32_t count, uint32_t *rgb);
+
 #ifdef __cplusplus
 }
 #endif

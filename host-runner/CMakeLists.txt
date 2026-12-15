@@ -78,6 +78,8 @@ add_library(aar-host STATIC
   src/services.c
   src/sleep.c
   src/net.c
+  src/codegen.c
+  src/block.c
 )
 set_target_properties(aar-host PROPERTIES OUTPUT_NAME aar-host)
 target_include_directories(aar-host
@@ -206,6 +208,12 @@ target_link_libraries(net_unit PRIVATE ${AAR_SDL2})
 if(WIN32)
   target_link_libraries(net_unit PRIVATE ws2_32)
 endif()
+# Includes codegen.c; memory.c is the real private limit.
+add_executable(codegen_unit tests/codegen_unit.c src/memory.c)
+target_include_directories(codegen_unit PRIVATE ${AAR_UNIT_INCLUDES})
+# Includes block.c, over the files of a directory it makes in the build tree.
+add_executable(block_unit tests/block_unit.c)
+target_include_directories(block_unit PRIVATE ${AAR_UNIT_INCLUDES})
 
 # The C-FREE.8 decision of the conformance runner (plain C, no SDL).
 add_executable(free_judge_test ${AAR_CONF_DIR}/tests/free_judge_test.c)
@@ -237,6 +245,8 @@ target_compile_options(files_unit PRIVATE -Wall -Wextra)
 target_compile_options(memory_unit PRIVATE -Wall -Wextra)
 target_compile_options(sleep_unit PRIVATE -Wall -Wextra)
 target_compile_options(net_unit PRIVATE -Wall -Wextra)
+target_compile_options(codegen_unit PRIVATE -Wall -Wextra)
+target_compile_options(block_unit PRIVATE -Wall -Wextra)
 target_compile_options(freestanding_unit PRIVATE -Wall -Wextra)
 
 include(CTest)
@@ -336,6 +346,12 @@ if(BUILD_TESTING)
       ENVIRONMENT "${AAR_TEST_ENV}"
     )
   endforeach()
+  # conf_block again, with a --block-dir of two stores, so that its store
+  # tests run instead of skipping.
+  if(TARGET conf_block)
+    aar_host_test(conf_block_stores EXE conf_block)
+    set_tests_properties(conf_block_stores PROPERTIES TIMEOUT 120)
+  endif()
   add_test(
     NAME conf_catalogue
     COMMAND ${Python3_EXECUTABLE} ${AAR_CONF_DIR}/tools/conf_catalogue.py check
@@ -350,6 +366,9 @@ if(BUILD_TESTING)
   add_test(NAME sleep_unit COMMAND sleep_unit)
   add_test(NAME net_unit COMMAND net_unit)
   set_tests_properties(net_unit PROPERTIES TIMEOUT 60)
+  add_test(NAME codegen_unit COMMAND codegen_unit)
+  set_tests_properties(codegen_unit PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME block_unit COMMAND block_unit)
   add_test(NAME conf_free_judge COMMAND free_judge_test)
   add_test(NAME conf_cd32_judge COMMAND cd32_judge_test)
   add_test(NAME conf_select COMMAND select_test)

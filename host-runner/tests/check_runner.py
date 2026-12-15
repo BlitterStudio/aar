@@ -737,11 +737,76 @@ def check_contract(exe):
         expect_ok(proc)
         proc = run(exe, ["--headless", "--no-gl", "--net", "--root", root, "--", "net"])
         expect_ok(proc)
+        proc = run(exe, ["--headless", "--no-gl", "--", "palette"])
+        expect_ok(proc)
+        if sys.platform.startswith("linux") or sys.platform == "win32":
+            proc = run(exe, ["--headless", "--no-gl", "--", "codegen"])
+            expect_ok(proc)
+        proc = run(exe, ["--headless", "--no-gl", "--", "blockoff"])
+        expect_ok(proc)
+    with tempfile.TemporaryDirectory() as stores:
+        make_block_stores(stores)
+        proc = run(exe, ["--headless", "--no-gl", "--block-dir", stores, "--", "block"])
+        expect_ok(proc)
+        # The store the app left open was flushed and closed at the end.
+        with open(os.path.join(stores, "rw.img"), "rb") as fh:
+            fh.seek(5 * 512)
+            if fh.read(512) != b"\x5a" * 512:
+                raise SystemExit("a write to a store left open did not reach the file")
+        proc = run(exe, ["--headless", "--no-gl", "--block-dir",
+                         os.path.join(stores, "missing"), "--", "block"])
+        if proc.returncode != 10 or b"--block-dir" not in proc.stderr:
+            show(proc)
+            raise SystemExit("an unreadable --block-dir was not refused")
+        os.chmod(os.path.join(stores, "ro.img"), 0o644)
     with tempfile.TemporaryDirectory() as cwd:
         with open(os.path.join(cwd, "vol:data"), "wb") as fh:
             fh.write(b"abs-ok")
         proc = run(exe, ["--abs", "--", "abs"], cwd=cwd)
         expect_ok(proc)
+
+
+# A writable rw.img of 1 MiB and a read-only ro.img of 64 KiB, both zeros.
+def make_block_stores(directory):
+    with open(os.path.join(directory, "rw.img"), "wb") as fh:
+        fh.truncate(1024 * 1024)
+    ro = os.path.join(directory, "ro.img")
+    with open(ro, "wb") as fh:
+        fh.truncate(64 * 1024)
+    os.chmod(ro, 0o444)
+
+
+def end_counts(text):
+    m = re.search(r"^AAR-CONF-END \S+ pass=(\d+) fail=(\d+) skip=(\d+)\r?$", text, re.M)
+    if not m:
+        raise SystemExit("no AAR-CONF-END line")
+    return tuple(int(x) for x in m.groups())
+
+
+# conformance/payloads/conf_block.c with stores. Its conf_block ctest runs it
+# without stores, where the store tests skip; here they must run and pass.
+def check_conf_block_stores(exe):
+    checker = Path(__file__).resolve().parents[2] / "conformance" / "tools" / "check_results.py"
+    proc = run(exe, ["--headless", "--no-gl"])
+    expect_ok(proc)
+    without = end_counts(proc.stdout.decode("utf-8", "replace"))
+    with tempfile.TemporaryDirectory() as stores:
+        make_block_stores(stores)
+        app = ["--headless", "--no-gl", "--block-dir", stores, "--", "conf:block=rw.img,ro.img"]
+        proc = subprocess.run(
+            [sys.executable, str(checker), "payload", "--area", "C-BLOCK", "--profile", "host",
+             "--", exe, *app],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+        if proc.returncode != 0:
+            show(proc)
+            raise SystemExit(f"check_results.py exit {proc.returncode}")
+        proc = run(exe, app)
+        expect_ok(proc)
+        withs = end_counts(proc.stdout.decode("utf-8", "replace"))
+        os.chmod(os.path.join(stores, "ro.img"), 0o644)
+    if withs[1] != 0 or withs[2] >= without[2] or withs[0] <= without[0]:
+        show(proc)
+        raise SystemExit(f"stores did not run more tests: {without} -> {withs}")
 
 
 # ---- API 0.6 (tests/api06.c) ----------------------------------------------
@@ -1518,6 +1583,7 @@ CHECKS = {
     "pixelsstop": check_pixelsstop,
     "msgwaitstop": check_msgwaitstop,
     "msgwaitidle": check_msgwaitidle,
+    "conf_block_stores": check_conf_block_stores,
     "api06_failure": check_api06_failure,
     "api06_files": check_api06_files,
     "api06_time": check_api06_time,
