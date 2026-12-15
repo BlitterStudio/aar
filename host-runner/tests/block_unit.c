@@ -18,6 +18,7 @@
 #define make_readonly(p) _chmod((p), _S_IREAD)
 #define make_writable(p) _chmod((p), _S_IREAD | _S_IWRITE)
 #else
+#include <sys/wait.h>
 #define make_dir(p) mkdir((p), 0700)
 #define make_readonly(p) chmod((p), 0444)
 #define make_writable(p) chmod((p), 0644)
@@ -362,6 +363,84 @@ static void test_tickets(void)
     CHECK_RC(api.block_close(rd), AAR_OK);
 }
 
+#ifndef _WIN32
+/* A second process (another runner on the same directory) holds Disk.img
+ * with mode until told to let go. Returns its pid; *child_fd tells it. */
+static pid_t hold_elsewhere(uint32_t mode, int *child_fd)
+{
+    int to_child[2];
+    int to_parent[2];
+    pid_t pid;
+    char c = 0;
+
+    CHECK(pipe(to_child) == 0 && pipe(to_parent) == 0);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        int id;
+
+        /* Only the parent's end may stay open, or the read never ends. */
+        close(to_child[1]);
+        close(to_parent[0]);
+        id = api.block_open("Disk.img", mode, 0);
+        c = id >= 0 ? 'y' : 'n';
+        if (write(to_parent[1], &c, 1) != 1 || read(to_child[0], &c, 1) < 0)
+            _exit(2);
+        _exit(id >= 0 ? 0 : 1);
+    }
+    close(to_child[0]);
+    close(to_parent[1]);
+    CHECK(read(to_parent[0], &c, 1) == 1 && c == 'y');
+    close(to_parent[0]);
+    *child_fd = to_child[1];
+    return pid;
+}
+
+static void let_go(pid_t pid, int child_fd)
+{
+    int status = 0;
+
+    close(child_fd);
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* Exclusivity holds across processes, and block_list sees their writer. */
+static void test_other_process(void)
+{
+    aar_block_info out[8];
+    uint32_t n = 0;
+    pid_t pid;
+    int fd;
+    int id;
+
+    pid = hold_elsewhere(AAR_BLOCK_READ | AAR_BLOCK_WRITE, &fd);
+    CHECK_RC(api.block_open("Disk.img", AAR_BLOCK_READ | AAR_BLOCK_WRITE, 0),
+             AAR_E_BUSY);
+    CHECK_RC(api.block_open("Disk.img", AAR_BLOCK_READ, 0), AAR_E_BUSY);
+    CHECK_RC(api.block_list(out, 8u, &n), AAR_OK);
+    CHECK(find(out, n, "Disk.img")->flags == AAR_BLOCKF_IN_USE);
+    CHECK(find(out, n, "A.img")->flags == 0u);
+    let_go(pid, fd);
+    CHECK_RC(api.block_list(out, 8u, &n), AAR_OK);
+    CHECK(find(out, n, "Disk.img")->flags == 0u);
+
+    pid = hold_elsewhere(AAR_BLOCK_READ, &fd);
+    CHECK_RC(api.block_open("Disk.img", AAR_BLOCK_READ | AAR_BLOCK_WRITE, 0),
+             AAR_E_BUSY);
+    id = api.block_open("Disk.img", AAR_BLOCK_READ, 0);
+    CHECK(id >= 0);
+    CHECK_RC(api.block_list(out, 8u, &n), AAR_OK);
+    CHECK(find(out, n, "Disk.img")->flags == 0u);
+    CHECK_RC(api.block_close(id), AAR_OK);
+    let_go(pid, fd);
+
+    id = api.block_open("Disk.img", AAR_BLOCK_READ | AAR_BLOCK_WRITE, 0);
+    CHECK(id >= 0);
+    CHECK_RC(api.block_close(id), AAR_OK);
+}
+#endif
+
 /* The end of the run closes what the app left open, and a missing directory
  * is refused at start. */
 static void test_lifetime(void)
@@ -395,6 +474,9 @@ int main(void)
     test_exclusive_and_readonly();
     test_transfers();
     test_tickets();
+#ifndef _WIN32
+    test_other_process();
+#endif
     test_lifetime();
     cleanup();
     puts("block_unit: ok");

@@ -12,7 +12,14 @@
  *
  * Sectors are 512 bytes; one transfer moves at most 256. An app holds at most
  * 8 open stores; ids are 0 to 7, their own id space. A write open excludes
- * every other open of the store in this process; readers share. The async
+ * every other open of the store; readers share. Within this process the slot
+ * table says so; across processes (two runners on one directory) each open
+ * holds an advisory lock on the file, shared for reading and exclusive for
+ * writing, taken without waiting: flock on POSIX, LockFileEx on one byte far
+ * past the data on Windows, so that the lock does not block I/O. A file
+ * system without such locks leaves only the check within this process.
+ * block_list reports IN_USE for a store another process holds for writing by
+ * trying a shared lock on it. The async
  * calls do the transfer before they return, so their ticket is already
  * complete: block_collect never returns AAR_E_BUSY here, and the one ticket
  * stays outstanding until it is collected. block_flush is fsync
@@ -23,7 +30,11 @@
  */
 #ifndef _WIN32
 #define _FILE_OFFSET_BITS 64
+#if defined(__linux__)
+/* pread, fsync and flock under -std=c11. Other POSIX hosts show them anyway. */
+#define _DEFAULT_SOURCE
 #define _XOPEN_SOURCE 700
+#endif
 #endif
 
 #include "host_internal.h"
@@ -41,11 +52,14 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #define BLOCK_PATH_MAX 4096u
+/* Windows: the locked byte, at 2^63 - 2^32, past the data of any store. */
+#define BLOCK_LOCK_HIGH 0x7fffffffu
 
 struct store {
     char name[AAR_BLOCK_NAME_MAX + 1u];
@@ -283,13 +297,60 @@ static int os_flush(struct block_slot *b)
 #endif
 }
 
+/* The lock of an open: shared for reading, exclusive for writing. Returns
+ * AAR_E_BUSY when another open holds a lock that conflicts. */
+static int os_lock(struct block_slot *b, int write)
+{
+#ifdef _WIN32
+    OVERLAPPED ov;
+
+    memset(&ov, 0, sizeof ov);
+    ov.OffsetHigh = BLOCK_LOCK_HIGH;
+    if (LockFileEx(b->h, (write ? LOCKFILE_EXCLUSIVE_LOCK : 0u) |
+                             LOCKFILE_FAIL_IMMEDIATELY,
+                   0, 1, 0, &ov))
+        return AAR_OK;
+    return GetLastError() == ERROR_LOCK_VIOLATION ? AAR_E_BUSY : AAR_E_IO;
+#else
+    if (flock(b->fd, (write ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0)
+        return AAR_OK;
+    if (errno == EWOULDBLOCK || errno == EAGAIN)
+        return AAR_E_BUSY;
+    /* The file system has no locks: only this process is checked. */
+    if (errno == ENOLCK || errno == EOPNOTSUPP || errno == EINVAL)
+        return AAR_OK;
+    return AAR_E_IO;
+#endif
+}
+
+/* Closing ends the lock. */
 static void os_close(struct block_slot *b)
 {
 #ifdef _WIN32
+    OVERLAPPED ov;
+
+    /* Windows may keep a lock for a while after the handle closes. */
+    memset(&ov, 0, sizeof ov);
+    ov.OffsetHigh = BLOCK_LOCK_HIGH;
+    UnlockFileEx(b->h, 0, 1, 0, &ov);
     CloseHandle(b->h);
 #else
     close(b->fd);
 #endif
+}
+
+/* 1 when an open elsewhere holds the store's write lock. */
+static int locked_for_write(const char *name)
+{
+    struct block_slot probe;
+    char path[BLOCK_PATH_MAX];
+    int busy;
+
+    if (store_path(name, path) != 0 || os_open(&probe, path, 0) != AAR_OK)
+        return 0;
+    busy = os_lock(&probe, 0) == AAR_E_BUSY;
+    os_close(&probe);
+    return busy;
 }
 
 static int os_xfer(struct block_slot *b, uint64_t sector, uint32_t count,
@@ -363,7 +424,8 @@ static int api_block_list(aar_block_info *out, uint32_t max, uint32_t *out_n)
     if (rc != AAR_OK)
         return rc;
     for (i = 0; i < n && i < max; i++)
-        fill_info(&out[i], &list[i], writer_open(list[i].name));
+        fill_info(&out[i], &list[i],
+                  writer_open(list[i].name) || locked_for_write(list[i].name));
     free(list);
     *out_n = n;
     return n > max ? AAR_E_NOSPC : AAR_OK;
@@ -404,6 +466,11 @@ static int api_block_open(const char *name, uint32_t mode, aar_block_info *info)
         rc = AAR_E_IO;
     if (rc == AAR_OK)
         rc = os_open(b, path, write);
+    if (rc == AAR_OK) {
+        rc = os_lock(b, write);
+        if (rc != AAR_OK)
+            os_close(b);
+    }
     if (rc == AAR_OK) {
         b->used = 1;
         b->write = write;

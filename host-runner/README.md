@@ -79,7 +79,7 @@ and the matching C source exist. The test runs with `--headless`. Add a
 options. For example, `conf_net.host` adds `--net`. A marker cannot make
 block stores, so `conf_block` runs without them and skips its store tests;
 `conf_block_stores` runs it again with a `--block-dir` of two stores it
-creates and the app argument `conf:block=rw.img,ro.img`.
+creates and the app arguments `conf:block=rw.img` and `conf:block-ro=ro.img`.
 
 ## Run
 
@@ -726,9 +726,15 @@ store, create a file of the size you want, for example
 
 Sectors are 512 bytes, and one read or write moves at most 256. An app can
 have 8 stores open, with ids 0 to 7. A write open excludes any other open of
-the store by this runner; readers share. Another process can still change the
-file. `aar_block_flush` is `fsync` (`FlushFileBuffers` on Windows), and the
-runner flushes and closes every store the app leaves open when it exits.
+the store; readers share. Each open holds an advisory lock on the file until
+it closes, shared for reading and exclusive for writing (`flock` on POSIX,
+`LockFileEx` on Windows), so two runners on one `--block-dir` exclude each
+other too, and `AAR_BLOCKF_IN_USE` in `aar_block_list` also shows a store
+another runner has open for writing. A program that ignores these locks can
+still change the file, and on a file system without them only opens in this
+runner are checked. `aar_block_flush` is `fsync` (`FlushFileBuffers` on
+Windows), and the runner flushes and closes every store the app leaves open
+when it exits.
 
 The async calls move the sectors before they return, so `aar_block_collect`
 never returns `AAR_E_BUSY`. The ticket still counts as pending until it is

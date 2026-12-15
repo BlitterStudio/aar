@@ -792,7 +792,8 @@ def check_conf_block_stores(exe):
     without = end_counts(proc.stdout.decode("utf-8", "replace"))
     with tempfile.TemporaryDirectory() as stores:
         make_block_stores(stores)
-        app = ["--headless", "--no-gl", "--block-dir", stores, "--", "conf:block=rw.img,ro.img"]
+        app = ["--headless", "--no-gl", "--block-dir", stores, "--",
+               "conf:block=rw.img", "conf:block-ro=ro.img"]
         proc = subprocess.run(
             [sys.executable, str(checker), "payload", "--area", "C-BLOCK", "--profile", "host",
              "--", exe, *app],
