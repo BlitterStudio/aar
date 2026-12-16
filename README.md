@@ -4,7 +4,8 @@ AAR is a standard way to run native ARM apps from AmigaOS. An app is a
 position-independent ARM ELF that uses the function table in `aar/app.h`.
 The runtime checks and loads the image. Through the table, apps use core
 services such as files, a console, messages and memory, plus optional groups
-for display, input, audio, GL, data processing and networking. An AmigaOS
+for display, input, audio, GL, data processing, networking, generated code
+and block storage. An AmigaOS
 client starts apps and serves requests that need AmigaOS.
 
 There are two profiles: **A32** (ARMv7-A, hard-float, VFPv3 and NEON, ILP32)
@@ -23,7 +24,7 @@ The ZZ9000 is the reference platform (A32, Cortex-A9); see the
 | What you are building | Start here |
 | --- | --- |
 | First AAR app | [Build and launch the Hello template](docs/aar-developer-guide.md#first-app), then pick a [complete example](examples/README.md) or a [template](templates/README.md#templates). |
-| Game or emulator | [Snake](examples/README.md#snake-one-game-on-sdl2-and-on-aar), tested with SDL2 and run on AAR, [Breakout](examples/README.md#breakout), [GL scene](examples/README.md#gl-scene), [the game loop guide](docs/aar-developer-guide.md#porting-an-sdl-style-game-loop) and [the GLQuake case study](examples/README.md#glquake-porting-case-study). |
+| Game or emulator | [Snake](examples/README.md#snake-one-game-on-sdl2-and-on-aar), tested with SDL2 and run on AAR, [Breakout](examples/README.md#breakout), [GL scene](examples/README.md#gl-scene), [the game loop guide](docs/aar-developer-guide.md#porting-an-sdl-style-game-loop) and [the GLQuake case study](examples/README.md#glquake-porting-case-study). An emulator with a JIT or disk images uses [generated code](docs/aar-developer-guide.md#generated-code) and [block storage](docs/aar-developer-guide.md#block-storage). |
 | Editor, utility or other windowed app | [Notes](examples/README.md#notes), [SysInfo](examples/README.md#sysinfo) and [the windowed app guide](docs/aar-developer-guide.md#building-a-windowed-productivity-app). |
 | Media or files | [Image viewer](examples/README.md#image-viewer), [Audio player](examples/README.md#audio-player), [File copier](examples/README.md#file-copier) and [Expander](examples/README.md#expander). |
 | Network client | [Network tail](examples/README.md#network-tail) and [Networking](docs/aar-developer-guide.md#networking). |
@@ -32,7 +33,8 @@ The ZZ9000 is the reference platform (A32, Cortex-A9); see the
 
 ## Status
 
-Version 0.x. The app API is **0.6**, and 0.5 was the first AAR version. It may still
+Version 0.x. The app API is **0.7**, and 0.5 was the first AAR version. 0.7
+only appends to 0.6, so apps built for 0.6 still load. The API may still
 change before 1.0. The specification is [spec/aar.md](spec/aar.md) (review
 draft 1). It is the normative text and states what the standard requires of an
 app, a runtime, the Amiga library and a platform. Comments and questions are
@@ -42,7 +44,10 @@ The firmware in [BlitterStudio/zz9000-firmware](https://github.com/BlitterStudio
 pins the commit of this repository it builds against in `sdk/AAR_REF`.
 
 The app API includes optional native menus and requesters, asynchronous file
-transfers, and [TCP and UDP sockets](docs/aar-developer-guide.md#networking).
+transfers, [TCP and UDP sockets](docs/aar-developer-guide.md#networking),
+[code regions for a JIT](docs/aar-developer-guide.md#generated-code),
+[block stores](docs/aar-developer-guide.md#block-storage) on the platform's
+own storage, and palette changes shown with the next flipped frame.
 Check for optional features at run time. The user must enable app networking
 with `NET` in aar-run or `--net` in the host runner.
 

@@ -333,6 +333,13 @@ static void test_query(void)
         CHECK(info.platform[AAR_ZZ9000_INFO_RECORDS_FREE] == REFPLAT_CLAIMS - 1);
         CHECK(aar_core_close(&core, h) == AAR_OK);
     }
+    /* A runtime of an older minor: AARInfo reports what it serves. One that
+     * reports a newer minor than the library knows does not raise it. */
+    refplat.api_minor = AAR_API_MINOR - 1u;
+    CHECK(aar_core_query(&core, &info) == AAR_OK && info.api_minor == AAR_API_MINOR - 1u);
+    refplat.api_minor = AAR_API_MINOR + 1u;
+    CHECK(aar_core_query(&core, &info) == AAR_OK && info.api_minor == AAR_API_MINOR);
+    refplat.api_minor = 0u;
     /* A small size fills only that much. */
     memset(&info, 0xEE, sizeof(info));
     info.size = 16;

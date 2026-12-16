@@ -8,7 +8,8 @@
 #include "aar/app.h"
 #include "aar/note.h"
 
-AAR_NOTE(0x20000, 8, AAR_GROUP_DISPLAY | AAR_GROUP_GL | AAR_GROUP_NET, AAR_GROUP_AUDIO)
+AAR_NOTE(0x20000, 8, AAR_GROUP_DISPLAY | AAR_GROUP_GL | AAR_GROUP_NET | AAR_GROUP_CODEGEN,
+         AAR_GROUP_AUDIO | AAR_GROUP_BLOCK)
 
 int aar_main(int argc, char **argv)
 {

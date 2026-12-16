@@ -2505,6 +2505,8 @@ uint16_t aar_serve_display_caps(uint32_t open_flags, uint32_t features)
         caps |= AAR_DISPCAP_TEXT_INPUT;
     if ((open_flags & AAR_DISPLAY_SCALE) && (features & AAR_DISPCAP_SCALED))
         caps |= AAR_DISPCAP_SCALED;
+    if ((open_flags & AAR_DISPLAY_PALETTE_SYNC) && (features & AAR_DISPCAP_PALETTE_SYNC))
+        caps |= AAR_DISPCAP_PALETTE_SYNC;
     return (uint16_t)caps;
 }
 
@@ -2529,6 +2531,10 @@ void aar_serve_display_opened(struct aar_serve_display *d, const struct aar_serv
     d->have_two = have_two;
     d->have_pan = have_pan;
     d->pan_count = have_pan ? pan_count : 0u;
+    /* The loop holds the colours itself, so any table that loads a palette
+     * can show them with the next frame. */
+    if (d->format == AAR_FMT_CLUT8 && d->ops.load_rgb32)
+        features |= AAR_DISPCAP_PALETTE_SYNC;
     d->features = features;
     d->caps = aar_serve_display_caps(d->flags, features);
     done_result(done, AAR_OK);
@@ -2568,6 +2574,49 @@ static void display_flip_outs(const struct aar_serve_display *d,
     done->out[AAR_R_DISPLAY_FLIP_DROPPED] = 0;
 }
 
+/* One colour of a LoadRGB32 table: R, G and B, each left-justified in 32 bits,
+ * after the (count << 16) | first word. */
+static void palette_put(uint32_t *colors, uint32_t i, uint32_t rgb)
+{
+    colors[1u + i * 3u] = ((rgb >> 16) & 0xffu) * 0x01010101u;
+    colors[2u + i * 3u] = ((rgb >> 8) & 0xffu) * 0x01010101u;
+    colors[3u + i * 3u] = (rgb & 0xffu) * 0x01010101u;
+}
+
+static int palette_marked(const struct aar_serve_palette *p, uint32_t i)
+{
+    return (p->set[i >> 5] >> (i & 31u)) & 1u;
+}
+
+/* Loads the colours p holds, one table per run of marked entries, and forgets
+ * them. Nothing held: nothing loaded. */
+static void palette_apply(struct aar_serve_display *d, struct aar_serve_palette *p)
+{
+    uint32_t colors[2u + 256u * 3u];
+    uint32_t i = 0, k, any = 0;
+
+    for (k = 0; k < 256u / 32u; k++)
+        any |= p->set[k];
+    if (!any)
+        return;
+    while (i < 256u) {
+        uint32_t first = i;
+
+        if (!palette_marked(p, i)) {
+            i++;
+            continue;
+        }
+        while (i < 256u && palette_marked(p, i))
+            i++;
+        colors[0] = ((i - first) << 16) | first;
+        for (k = first; k < i; k++)
+            palette_put(colors, k - first, p->rgb[k]);
+        colors[1u + (i - first) * 3u] = 0;
+        d->ops.load_rgb32(d->ops.ctx, colors);
+    }
+    memset(p->set, 0, sizeof(p->set));
+}
+
 static int display_flip_two(struct aar_serve_display *d, const struct aar_serve_req *req)
 {
     uint32_t next = d->showing ? 0u : 1u;
@@ -2598,9 +2647,13 @@ void aar_serve_display_flip_request(struct aar_serve_display *d,
             }
             d->flip_next = *req;
             d->flip_queued = 1;
+            /* The colours held so far go with this flip, later ones with the
+             * next. The other set is empty: the last queued flip loaded it. */
+            d->pal_held ^= 1u;
             *deferred = 1;
             return;
         }
+        palette_apply(d, &d->pal[d->pal_held]);
         if (!display_flip_two(d, req)) {
             done->result = AAR_E_IO;
             return;
@@ -2611,6 +2664,7 @@ void aar_serve_display_flip_request(struct aar_serve_display *d,
     if (d->have_pan) {
         uint32_t next = (d->showing + 1u) % display_pages(d);
 
+        palette_apply(d, &d->pal[d->pal_held]);
         d->ops.pan(d->ops.ctx, next);
         d->showing = next;
         done->flags = AAR_CFLAG_FLIP_SUBMITTED;
@@ -2619,6 +2673,7 @@ void aar_serve_display_flip_request(struct aar_serve_display *d,
     }
     /* A single buffer: the firmware copies the frame. A window or a scaled
      * screen shows it first. */
+    palette_apply(d, &d->pal[d->pal_held]);
     if (d->ops.present)
         d->ops.present(d->ops.ctx);
     if ((d->flags & AAR_DISPLAY_VSYNC) && d->ops.wait_tof)
@@ -2693,6 +2748,7 @@ void aar_serve_display_flip_safe(struct aar_serve_display *d)
         struct aar_serve_req next = d->flip_next;
 
         d->flip_queued = 0;
+        palette_apply(d, &d->pal[d->pal_held ^ 1u]);
         if (display_flip_two(d, &next))
             return;
         flip_complete(d, &next, AAR_E_IO);
@@ -2715,21 +2771,28 @@ void aar_serve_display_palette_request(struct aar_serve_display *d,
         done->result = AAR_E_INVAL;
         return;
     }
-    /* LoadRGB32: (count << 16) | first, then R, G, B per colour, each
-     * left-justified in 32 bits, then a 0 terminator. */
-    colors[0] = (count << 16) | first;
-    for (i = 0; i < count; i++) {
-        uint32_t rgb = aar_serve_be32(req->buf + i * 4u);
-
-        colors[1u + i * 3u] = ((rgb >> 16) & 0xffu) * 0x01010101u;
-        colors[2u + i * 3u] = ((rgb >> 8) & 0xffu) * 0x01010101u;
-        colors[3u + i * 3u] = (rgb & 0xffu) * 0x01010101u;
-    }
-    colors[1u + count * 3u] = 0;
     if (!d->ops.load_rgb32) {
         done->result = AAR_E_NOSYS;
         return;
     }
+    if (d->caps & AAR_DISPCAP_PALETTE_SYNC) {
+        /* Held for the next flip; the request completes now, so the app does
+         * not wait for a frame. */
+        struct aar_serve_palette *p = &d->pal[d->pal_held];
+
+        for (i = 0; i < count; i++) {
+            p->rgb[first + i] = aar_serve_be32(req->buf + i * 4u) & 0xffffffu;
+            p->set[(first + i) >> 5] |= 1u << ((first + i) & 31u);
+        }
+        done->result = AAR_OK;
+        return;
+    }
+    /* LoadRGB32: (count << 16) | first, then R, G, B per colour, each
+     * left-justified in 32 bits, then a 0 terminator. */
+    colors[0] = (count << 16) | first;
+    for (i = 0; i < count; i++)
+        palette_put(colors, i, aar_serve_be32(req->buf + i * 4u));
+    colors[1u + count * 3u] = 0;
     d->ops.load_rgb32(d->ops.ctx, colors);
     done->result = AAR_OK;
 }
@@ -2758,6 +2821,9 @@ void aar_serve_display_close_request(struct aar_serve_display *d,
         d->flip_queued = 0;
         flip_complete(d, &next, AAR_E_IO);
     }
+    /* Held colours have no frame left to go with. */
+    memset(d->pal[0].set, 0, sizeof(d->pal[0].set));
+    memset(d->pal[1].set, 0, sizeof(d->pal[1].set));
     vblank_finish(d, AAR_E_IO);
     aar_serve_display_reset(d);
     done->result = AAR_OK;

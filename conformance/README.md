@@ -1,8 +1,8 @@
 # AAR conformance suite
 
 This suite checks whether a platform implements the AAR standard
-([specification section 11](../spec/aar.md#11-conformance)). Version 0.2
-of the suite tests API 0.6.
+([specification section 11](../spec/aar.md#11-conformance)). Version 0.3
+of the suite tests API 0.7.
 
 | Path | Content |
 |---|---|
@@ -45,7 +45,8 @@ you pass `INTERACTIVE`:
   so that you are looking when it starts. It runs, and the question (`y/n`) comes
   right after it. Such tests include C-DISPLAY.17 (a picture for 5 seconds), C-DISPLAY.30 (a
   window title and four mouse pointers, 12 seconds), C-DISPLAY.31 (resizing a window by hand
-  for 25 seconds),
+  for 25 seconds), C-DISPLAY.39 (four colour bars that must stay steady while the palette
+  changes with every frame, 8 seconds),
   C-INPUT.11 (a grey screen for 12 seconds in which to use the keyboard, mouse and joystick),
   C-INPUT.17 (a window for 20 seconds in which to press each mouse button, turn the wheel and
   type) and C-AUDIO.12 (a tone for 2 seconds).
@@ -180,8 +181,8 @@ the pinned cross compiler and the payloads of both profiles, each checked by
 
 ```
 aar-conf
-a32/conf_<area>.elf       (18 payloads)
-a64/conf_<area>.elf       (18 payloads)
+a32/conf_<area>.elf       (20 payloads)
+a64/conf_<area>.elf       (20 payloads)
 negative/MANIFEST
 negative/a32/*.aarimg
 negative/a64/*.aarimg
@@ -238,6 +239,7 @@ aar-conf DIR=<directory that holds a32 and a64> PROFILE=a32 TO=RAM:conf-a32.txt
 | `ONLY` | Run only the ids that start with this text, for example `C-TIME` or `C-FILE.4`. The verdict is then `PARTIAL` |
 | `ROOT` | The directory the payloads' relative file paths resolve under and where the runner prepares fixtures. Default `T:aar-conf` |
 | `INTERACTIVE` | Ask the operator for the operator tests |
+| `BLOCK` | `<rw store>,<ro store>`: the block stores C-BLOCK may use (see [Block group](#block-group)). The ro part is optional |
 
 A full report returns 0 for `CONFORMS` and 10 for `DOES-NOT-CONFORM`.
 An `ONLY` run returns 10 if a selected MUST test fails, otherwise 0.
@@ -262,6 +264,41 @@ The host can also exercise IPv6 when its socket stack supports it. The
 reference Amiga client uses an IPv4 stack, so the suite accepts
 `AAR_E_NOSYS` for an IPv6 socket there. Run the platform test to check its
 actual client stack and policy.
+
+### Code generation group
+
+Run `aar-conf ONLY=C-CODEGEN` to check the code generation group. The payload
+writes small functions into code regions and calls them, in the instruction
+set of the profile. C-CODEGEN.13 and C-CODEGEN.14 end the app on purpose with
+a store to the executable view and a call into the writable view; the second
+applies only where `AARInfo.flags` has `AAR_INFOF_ISOLATED`. C-CODEGEN.15 runs
+the payload four times to check that exit and fault free the regions.
+
+If the platform does not declare `AAR_GROUP_CODEGEN`, the runner reports
+`SKIP group not declared`.
+
+### Block group
+
+C-BLOCK needs stores that the platform lists, and the user exposes them
+(spec 8.11). Name two of them with `BLOCK`:
+
+```text
+aar-conf ONLY=C-BLOCK BLOCK=<rw store>,<ro store>
+```
+
+The rw store must be writable, at least 8 sectors, and hold nothing you want
+to keep: the tests overwrite it. The ro store must be listed with
+`AAR_BLOCKF_READONLY`; the tests only read it. Name one when the platform can
+make a store read-only: without it C-BLOCK.6 checks only that a write on a
+read open is `AAR_E_BADF`. Without `BLOCK`, C-BLOCK.1, C-BLOCK.2 and C-BLOCK.9 run and the
+other rows report `SKIP no store`, which a platform that declares the group
+cannot have in a conforming report. Pass `BLOCK` to the full run as well.
+
+If the platform does not declare `AAR_GROUP_BLOCK`, the runner reports
+`SKIP group not declared`. With the SDL host runner, start the payload with
+`--block-dir <directory>` and the app arguments `conf:block=<rw>` and
+`conf:block-ro=<ro>` (see the
+[host runner](../host-runner/README.md)).
 
 ### Audio routes
 
@@ -312,7 +349,7 @@ comments: the console output of the payloads and diagnostics.
 Example report excerpt:
 
 ```
-AAR-CONF-SUITE 0.2 a32
+AAR-CONF-SUITE 0.3 a32
 AAR-CONF-INFO api_major=0
 AAR-CONF-INFO groups=0x17
 ...

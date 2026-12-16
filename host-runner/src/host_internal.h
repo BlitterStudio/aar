@@ -42,13 +42,28 @@
 /* Private heap: an arena reserved up front, committed in AAR_HEAP_GRANULE. */
 #define HOST_ARENA_BYTES (8u << 20)
 
+/* Code regions: at most the private limit, in at most this many regions (the
+ * limit holds that many heap granules). */
+#define HOST_CODE_LIMIT ((uint64_t)HOST_ARENA_BYTES)
+#define HOST_CODE_REGIONS ((int)(HOST_ARENA_BYTES / AAR_HEAP_GRANULE))
+
+/* Block stores: 512-byte sectors, at most 256 per transfer, 8 open stores. */
+#define HOST_BLOCK_SECTOR 512u
+#define HOST_BLOCK_MAX_SECTORS 256u
+#define HOST_BLOCK_OPEN 8
+
 /* What the table's groups word says this runner implements: the groups below
- * always, and AAR_GROUP_GL when host_gl_init found a usable context. The
- * network group is always present: without --net every call is AAR_E_ACCES. */
+ * always, AAR_GROUP_GL when host_gl_init found a usable context,
+ * AAR_GROUP_CODEGEN when the host maps code regions (host_codegen_init) and
+ * AAR_GROUP_BLOCK with --block-dir. The network group is always present:
+ * without --net every call is AAR_E_ACCES. */
 #define HOST_GROUPS_BASE (AAR_GROUP_DISPLAY | AAR_GROUP_INPUT | \
                           AAR_GROUP_AUDIO | AAR_GROUP_SERVICES | \
                           AAR_GROUP_NET)
-#define HOST_GROUPS (HOST_GROUPS_BASE | (host_gl_available() ? AAR_GROUP_GL : 0u))
+#define HOST_GROUPS (HOST_GROUPS_BASE | \
+                     (host_gl_available() ? AAR_GROUP_GL : 0u) | \
+                     (host_codegen_available() ? AAR_GROUP_CODEGEN : 0u) | \
+                     (host_block_available() ? AAR_GROUP_BLOCK : 0u))
 
 struct host_options {
     const char *root;
@@ -68,6 +83,7 @@ struct host_options {
     int net;
     int no_async_files;
     const char *env_dir;
+    const char *block_dir;
 };
 
 struct host_options *host_options(void);
@@ -176,5 +192,26 @@ uint64_t host_shared_used(void);
 void host_net_init(void);
 void host_net_shutdown(void);
 void host_net_bind(aar_api *api);
+
+/* memory.c, for codegen.c: code bytes charged to the private limit. */
+int host_code_charge(uint64_t bytes);
+void host_code_release(uint64_t bytes);
+uint64_t host_code_used(void);
+
+/* codegen.c: the code generation group. host_codegen_init tries one DUAL
+ * mapping and offers the group only when that works; host_codegen_shutdown
+ * unmaps every region the app left. */
+void host_codegen_init(void);
+int host_codegen_available(void);
+void host_codegen_shutdown(void);
+void host_codegen_bind(aar_api *api);
+
+/* block.c: the block group, over the files of a directory (--block-dir).
+ * host_block_init returns -1 when the directory cannot be read.
+ * host_block_shutdown flushes and closes every store the app left open. */
+int host_block_init(const char *dir);
+int host_block_available(void);
+void host_block_shutdown(void);
+void host_block_bind(aar_api *api);
 
 #endif

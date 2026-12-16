@@ -92,7 +92,11 @@ struct aar_serve_done {
  * also shows the surface in a window on the public screen and scaled to the
  * screen or window (AAR_DISPLAY_WINDOW, AAR_DISPLAY_SCALE); a replacement
  * table is granted none of the AAR_DISPCAP_WINDOW, _RESIZE, _POINTER_ABS,
- * _TEXT_INPUT, _CLOSE_REQUEST and _SCALED caps. */
+ * _TEXT_INPUT, _CLOSE_REQUEST and _SCALED caps. AAR_DISPCAP_PALETTE_SYNC is
+ * granted to either table for a CLUT8 surface that asked for it
+ * (AAR_DISPLAY_PALETTE_SYNC) when the table has load_rgb32: the loop then
+ * completes each palette request at once, holds its colours and calls
+ * load_rgb32 just before the next flip calls change_buffer, pan or present. */
 struct aar_serve_display_ops {
     void *ctx;                      /* the first argument of every call */
     /* DISPLAY_OPEN: opens the screen, finds the tokens of its bitmaps and fills
@@ -111,8 +115,10 @@ struct aar_serve_display_ops {
     /* Wait for the top of frame (NULL: do not). Synchronous. */
     void (*wait_tof)(void *ctx);
     /* A palette: (count << 16) | first, then three 32 bit words per colour,
-     * then 0 (the LoadRGB32 table). NULL: a palette request completes with
-     * AAR_E_NOSYS. Synchronous. */
+     * then 0 (the LoadRGB32 table, one run of colours). NULL: a palette
+     * request completes with AAR_E_NOSYS. Synchronous. With
+     * AAR_DISPCAP_PALETTE_SYNC a flip may call it several times, one run of
+     * the held colours each, before it shows its frame. */
     void (*load_rgb32)(void *ctx, const uint32_t *table);
     /* Close the screen (DISPLAY_CLOSE, and at aar_serve_destroy). NULL: nothing
      * to close. Synchronous. */

@@ -20,8 +20,11 @@ static const struct aar_plat_info info_default = {
     sizeof(struct aar_plat_info),
     AAR_PLATFORM_ZZ9000,
     AAR_PROFILEF_A32 | AAR_PROFILEF_A64,
-    /* The fixture posts raw service requests for every group, including NET. */
-    AAR_GROUPS_DEFINED,
+    /* The fixture posts raw service requests for every group the client takes
+     * part in, including NET. CODEGEN and BLOCK are served by a runtime alone,
+     * and this reference platform has neither. */
+    AAR_GROUP_DISPLAY | AAR_GROUP_INPUT | AAR_GROUP_AUDIO | AAR_GROUP_GL |
+        AAR_GROUP_SERVICES | AAR_GROUP_NET,
     0u,                 /* flags */
     0u,                 /* max_apps: limited by resources */
     0x01000000u,        /* max_image_bytes */
@@ -155,6 +158,7 @@ static int op_query(struct aar_plat *p, struct aar_plat_query *q)
 {
     q->groups = 0u;
     q->queue_depth = REFPLAT_DEPTH;
+    q->api_minor = refplat.api_minor;
     if (p->info->platform_id != AAR_PLATFORM_ZZ9000)
         return AAR_OK;
     q->platform[AAR_ZZ9000_INFO_RECORDS_FREE] = refplat.max_claims - live_count();

@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# aar.library client API (0.6)
+# aar.library client API (0.7)
 
 This is the reference for programs that run AAR apps from the Amiga side: a
 launcher, a test tool, a debugger. An app (the ARM side) uses
@@ -38,6 +38,11 @@ The request ops `AAR_OP_*`, the argument and result indexes `AAR_A_*` and
 `AAR_GROUP_NET` in `AARInfo.groups` describes runtime support. Network
 permission is set by the client. Clients using `aar_serve` can opt in with
 `AAR_SERVEF_NET`; see the [serving loop's network policy](aar-serve-api.md#network).
+
+`AARInfo.groups` may also carry `AAR_GROUP_CODEGEN` and `AAR_GROUP_BLOCK` (API
+0.7): the runtime gives its apps code regions and block stores. The runtime
+serves both alone: no request of either group reaches the client. The library
+takes the bits from the platform, like the other groups.
 
 ## Using the library
 
@@ -224,7 +229,7 @@ limit or does not report it.
 |---|---|---|
 | 0 | `size` | sizeof, set by the caller |
 | 4 | `api_major` | the API major the platform implements |
-| 8 | `api_minor` | the API minor |
+| 8 | `api_minor` | the API minor the platform's runtime implements (spec 3.6), at most the library's `AAR_API_MINOR` |
 | 12 | `platform_id` | `AAR_PLATFORM_*` |
 | 16 | `profiles` | mask of `AAR_PROFILEF_*` |
 | 20 | `groups` | `AAR_GROUP_*` the platform provides |
@@ -249,8 +254,12 @@ limit or does not report it.
 
 What the probe reports on success (48 bytes). Compare the note's `profile`,
 API version and required groups with the platform's `AARInfo`. The probe
-checks API compatibility against the library, not the platform. On failure
-it leaves the caller's structure unchanged; do not use it as probe output.
+checks API compatibility against the library, not the platform. A runtime can
+implement an older minor than the library: an image whose `api_minor_required`
+is above `AARInfo.api_minor` passes the probe, and its load fails with
+`AAR_E_VERSION`. Comparing the two refuses it before anything is claimed, as
+aar-run does. On failure the probe leaves the caller's structure unchanged; do
+not use it as probe output.
 
 | Offset | Field | Meaning |
 |---|---|---|

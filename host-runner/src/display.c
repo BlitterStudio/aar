@@ -24,12 +24,20 @@
  * calls below. The other flags (pointer position, text input, close request)
  * are honoured by input.c, which reads the granted caps from here.
  *
+ * AAR_DISPLAY_PALETTE_SYNC is granted when asked for. Without it a palette
+ * change goes into the palette that converts frames at once. With it the
+ * change is staged, and each flip or present takes the staged palette along
+ * with its frame: a synchronous flip applies it before the frame is shown, an
+ * async flip when the pending frame is shown, so a change made after an
+ * async flip waits for the next one.
+ *
  * SPDX-License-Identifier: MIT
  */
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
 #endif
 #include "host_internal.h"
+#include "aar_host.h"
 #include "aar/detail/present_feedback.h"
 
 #include <SDL.h>
@@ -41,7 +49,8 @@
 #define HOST_DISPLAY_FLAGS \
     (AAR_DISPLAY_VSYNC | AAR_DISPLAY_LATEST | AAR_DISPLAY_WINDOW | \
      AAR_DISPLAY_RESIZABLE | AAR_DISPLAY_POINTER_ABS | \
-     AAR_DISPLAY_TEXT_INPUT | AAR_DISPLAY_CLOSE_REQUEST | AAR_DISPLAY_SCALE)
+     AAR_DISPLAY_TEXT_INPUT | AAR_DISPLAY_CLOSE_REQUEST | AAR_DISPLAY_SCALE | \
+     AAR_DISPLAY_PALETTE_SYNC)
 #define HOST_TITLE_MAX 255u
 #define HOST_MODE_FORMATS \
     ((1u << AAR_FMT_RGB565) | (1u << AAR_FMT_BGRA8888) | (1u << AAR_FMT_CLUT8))
@@ -58,7 +67,11 @@ struct host_display {
     uint64_t pending_id;
     uint32_t dropped;
     int latest;
-    uint32_t palette[256];
+    uint32_t palette[256];       /* converts the frames that are shown */
+    uint32_t staged[256];        /* PALETTE_SYNC: the app's changes */
+    uint32_t pending_palette[256]; /* PALETTE_SYNC: goes with the pending frame */
+    int staged_dirty;
+    int pending_palette_set;
     uint8_t *convert;
     uint8_t *shown;
     uint32_t shown_bytes;
@@ -374,11 +387,34 @@ void host_display_cancel_tracked(void)
         cancel_pending();
 }
 
+/* PALETTE_SYNC: the staged palette goes with the frame a flip submits. */
+static void palette_with_flip(int async)
+{
+    if (!(disp.caps & AAR_DISPCAP_PALETTE_SYNC))
+        return;
+    if (async) {
+        if (disp.staged_dirty) {
+            memcpy(disp.pending_palette, disp.staged, sizeof disp.staged);
+            disp.pending_palette_set = 1;
+        }
+    } else if (disp.staged_dirty || disp.pending_palette_set) {
+        /* A latest-mode flip replaced a pending frame: the staged palette
+         * holds that frame's changes too. */
+        memcpy(disp.palette, disp.staged, sizeof disp.staged);
+        disp.pending_palette_set = 0;
+    }
+    disp.staged_dirty = 0;
+}
+
 static void complete_pending(void)
 {
     int was = disp.pending;
     uint64_t id = take_pending();
 
+    if (disp.pending_palette_set) {
+        memcpy(disp.palette, disp.pending_palette, sizeof disp.palette);
+        disp.pending_palette_set = 0;
+    }
     (void)present_pixels(was, id, 0);
     disp.showing = was;
     if (!disp.latest)
@@ -518,6 +554,8 @@ static int api_display_open(uint32_t w, uint32_t h, uint32_t format,
         disp.caps |= AAR_DISPCAP_CLOSE_REQUEST;
     if (flags & AAR_DISPLAY_SCALE)
         disp.caps |= AAR_DISPCAP_SCALED;
+    if (flags & AAR_DISPLAY_PALETTE_SYNC)
+        disp.caps |= AAR_DISPCAP_PALETTE_SYNC;
     disp.nbuf = disp.latest ? 3 : 2;
     disp.showing = 0;
     disp.drawing = 1;
@@ -528,6 +566,7 @@ static int api_display_open(uint32_t w, uint32_t h, uint32_t format,
     memcpy(disp.title, "aar-host", 9);
     for (i = 0; i < 256; i++)
         disp.palette[i] = (uint32_t)i << 16 | (uint32_t)i << 8 | (uint32_t)i;
+    memcpy(disp.staged, disp.palette, sizeof disp.staged);
     for (i = 0; i < disp.nbuf; i++) {
         disp.buf[i] = (uint8_t *)calloc(1, (size_t)bytes);
         if (!disp.buf[i])
@@ -586,6 +625,7 @@ static int flip_pixels(int async, uint64_t *out)
         return AAR_E_BUSY;
     if (out && !(id = reserve_frame(out)))
         return AAR_E_BUSY;
+    palette_with_flip(async);
     if (old >= 0) {
         disp.dropped++;
         finish_tracked(take_pending(), AAR_PRESENT_REPLACED,
@@ -654,16 +694,27 @@ static int api_display_refresh(aar_surface *surface)
 static int api_display_set_palette(uint32_t surface_id, uint32_t first,
                                    uint32_t count, const uint32_t *rgb)
 {
-    uint32_t i;
-
     if (!valid_id(surface_id))
         return AAR_E_INVAL;
     if (disp.format != AAR_FMT_CLUT8)
         return AAR_E_INVAL;
     if (!rgb || count == 0u || first > 255u || count > 256u - first)
         return AAR_E_INVAL;
-    for (i = 0; i < count; i++)
-        disp.palette[first + i] = rgb[i];
+    if (disp.caps & AAR_DISPCAP_PALETTE_SYNC) {
+        memcpy(disp.staged + first, rgb, count * sizeof *rgb);
+        disp.staged_dirty = 1;
+    } else {
+        memcpy(disp.palette + first, rgb, count * sizeof *rgb);
+    }
+    return AAR_OK;
+}
+
+int aar_host_display_palette(uint32_t first, uint32_t count, uint32_t *rgb)
+{
+    if (!disp.open || disp.format != AAR_FMT_CLUT8 || !rgb || count == 0u ||
+        first > 255u || count > 256u - first)
+        return AAR_E_INVAL;
+    memcpy(rgb, disp.palette + first, count * sizeof *rgb);
     return AAR_OK;
 }
 
@@ -853,6 +904,22 @@ static int api_display_modes(aar_display_mode *out, uint32_t max,
     return count > max ? AAR_E_NOSPC : AAR_OK;
 }
 
+/* 1 when any byte of [p, p + n) lies in one of the surface's buffers. */
+static int in_buffers(const void *p, size_t n)
+{
+    uintptr_t a = (uintptr_t)p;
+    uintptr_t size = (uintptr_t)disp.pitch * disp.h;
+    int i;
+
+    for (i = 0; i < disp.nbuf; i++) {
+        uintptr_t base = (uintptr_t)disp.buf[i];
+
+        if (base && a < base + size && base < a + n)
+            return 1;
+    }
+    return 0;
+}
+
 static int api_display_resize(uint32_t id, uint32_t w, uint32_t h,
                               aar_surface *out)
 {
@@ -867,6 +934,9 @@ static int api_display_resize(uint32_t id, uint32_t w, uint32_t h,
     if (host_stop_requested())
         return AAR_E_IO;
     if (!valid_id(id) || !out)
+        return AAR_E_INVAL;
+    /* The buffers are freed below, so *out must not lie in one of them. */
+    if (in_buffers(out, sizeof *out))
         return AAR_E_INVAL;
     if (!(disp.caps & AAR_DISPCAP_RESIZE))
         return AAR_E_NOSYS;

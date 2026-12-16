@@ -948,6 +948,125 @@ int aar_display_set_menu(uint32_t surface_id, const aar_menu_entry *entries,
     return AAR_E_NOSYS;
 }
 
+int aar_code_alloc(uint64_t bytes, uint32_t flags, aar_code_region *out)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, code_alloc) && api->code_alloc)
+        return api->code_alloc(bytes, flags, out);
+    return AAR_E_NOSYS;
+}
+
+int aar_code_sync(const void *rx, uint64_t bytes)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, code_sync) && api->code_sync)
+        return api->code_sync(rx, bytes);
+    return AAR_E_NOSYS;
+}
+
+int aar_code_sync_all(const aar_code_region *region)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, code_sync_all) && api->code_sync_all)
+        return api->code_sync_all(region);
+    return AAR_E_NOSYS;
+}
+
+int aar_code_free(aar_code_region *region)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, code_free) && api->code_free)
+        return api->code_free(region);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_list(aar_block_info *out, uint32_t max, uint32_t *out_n)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_list) && api->block_list)
+        return api->block_list(out, max, out_n);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_open(const char *name, uint32_t mode, aar_block_info *info)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_open) && api->block_open)
+        return api->block_open(name, mode, info);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_close(int id)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_close) && api->block_close)
+        return api->block_close(id);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_read(int id, uint64_t sector, uint32_t count, void *buf)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_read) && api->block_read)
+        return api->block_read(id, sector, count, buf);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_write(int id, uint64_t sector, uint32_t count, const void *buf)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_write) && api->block_write)
+        return api->block_write(id, sector, count, buf);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_flush(int id)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_flush) && api->block_flush)
+        return api->block_flush(id);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_read_async(int id, uint64_t sector, uint32_t count, void *buf,
+                         uint32_t *ticket)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_read_async) && api->block_read_async)
+        return api->block_read_async(id, sector, count, buf, ticket);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_write_async(int id, uint64_t sector, uint32_t count,
+                          const void *buf, uint32_t *ticket)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_write_async) && api->block_write_async)
+        return api->block_write_async(id, sector, count, buf, ticket);
+    return AAR_E_NOSYS;
+}
+
+int aar_block_collect(uint32_t ticket, int32_t *status)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, block_collect) && api->block_collect)
+        return api->block_collect(ticket, status);
+    return AAR_E_NOSYS;
+}
+
 int aar_display_pointer(uint32_t id, uint32_t mode, const aar_pointer *image)
 {
     const aar_api *api = aar_api_ptr;

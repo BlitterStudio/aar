@@ -84,6 +84,105 @@ library needs no change for it; see [aar-serve-api.md](aar-serve-api.md). A
 client that is not `aar_serve` serves the ops itself under the same rules, or
 completes them with `AAR_E_NOSYS` (spec 9.6).
 
+### The code generation group (optional)
+
+A platform that lets apps run code they generate sets `AAR_GROUP_CODEGEN`
+(minor 7). The rules are
+[spec section 8.10](../spec/aar.md#810-code-generation-aar_group_codegen) and
+the calls are in the [reference](aar-api.md#code-generation-group). The
+runtime serves the group alone; the transport and the client have no part.
+
+- Fill the four slots, `code_alloc` through `code_free`, and report
+  `aar_info.code_limit`, at most the private limit. Without the group the bit
+  is clear, the slots are NULL or absent, and `code_limit` and `code_used`
+  are 0.
+- Grant `AAR_CODE_DUAL`: map the same physical pages twice in the app's
+  address space, once writable and never executable (`rw`) and once
+  executable and never writable (`rx`), at different addresses. Grant
+  `AAR_CODE_RWX` (one view, `rw == rx`) or refuse it with `AAR_E_NOSYS`.
+  Round each region up to `heap_granule` and zero it.
+- Charge the bytes to the app's private memory, so they count in
+  `aar_heap_info.committed` and against its `limit`, and report them in
+  `aar_info.code_used`. Support at least `AAR_MIN_CODE_REGIONS` (4) live
+  regions. Over a limit, out of pool or out of regions is `AAR_E_NOMEM`.
+- Make `aar_code_sync(rx, bytes)` cheap and exact: check that the range lies
+  in the `rx` view of one live region, then clean the data cache to the point
+  of unification by address over the range, invalidate the instruction cache
+  and the branch predictor for it, and finish with DSB and ISB. Do no
+  cache-wide clean or invalidate for a short range, because a JIT calls it
+  once per translated block. When it returns, the range must be fetchable on
+  whichever core runs the app next. On a platform that moves apps between
+  cores the maintenance has to reach every core that may run the app; the
+  by-address operations of ARMv7 with the multiprocessing extensions and of
+  ARMv8 are broadcast within the inner shareable domain, which does that.
+- On A32, `DCCMVAU`, `ICIMVAU` and `BPIMVA` are privileged, so the slot is a
+  trap into the runtime. On A64 where the kernel sets `SCTLR_EL1.UCI`, `DC
+  CVAU` and `IC IVAU` work at EL0 and the slot may be a plain user-mode
+  function that does the maintenance inline; keep the call in the table
+  either way.
+- Keep code regions private: never a shared buffer, no host token. A fault in
+  generated code is an app fault (spec 5.3). The image's text stays
+  read-only, and the loader keeps refusing a segment that is both writable
+  and executable (spec 2.2).
+- Free every region, both views, at exit, stop and fault.
+
+**ZZ9000 note.** The runtime maps both views in the app's translation
+table, and `code_sync` traps into the firmware to do the A32 maintenance by
+address.
+
+### The block storage group (optional)
+
+A platform that keeps disk images for apps on its own storage sets
+`AAR_GROUP_BLOCK` (minor 7). The rules are
+[spec section 8.11](../spec/aar.md#811-block-storage-aar_group_block) and the
+calls are in the [reference](aar-api.md#block-storage-group). The runtime
+serves the group alone, and the sectors never cross the transport.
+
+- Fill the nine slots, `block_list` through `block_collect`.
+- Decide what a store is (a file, a partition, an area of flash) and document
+  how the user creates one, exposes it to apps and makes it read-only. List
+  only the stores the user exposed; an app opens a store by name and never
+  reaches a raw device, a partition or a path. Never expose the platform's
+  own boot data as a writable store.
+- Check names (1 to 63 bytes of `[A-Za-z0-9._-]`, not starting with `.`) and
+  compare them without regard to ASCII case.
+- Enforce one writer: a write open excludes every other open of the store,
+  by any app and by the platform's own use of it, and a read open is refused
+  while a writer holds it (`AAR_E_BUSY`). Report `AAR_BLOCKF_IN_USE` for a
+  store open for writing. A write open of a read-only store is
+  `AAR_E_ACCES`.
+- Give block ids from an id space of their own, allow at least
+  `AAR_MIN_BLOCK_OPEN` (4) open stores per app, and report `max_sectors` of
+  at least `AAR_MIN_BLOCK_SECTORS` (128) and a `sector_size` that is a power
+  of two, at least 512.
+- Park the app during a synchronous read, write or flush. Accept a buffer of
+  any alignment (bounce it when the controller needs alignment). An error of
+  the medium is `AAR_E_IO`.
+- `block_flush` returns once every completed write on the id is on the
+  medium. `block_close` flushes first, and waits for a pending transfer on
+  the id.
+- Keep one pending ticket per app, counted until `block_collect` consumes
+  it, even after the transfer has finished.
+- Flush and close every store of an app when it exits, stops or faults, so a
+  fault never leaves a store open for writing.
+
+**ZZ9000 note.** A store is a preallocated image file in a folder on the
+FAT32 partition of the card's SD card.
+
+### Palette changes with the frame (client)
+
+`AAR_DISPLAY_PALETTE_SYNC` (minor 7, spec 8.2) asks that palette changes
+take effect with the next flipped frame. The client grants
+`AAR_DISPCAP_PALETTE_SYNC` (bit 10) in the cap bits of its `DISPLAY_OPEN`
+reply only if it can keep that promise. With the cap, it holds every
+`AAR_OP_DISPLAY_PALETTE` request it receives until the next
+`AAR_OP_DISPLAY_FLIP` and applies the colours just before it shows that
+frame, in the order the requests arrived. The runtime's part is to post
+every palette request the app made before a flip ahead of that flip's
+request in the submission queue. A runtime that completes flips itself,
+without the client (a card-owned latest-frame mode), applies the palette
+with the frame or clears the cap.
+
 ### The host transport
 
 A platform supplies three things (see [transport.md](transport.md), "What a
@@ -450,6 +549,9 @@ runs raised, and a new one belongs there.
 - [ ] The app is entered with the state of the entry contract; `conf_entry` passes.
 - [ ] The table has every core slot, and `aar_info` is complete.
 - [ ] A platform with `AAR_GROUP_NET` fills all fourteen network slots, reports `max_sockets` of at least 16, draws socket ids from the file id space and parks network requests with no timeout of its own.
+- [ ] A platform with `AAR_GROUP_CODEGEN` grants dual-mapped code regions, charges them to the private limit and syncs a short range without a cache-wide flush.
+- [ ] A platform with `AAR_GROUP_BLOCK` exposes only the stores the user chose, never its boot data writable, enforces one writer, and flushes and closes every store when an app ends.
+- [ ] A client that grants `AAR_DISPCAP_PALETTE_SYNC` holds palette requests until the next flip.
 - [ ] The transport uses the layouts and barriers of `aar/transport.h`; the doorbell loses nothing when it is missed.
 - [ ] `aar.library` runs over the platform layer (`aar_plat.h`).
 - [ ] `aar-conf` ran for every declared profile, with the operator tests, and `check_results.py report --require-conforms` accepts the report.

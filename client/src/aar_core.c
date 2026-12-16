@@ -758,7 +758,9 @@ int aar_core_query(aar_core *c, AARInfo *info)
     memset(&local, 0, sizeof(local));
     local.size = info->size;
     local.api_major = AAR_API_MAJOR;
-    local.api_minor = AAR_API_MINOR;
+    /* The runtime may implement an older minor than this library knows: an
+     * app is judged against what the runtime serves (spec 3.6). */
+    local.api_minor = q.api_minor && q.api_minor < AAR_API_MINOR ? q.api_minor : AAR_API_MINOR;
     local.platform_id = pi->platform_id;
     local.profiles = pi->profiles;
     local.groups = pi->groups | q.groups;

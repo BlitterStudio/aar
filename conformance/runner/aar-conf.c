@@ -6,6 +6,7 @@
  *
  *   aar-conf [DIR <payload directory>] [PROFILE a32|a64] [TO <file>]
  *            [ONLY <id prefix>] [ROOT <directory>] [INTERACTIVE]
+ *            [BLOCK <rw store>,<ro store>]
  *
  * It prints, to the Shell and to TO,
  *
@@ -972,6 +973,21 @@ static void dump_info(void)
         conf_emitf("AAR-CONF-INFO platform%d=0x%lx", k, (unsigned long)i->platform[k]);
 }
 
+/* BLOCK is <rw store> or <rw store>,<ro store>, each name 1 to AAR_BLOCK_NAME_MAX bytes. The
+ * payload checks the characters; the length bounds the argument the runner builds. */
+static int block_option_ok(const char *v)
+{
+    size_t rw = strcspn(v, ",");
+    const char *ro;
+
+    if (rw == 0 || rw > AAR_BLOCK_NAME_MAX)
+        return 0;
+    if (v[rw] == '\0')
+        return 1;
+    ro = v + rw + 1;
+    return ro[0] != '\0' && strlen(ro) <= AAR_BLOCK_NAME_MAX && strchr(ro, ',') == NULL;
+}
+
 static int stack_ok(void)
 {
     struct Task *task = FindTask(NULL);
@@ -1135,7 +1151,7 @@ static int report(void)
     return ok || (conf_g.only && must_fail == 0) ? RETURN_OK : RETURN_ERROR;
 }
 
-enum { A_DIR, A_PROFILE, A_TO, A_ONLY, A_ROOT, A_INTERACTIVE, A_COUNT };
+enum { A_DIR, A_PROFILE, A_TO, A_ONLY, A_ROOT, A_INTERACTIVE, A_BLOCK, A_COUNT };
 
 int main(void)
 {
@@ -1144,7 +1160,7 @@ int main(void)
     int code = RETURN_FAIL;
 
     memset(args, 0, sizeof args);
-    rda = ReadArgs((CONST_STRPTR)"DIR,PROFILE/K,TO/K,ONLY/K,ROOT/K,INTERACTIVE/S",
+    rda = ReadArgs((CONST_STRPTR)"DIR,PROFILE/K,TO/K,ONLY/K,ROOT/K,INTERACTIVE/S,BLOCK/K",
                    args, NULL);
     if (!rda) {
         PrintFault(IoErr(), (CONST_STRPTR)"aar-conf");
@@ -1154,6 +1170,7 @@ int main(void)
     conf_g.root = args[A_ROOT] ? (const char *)args[A_ROOT] : DEFAULT_ROOT;
     conf_g.only = args[A_ONLY] ? (const char *)args[A_ONLY] : NULL;
     conf_g.interactive = args[A_INTERACTIVE] != 0;
+    conf_g.block = args[A_BLOCK] ? (const char *)args[A_BLOCK] : NULL;
     out_fh = Output();
     if (args[A_TO]) {
         to_fh = Open((CONST_STRPTR)args[A_TO], MODE_NEWFILE);
@@ -1162,6 +1179,10 @@ int main(void)
     }
     if (!stack_ok()) {
         put_text("aar-conf: run Stack 32768 first.\n");
+        goto done;
+    }
+    if (conf_g.block && !block_option_ok(conf_g.block)) {
+        put_text("aar-conf: BLOCK takes <rw store> or <rw store>,<ro store>, each name 1 to 63 bytes.\n");
         goto done;
     }
     AARBase = OpenLibrary((CONST_STRPTR)AAR_LIB_NAME, AAR_LIB_VERSION);

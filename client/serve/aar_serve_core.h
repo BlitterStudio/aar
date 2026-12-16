@@ -958,6 +958,15 @@ int aar_serve_console_output_pending(const struct aar_serve_console *c);
 /* DISPLAY_MODES: the most records one request reports. */
 #define AAR_SERVE_MODES_MAX 256u
 
+/* Palette colours held for a flip (AAR_DISPCAP_PALETTE_SYNC). set marks the
+ * entries written, rgb holds their 0x00RRGGBB; a later write of an entry
+ * replaces an earlier one, so loading the marked entries gives the palette
+ * the requests made in call order. */
+struct aar_serve_palette {
+    uint32_t set[256u / 32u];
+    uint32_t rgb[256];
+};
+
 struct aar_serve_display {
     struct aar_serve_display_ops ops;
     const struct aar_serve_sink *sink;
@@ -989,6 +998,13 @@ struct aar_serve_display {
     struct aar_serve_req flip_req;
     int flip_queued; /* one more flip arrived meanwhile */
     struct aar_serve_req flip_next;
+
+    /* With AAR_DISPCAP_PALETTE_SYNC, palette requests complete at once and
+     * their colours wait here: pal[pal_held] for the next flip request,
+     * the other for flip_next. A flip loads them just before it shows its
+     * frame. */
+    struct aar_serve_palette pal[2];
+    uint32_t pal_held;
 };
 
 void aar_serve_display_init(struct aar_serve_display *d,
@@ -1005,8 +1021,9 @@ uint32_t aar_serve_display_layout(uint32_t format);
  * features are the AAR_DISPCAP_* bits the screen could provide (the built-in
  * backend reports what it managed to open: WINDOW, SCALED, and POINTER_ABS,
  * TEXT_INPUT and CLOSE_REQUEST when an input window exists; a replacement
- * table reports none). The result is the base caps, plus each feature that
- * was asked for; RESIZE needs WINDOW as well as RESIZABLE. */
+ * table reports none; aar_serve_display_opened adds PALETTE_SYNC for a CLUT8
+ * surface whose table has load_rgb32). The result is the base caps, plus each
+ * feature that was asked for; RESIZE needs WINDOW as well as RESIZABLE. */
 uint16_t aar_serve_display_caps(uint32_t open_flags, uint32_t features);
 /* Records the screen DISPLAY_OPEN made and fills its completion. front,
  * back and spare are tokens (board offsets) of the bitmap memory: for

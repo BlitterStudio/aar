@@ -621,6 +621,21 @@ static void test_probe(void)
     CHECK(info.profile == mem.profile && info.groups_required == 0xEEEEEEEEu);
     CHECK(v_probe_memory(NULL, 100, &mem) == AAR_E_INVAL);
     free(half);
+    /* A runtime of minor 6 under a library of minor 7: AARQuery reports 6, so
+     * a launcher that compares the probed note with it (aar-run) refuses an
+     * image that needs 7 before it claims anything. */
+    {
+        AARInfo q;
+
+        refplat.api_minor = 6u;
+        memset(&q, 0, sizeof(q));
+        q.size = sizeof(q);
+        CHECK(v_query(&q) == AAR_OK && q.api_minor == 6u);
+        info.size = sizeof(info);
+        CHECK(v_probe_file("Work:good.elf", &info) == AAR_OK);
+        CHECK(info.api_minor_required == AAR_API_MINOR && info.api_minor_required > q.api_minor);
+        refplat.api_minor = 0u;
+    }
 }
 
 static void put_keys(AARHandle *h, int n)

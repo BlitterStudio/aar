@@ -40,11 +40,11 @@ extern "C" {
 /* ---- Versioning (spec 3.6) ------------------------------------------------ */
 
 #define AAR_API_MAJOR 0u
-#define AAR_API_MINOR 6u
+#define AAR_API_MINOR 7u
 /* The oldest minor whose table layout this header describes. Before 1.0 a
  * minor may move slots (0.6 did), so a runtime built from this header refuses
  * a note with an api_minor_required below this value as well as one above
- * AAR_API_MINOR (spec 3.6). */
+ * AAR_API_MINOR (spec 3.6). Minor 7 only appends, so 0.6 apps still load. */
 #define AAR_API_MINOR_OLDEST 6u
 #define AAR_API_VERSION ((AAR_API_MAJOR << 16) | AAR_API_MINOR)
 
@@ -178,8 +178,11 @@ extern "C" {
 #define AAR_GROUP_GL       (1u << 3)
 #define AAR_GROUP_SERVICES (1u << 4)
 #define AAR_GROUP_NET      (1u << 5)
-#define AAR_GROUPS_DEFINED 0x0000003Fu
-/* Bits 6 to 27 are reserved for later versions of the standard: a platform
+/* Minor 7. Both are served by the runtime alone; the client has no part. */
+#define AAR_GROUP_CODEGEN  (1u << 6) /* executable code regions (spec 8.10) */
+#define AAR_GROUP_BLOCK    (1u << 7) /* platform block stores (spec 8.11) */
+#define AAR_GROUPS_DEFINED 0x000000FFu
+/* Bits 8 to 27 are reserved for later versions of the standard: a platform
  * must not set them. Bits 28 to 31 are for experiments of a platform. */
 #define AAR_GROUPS_EXPERIMENTAL 0xF0000000u
 
@@ -244,7 +247,13 @@ typedef struct aar_info {
     uint64_t shared_used;     /* includes the runtime's service buffers */
     uint32_t max_files;       /* open files, and separately lists, at least 16 */
     uint32_t max_sockets;     /* open sockets with AAR_GROUP_NET, at least 16; 0 without it */
-    uint32_t reserved[4];
+    /* Minor 7. A runtime of minor 6 leaves these 0. */
+    uint64_t code_limit;      /* bytes of code regions this app may hold; 0 without AAR_GROUP_CODEGEN */
+    uint64_t code_used;       /* bytes of code regions held now; also counted in aar_heap_info.committed */
+    uint32_t time_resolution_ns; /* tick of the aar_time_us source, nanoseconds; 0 unknown */
+    uint32_t time_call_ns;    /* typical cost of one aar_time_us call, nanoseconds; 0 unknown */
+    uint32_t app_cores;       /* CPU cores the platform runs apps on; 0 unknown */
+    uint32_t reserved[3];
 } aar_info;
 
 typedef struct aar_heap_info {
@@ -437,6 +446,8 @@ typedef struct aar_locale_info {
 #define AAR_DISPLAY_TEXT_INPUT    (1u << 5) /* send AAR_EV_TEXT */
 #define AAR_DISPLAY_CLOSE_REQUEST (1u << 6) /* send AAR_EV_CLOSE_REQUEST for the close gadget */
 #define AAR_DISPLAY_SCALE         (1u << 7) /* the client scales the surface, keeping the aspect ratio */
+/* Minor 7. */
+#define AAR_DISPLAY_PALETTE_SYNC  (1u << 8) /* palette changes take effect with the next flip */
 
 /* aar_surface.caps: what this display grants. 16 bits, because the transport
  * carries them in the entry flags field. */
@@ -450,6 +461,7 @@ typedef struct aar_locale_info {
 #define AAR_DISPCAP_CLOSE_REQUEST (1u << 7)  /* AAR_EV_CLOSE_REQUEST is sent */
 #define AAR_DISPCAP_SCALED        (1u << 8)  /* the client scales the surface */
 #define AAR_DISPCAP_PRESENT_FEEDBACK (1u << 9) /* tracked presents are supported */
+#define AAR_DISPCAP_PALETTE_SYNC  (1u << 10) /* minor 7: palette changes are shown with the next flipped frame */
 
 /* Flags for aar_display_present(). With neither flag, flip synchronously. */
 #define AAR_PRESENT_ASYNC (1u << 0) /* asynchronous buffer flip */
@@ -705,6 +717,47 @@ typedef struct aar_pollfd {
     uint16_t revents;         /* written by net_poll */
 } aar_pollfd;
 
+/* ---- Code generation (spec 8.10, AAR_GROUP_CODEGEN, minor 7) ------------------------ */
+
+/* code_alloc flags: exactly one of them. */
+#define AAR_CODE_DUAL (1u << 0) /* two views of the same pages: rw (never executable) and rx (never writable). Every platform with the group grants it */
+#define AAR_CODE_RWX  (1u << 1) /* one view that is writable and executable, rw == rx; a platform may refuse it with AAR_E_NOSYS */
+
+#define AAR_MIN_CODE_REGIONS 4u /* live code regions per app, at least, with AAR_GROUP_CODEGEN */
+
+/* Non-pointer fields first; rw is at offset 16 on both profiles. */
+typedef struct aar_code_region {
+    uint64_t bytes;           /* granted, whole heap_granule units */
+    uint32_t flags;           /* AAR_CODE_DUAL or AAR_CODE_RWX */
+    uint32_t reserved;
+    void    *rw;              /* write generated code here */
+    void    *rx;              /* execute from here; equals rw for AAR_CODE_RWX */
+} aar_code_region;
+
+/* ---- Block storage (spec 8.11, AAR_GROUP_BLOCK, minor 7) ---------------------------- */
+
+/* block_open modes: AAR_BLOCK_READ, or AAR_BLOCK_READ | AAR_BLOCK_WRITE. */
+#define AAR_BLOCK_READ  1u
+#define AAR_BLOCK_WRITE 2u /* exclusive: no other open of the store, by any app or by the platform */
+
+#define AAR_BLOCKF_READONLY (1u << 0) /* the user made the store read-only: a write open is AAR_E_ACCES */
+#define AAR_BLOCKF_IN_USE   (1u << 1) /* block_list only: the store is open for writing now */
+
+#define AAR_BLOCK_NAME_MAX      63u  /* store name bytes, excluding the NUL */
+#define AAR_MIN_BLOCK_OPEN      4u   /* open stores per app, at least */
+#define AAR_MIN_BLOCK_SECTORS   128u /* aar_block_info.max_sectors, at least */
+
+/* 96 bytes on both profiles. One record of block_list, or the result of
+ * block_open. */
+typedef struct aar_block_info {
+    uint64_t sector_count;
+    uint32_t sector_size;     /* bytes, a power of two, at least 512 */
+    uint32_t flags;           /* AAR_BLOCKF_* */
+    uint32_t max_sectors;     /* most sectors one read or write moves, at least AAR_MIN_BLOCK_SECTORS */
+    uint32_t reserved[3];
+    char     name[64];        /* NUL-terminated, at most AAR_BLOCK_NAME_MAX bytes */
+} aar_block_info;
+
 /* ---- The table (spec 3.3) ----------------------------------------------------------------------------- */
 
 /*
@@ -720,6 +773,7 @@ typedef struct aar_pollfd {
  *      optional below.
  *   5. Optional asynchronous file slots.
  *   6. Optional native UI slots, independent of the group slots.
+ *   7. Minor 7 groups, in this order: codegen, block. They follow rule 4.
  * A slot exists if `size` covers it (AAR_API_COVERS). A slot that exists and is
  * NULL means "not implemented".
  *
@@ -896,6 +950,26 @@ typedef struct aar_api {
     /* -- optional: native display menu -- */
     int      (*display_set_menu)(uint32_t surface_id, const aar_menu_entry *entries,
                                  uint32_t count);
+
+    /* -- group AAR_GROUP_CODEGEN, minor 7 (spec 8.10) -- */
+    int      (*code_alloc)(uint64_t bytes, uint32_t flags, aar_code_region *out);
+    int      (*code_sync)(const void *rx, uint64_t bytes);
+    int      (*code_sync_all)(const aar_code_region *region);
+    int      (*code_free)(aar_code_region *region);
+
+    /* -- group AAR_GROUP_BLOCK, minor 7 (spec 8.11). Block ids are their own
+     *    id space, separate from files and sockets. -- */
+    int      (*block_list)(aar_block_info *out, uint32_t max, uint32_t *out_n);
+    int      (*block_open)(const char *name, uint32_t mode, aar_block_info *info);
+    int      (*block_close)(int id);
+    int      (*block_read)(int id, uint64_t sector, uint32_t count, void *buf);
+    int      (*block_write)(int id, uint64_t sector, uint32_t count, const void *buf);
+    int      (*block_flush)(int id);
+    int      (*block_read_async)(int id, uint64_t sector, uint32_t count, void *buf,
+                                 uint32_t *ticket);
+    int      (*block_write_async)(int id, uint64_t sector, uint32_t count,
+                                  const void *buf, uint32_t *ticket);
+    int      (*block_collect)(uint32_t ticket, int32_t *status);
 } aar_api;
 
 /* True when size covers field. A NULL function pointer still means absent. */
@@ -1148,6 +1222,38 @@ int      aar_net_poll(aar_pollfd *fds, uint32_t n, uint32_t timeout_us,
 int      aar_net_resolve(const char *host, uint32_t family, aar_sockaddr *out,
                          uint32_t max, uint32_t *out_n);
 
+/* Code generation (AAR_GROUP_CODEGEN, minor 7). code_alloc rounds bytes up to
+ * heap_granule, zeroes the memory and charges it to the private limit.
+ * Write instructions through rw, then call aar_code_sync on the rx range
+ * before executing it; after that the range is visible to instruction fetch
+ * on whichever core runs the app. A range must lie inside one live region.
+ * code_sync_all covers a whole region; code_free unmaps it and zeroes *region. */
+int      aar_code_alloc(uint64_t bytes, uint32_t flags, aar_code_region *out);
+int      aar_code_sync(const void *rx, uint64_t bytes);
+int      aar_code_sync_all(const aar_code_region *region);
+int      aar_code_free(aar_code_region *region);
+
+/* Block storage (AAR_GROUP_BLOCK, minor 7). block_list writes at most max
+ * records and sets *out_n to the number of stores; AAR_E_NOSPC when there are
+ * more. block_open returns a block id or AAR_E_*; info may be NULL. Reads and
+ * writes move count sectors (1..max_sectors) at sector, inside the store; buf
+ * has no alignment rule. block_flush returns once every completed write is on
+ * the medium; block_close flushes. The async calls borrow buf until a
+ * terminal block_collect, with one pending ticket per app; block_collect
+ * returns AAR_E_BUSY while pending, and on AAR_OK consumes the ticket and
+ * writes the transfer status. */
+int      aar_block_list(aar_block_info *out, uint32_t max, uint32_t *out_n);
+int      aar_block_open(const char *name, uint32_t mode, aar_block_info *info);
+int      aar_block_close(int id);
+int      aar_block_read(int id, uint64_t sector, uint32_t count, void *buf);
+int      aar_block_write(int id, uint64_t sector, uint32_t count, const void *buf);
+int      aar_block_flush(int id);
+int      aar_block_read_async(int id, uint64_t sector, uint32_t count, void *buf,
+                              uint32_t *ticket);
+int      aar_block_write_async(int id, uint64_t sector, uint32_t count,
+                               const void *buf, uint32_t *ticket);
+int      aar_block_collect(uint32_t ticket, int32_t *status);
+
 #ifndef AAR_FREESTANDING
 /* Private allocator, libc flavor only (layer 2 of libaar). Shared memory is
  * aar_shared_alloc. A freestanding build (AAR_FREESTANDING) has no malloc and
@@ -1173,15 +1279,29 @@ void     aar_free(void *p);
       AAR_ALIGNOF(type) - 1u) & ~(AAR_ALIGNOF(type) - 1u))
 
 /* Number of pointer slots in the table after the 16-byte header. */
-#define AAR_API_SLOT_COUNT 99u
+#define AAR_API_SLOT_COUNT 112u
 #define AAR_API_CORE_SLOT_COUNT 42u
 
-AAR_STATIC_ASSERT(sizeof(aar_info) == 88, "aar_info size");
+AAR_STATIC_ASSERT(sizeof(aar_info) == 112, "aar_info size");
 AAR_STATIC_ASSERT(offsetof(aar_info, max_sockets) == 68, "aar_info.max_sockets");
 AAR_STATIC_ASSERT(offsetof(aar_info, shared_limit) == 48, "aar_info.shared_limit");
 AAR_STATIC_ASSERT(offsetof(aar_info, shared_used) == 56, "aar_info.shared_used");
 AAR_STATIC_ASSERT(offsetof(aar_info, max_files) == 64, "aar_info.max_files");
-AAR_STATIC_ASSERT(offsetof(aar_info, reserved) == 72, "aar_info.reserved");
+AAR_STATIC_ASSERT(offsetof(aar_info, code_limit) == 72, "aar_info.code_limit");
+AAR_STATIC_ASSERT(offsetof(aar_info, code_used) == 80, "aar_info.code_used");
+AAR_STATIC_ASSERT(offsetof(aar_info, time_resolution_ns) == 88, "aar_info.time_resolution_ns");
+AAR_STATIC_ASSERT(offsetof(aar_info, time_call_ns) == 92, "aar_info.time_call_ns");
+AAR_STATIC_ASSERT(offsetof(aar_info, app_cores) == 96, "aar_info.app_cores");
+AAR_STATIC_ASSERT(offsetof(aar_info, reserved) == 100, "aar_info.reserved");
+
+AAR_STATIC_ASSERT(offsetof(aar_code_region, flags) == 8, "aar_code_region.flags");
+AAR_STATIC_ASSERT(offsetof(aar_code_region, rw) == 16, "aar_code_region.rw");
+AAR_STATIC_ASSERT(offsetof(aar_code_region, rx) == 16 + sizeof(void *), "aar_code_region.rx");
+AAR_STATIC_ASSERT(sizeof(aar_code_region) == AAR_ABI_SIZE(aar_code_region, 16, 2), "aar_code_region size");
+AAR_STATIC_ASSERT(sizeof(aar_block_info) == 96, "aar_block_info size");
+AAR_STATIC_ASSERT(offsetof(aar_block_info, sector_size) == 8, "aar_block_info.sector_size");
+AAR_STATIC_ASSERT(offsetof(aar_block_info, max_sectors) == 16, "aar_block_info.max_sectors");
+AAR_STATIC_ASSERT(offsetof(aar_block_info, name) == 32, "aar_block_info.name");
 
 AAR_STATIC_ASSERT(sizeof(aar_heap_info) == 24, "aar_heap_info size");
 AAR_STATIC_ASSERT(offsetof(aar_heap_info, limit) == 8, "aar_heap_info.limit");
@@ -1303,9 +1423,15 @@ AAR_STATIC_ASSERT(offsetof(aar_api, requester) ==
 AAR_STATIC_ASSERT(offsetof(aar_api, display_set_menu) ==
                       offsetof(aar_api, requester) + sizeof(void *),
                   "aar_api native menu follows the message requester");
-AAR_STATIC_ASSERT(offsetof(aar_api, display_set_menu) ==
+AAR_STATIC_ASSERT(offsetof(aar_api, code_alloc) ==
+                      offsetof(aar_api, display_set_menu) + sizeof(void *),
+                  "aar_api minor 7 codegen group follows the native menu");
+AAR_STATIC_ASSERT(offsetof(aar_api, block_list) ==
+                      offsetof(aar_api, code_free) + sizeof(void *),
+                  "aar_api block group follows the codegen group");
+AAR_STATIC_ASSERT(offsetof(aar_api, block_collect) ==
                       16 + (AAR_API_SLOT_COUNT - 1) * sizeof(void *),
-                  "aar_api ends at display_set_menu");
+                  "aar_api ends at block_collect");
 
 #ifdef __cplusplus
 }

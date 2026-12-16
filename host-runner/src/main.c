@@ -1,7 +1,8 @@
 /*
  * Host runner entry. Parses runner options, installs the aar_api table of this
- * runner (groups display, input, audio, services, network and, when the host
- * has an OpenGL context, GL), and calls aar_main.
+ * runner (groups display, input, audio, services, network, code generation
+ * where the host maps code regions, block storage with --block-dir and, when
+ * the host has an OpenGL context, GL), and calls aar_main.
  * argv[0] is the program name, as on a target. aar_exit does not return.
  *
  * SPDX-License-Identifier: MIT
@@ -131,6 +132,8 @@ static void usage(FILE *fp)
         "  --no-gl          do not offer the GL group\n"
         "  --net            allow the network calls (without it they are refused\n"
         "                   with AAR_E_ACCES)\n"
+        "  --block-dir DIR  offer the block group: each file of DIR whose size is\n"
+        "                   a multiple of 512 bytes is a block store of that name\n"
         "  --no-async-files take a ticket for file_read_async and file_write_async\n"
         "                   and complete it with AAR_E_NOSYS, as a client without\n"
         "                   nonblocking file I/O does\n"
@@ -211,6 +214,10 @@ static int parse_args(int argc, char **argv, int *app_from)
             i++;
         } else if (strcmp(a, "--env") == 0) {
             if (need_value(i, argc, argv, &opt.env_dir) != 0)
+                return -1;
+            i++;
+        } else if (strcmp(a, "--block-dir") == 0) {
+            if (need_value(i, argc, argv, &opt.block_dir) != 0)
                 return -1;
             i++;
         } else if (strcmp(a, "--scale") == 0) {
@@ -306,6 +313,15 @@ static void api_log(const char *msg, uint32_t len)
     fflush(stdout);
 }
 
+/* Nanoseconds per tick of the clock behind aar_time_us, rounded up. */
+static uint32_t time_resolution_ns(void)
+{
+    uint64_t hz = perf_freq ? perf_freq : (uint64_t)CLOCKS_PER_SEC;
+    uint64_t ns = (1000000000ull + hz - 1u) / hz;
+
+    return ns > UINT32_MAX ? UINT32_MAX : (uint32_t)ns;
+}
+
 /* Fills at most out->size bytes, as aar_get_info documents, and zeroes the
  * bytes the caller's structure has past what this runner knows. */
 static int api_info(aar_info *out)
@@ -337,6 +353,13 @@ static int api_info(aar_info *out)
     info.shared_used = host_shared_used();
     info.max_files = HOST_FD_COUNT;
     info.max_sockets = HOST_SOCK_COUNT;
+    if (host_codegen_available()) {
+        info.code_limit = HOST_CODE_LIMIT;
+        info.code_used = host_code_used();
+    }
+    info.time_resolution_ns = time_resolution_ns();
+    info.time_call_ns = 0u; /* not measured */
+    info.app_cores = 1u;
     memcpy(out, &info, size < sizeof info ? size : sizeof info);
     if (size > sizeof info)
         memset((uint8_t *)out + sizeof info, 0, size - sizeof info);
@@ -381,6 +404,8 @@ static void host_finish(void)
     host_messages_shutdown();
     host_files_shutdown();
     host_net_shutdown();
+    host_block_shutdown();
+    host_codegen_shutdown();
     host_memory_shutdown();
     if (sdl_video || perf_freq)
         SDL_Quit();
@@ -456,8 +481,13 @@ int main(int argc, char **argv)
     }
     atexit(host_finish);
     host_memory_init();
+    host_codegen_init();
     if (host_files_init(opt.root, opt.abs_paths, opt.no_async_files) != 0 || host_env_init() != 0)
         return 10;
+    if (host_block_init(opt.block_dir) != 0) {
+        fprintf(stderr, "aar-host: cannot read --block-dir %s\n", opt.block_dir);
+        return 10;
+    }
     if (host_display_init() != 0 || host_input_init() != 0 ||
         host_audio_init() != 0 || host_messages_init() != 0)
         return 10;
@@ -472,6 +502,8 @@ int main(int argc, char **argv)
     host_files_bind(&api);
     host_net_init();
     host_net_bind(&api);
+    host_codegen_bind(&api);
+    host_block_bind(&api);
     host_display_bind(&api);
     host_gl_bind(&api);
     host_input_bind(&api);

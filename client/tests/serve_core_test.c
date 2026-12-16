@@ -2131,6 +2131,11 @@ struct fdisp {
     int tofs;
     int loads;
     uint32_t table[2 + 256 * 3];
+    uint32_t heads[8];    /* the first word of the first eight tables */
+    int loads_at_change;  /* loads when the last change_buffer, pan or present came */
+    int loads_at_pan;
+    int presents;
+    int loads_at_present;
     int closes;
     int have_two;
     int have_pan;
@@ -2156,6 +2161,7 @@ static void d_open(void *ctx, const struct aar_serve_req *req, struct aar_serve_
 static int d_change(void *ctx, int to_back)
 {
     (void)ctx;
+    fd_.loads_at_change = fd_.loads;
     fd_.changes++;
     fd_.last_to_back = to_back;
     return fd_.change_ok;
@@ -2164,8 +2170,16 @@ static int d_change(void *ctx, int to_back)
 static void d_pan(void *ctx, uint32_t page)
 {
     (void)ctx;
+    fd_.loads_at_pan = fd_.loads;
     fd_.pans++;
     fd_.last_page = page;
+}
+
+static void d_present(void *ctx)
+{
+    (void)ctx;
+    fd_.loads_at_present = fd_.loads;
+    fd_.presents++;
 }
 
 static void d_tof(void *ctx)
@@ -2179,6 +2193,8 @@ static void d_load(void *ctx, const uint32_t *table)
     uint32_t count = table[0] >> 16;
 
     (void)ctx;
+    if (fd_.loads < 8)
+        fd_.heads[fd_.loads] = table[0];
     fd_.loads++;
     memcpy(fd_.table, table, (2u + count * 3u) * 4u);
 }
@@ -2483,6 +2499,169 @@ static void test_palette_becomes_a_loadrgb32_table(void)
     display_open(320u, 200u, AAR_FMT_RGB565, 0u, AAR_OK);
     r = palette_req(0u, 1u, words, 4u);
     assert(serve_one(&r, &d) == AAR_E_INVAL && fd_.loads == 0);
+}
+
+/* One colour at entry index, as a palette request of the sync mode. */
+static int32_t palette_one(uint32_t index, uint32_t rgb)
+{
+    uint8_t word[4];
+    struct aar_serve_req r;
+    struct aar_serve_done d;
+
+    aar_serve_put_be32(word, rgb);
+    r = palette_req(index, 1u, word, 4u);
+    return serve_one(&r, &d);
+}
+
+/* The R word LoadRGB32 got for entry k of the last table. */
+static uint32_t loaded_red(uint32_t k)
+{
+    return fd_.table[1u + (k - (fd_.table[0] & 0xffffu)) * 3u];
+}
+
+static void test_palette_sync_is_granted_for_a_clut8_table_with_loadrgb32(void)
+{
+    struct aar_serve_done d;
+
+    display_fixture(0, 1, 2u);
+    d = display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(d.flags & AAR_DISPCAP_PALETTE_SYNC);
+    assert(serve.display.caps == d.flags);
+    /* not asked for */
+    display_fixture(0, 1, 2u);
+    d = display_open(320u, 200u, AAR_FMT_CLUT8, 0u, AAR_OK);
+    assert(!(d.flags & AAR_DISPCAP_PALETTE_SYNC));
+    /* a surface without a palette */
+    display_fixture(0, 1, 2u);
+    d = display_open(320u, 200u, AAR_FMT_RGB565, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(!(d.flags & AAR_DISPCAP_PALETTE_SYNC));
+    /* a table that cannot load a palette */
+    display_fixture(0, 1, 2u);
+    serve.display.ops.load_rgb32 = NULL;
+    d = display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(!(d.flags & AAR_DISPCAP_PALETTE_SYNC));
+    assert(aar_serve_display_caps(AAR_DISPLAY_PALETTE_SYNC, AAR_DISPCAP_PALETTE_SYNC) ==
+           (AAR_DISPCAP_ASYNC | AAR_DISPCAP_CLUT8 | AAR_DISPCAP_PALETTE_SYNC));
+    assert(aar_serve_display_caps(AAR_DISPLAY_PALETTE_SYNC, AAR_DISPCAP_WINDOW) ==
+           (AAR_DISPCAP_ASYNC | AAR_DISPCAP_CLUT8));
+    assert(aar_serve_display_caps(0u, AAR_DISPCAP_PALETTE_SYNC) ==
+           (AAR_DISPCAP_ASYNC | AAR_DISPCAP_CLUT8));
+}
+
+static void test_palette_sync_holds_the_colours_until_a_flip_shows_its_frame(void)
+{
+    struct aar_serve_req r;
+    struct aar_serve_done d;
+    uint8_t words[8];
+
+    /* Pan: the colours are loaded before the pan, one table per run. */
+    display_fixture(0, 1, 2u);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    aar_serve_put_be32(words, 0x101010u);
+    aar_serve_put_be32(words + 4, 0x111111u);
+    r = palette_req(10u, 2u, words, 8u);
+    assert(serve_one(&r, &d) == AAR_OK);
+    assert(palette_one(11u, 0x222222u) == AAR_OK); /* replaces the first 11 */
+    assert(palette_one(40u, 0x404040u) == AAR_OK);
+    assert(fd_.loads == 0);
+    /* a refused request holds nothing */
+    r = palette_req(0u, 0u, words, 4u);
+    assert(serve_one(&r, &d) == AAR_E_INVAL);
+    /* a flip of another display shows no frame */
+    r = flip_req();
+    r.arg[AAR_A_DISPLAY_ID] = 9u;
+    assert(serve_one(&r, &d) == AAR_E_INVAL && fd_.loads == 0);
+    r = flip_req();
+    assert(serve_one(&r, &d) == AAR_OK);
+    assert(fd_.pans == 1 && fd_.loads == 2 && fd_.loads_at_pan == 2);
+    assert(fd_.heads[0] == ((2u << 16) | 10u) && fd_.heads[1] == ((1u << 16) | 40u));
+    assert(loaded_red(40u) == 0x40404040u);
+    /* the run of 10 and 11 had the later colour of 11 */
+    fd_.loads = 0;
+    assert(palette_one(10u, 0x101010u) == AAR_OK);
+    assert(palette_one(11u, 0x111111u) == AAR_OK);
+    assert(palette_one(11u, 0x222222u) == AAR_OK);
+    r = flip_req();
+    assert(serve_one(&r, &d) == AAR_OK && fd_.loads == 1);
+    assert(fd_.table[0] == ((2u << 16) | 10u) && loaded_red(10u) == 0x10101010u &&
+           loaded_red(11u) == 0x22222222u && fd_.table[1 + 2 * 3] == 0u);
+    /* nothing held: a flip loads nothing */
+    r = flip_req();
+    assert(serve_one(&r, &d) == AAR_OK && fd_.loads == 1 && fd_.pans == 3);
+
+    /* One buffer: loaded before present shows the frame. */
+    display_fixture(0, 0, 0u);
+    serve.display.ops.present = d_present;
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(palette_one(0u, 0x123456u) == AAR_OK && fd_.loads == 0);
+    r = flip_req();
+    assert(serve_one(&r, &d) == AAR_OK);
+    assert(fd_.presents == 1 && fd_.loads == 1 && fd_.loads_at_present == 1);
+    assert(loaded_red(0u) == 0x12121212u);
+
+    /* The close forgets what is held: the next screen does not get it. */
+    display_fixture(0, 1, 2u);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(palette_one(3u, 0x333333u) == AAR_OK);
+    r = mkreq(AAR_OP_DISPLAY_CLOSE);
+    r.arg[AAR_A_DISPLAY_ID] = AAR_SERVE_DISPLAY_ID;
+    assert(serve_one(&r, &d) == AAR_OK);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    r = flip_req();
+    assert(serve_one(&r, &d) == AAR_OK && fd_.loads == 0);
+}
+
+static void test_palette_sync_gives_a_queued_flip_the_colours_before_it(void)
+{
+    struct aar_serve_req r1, r2, r3;
+    struct aar_serve_done d;
+
+    display_fixture(1, 0, 0u);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    assert(palette_one(0u, 0x010101u) == AAR_OK);
+    r1 = flip_req();
+    assert(aar_serve_core_request(&serve, &r1, &d) == AAR_SERVE_REQ_DEFERRED);
+    assert(fd_.changes == 1 && fd_.loads == 1 && fd_.loads_at_change == 1);
+    assert(loaded_red(0u) == 0x01010101u);
+    /* during the first flip: a colour, the second flip, another colour */
+    assert(palette_one(0u, 0x020202u) == AAR_OK);
+    r2 = flip_req();
+    assert(aar_serve_core_request(&serve, &r2, &d) == AAR_SERVE_REQ_DEFERRED);
+    assert(palette_one(0u, 0x030303u) == AAR_OK);
+    /* a third flip is refused and takes nothing */
+    r3 = flip_req();
+    assert(aar_serve_core_request(&serve, &r3, &d) == AAR_SERVE_REQ_DONE &&
+           d.result == AAR_E_BUSY);
+    assert(fd_.loads == 1);
+    /* the second flip starts with the colour that came before it */
+    aar_serve_display_flip_safe(&serve.display);
+    assert(sunk_n == 1 && fd_.changes == 2);
+    assert(fd_.loads == 2 && fd_.loads_at_change == 2 && loaded_red(0u) == 0x02020202u);
+    aar_serve_display_flip_safe(&serve.display);
+    assert(sunk_n == 2 && fd_.loads == 2);
+    /* the colour after it waits for the next flip */
+    r3 = flip_req();
+    assert(aar_serve_core_request(&serve, &r3, &d) == AAR_SERVE_REQ_DEFERRED);
+    assert(fd_.loads == 3 && fd_.loads_at_change == 3 && loaded_red(0u) == 0x03030303u);
+    aar_serve_display_flip_safe(&serve.display);
+    assert(sunk_n == 3);
+
+    /* A close drops what a queued flip would have loaded. */
+    display_fixture(1, 0, 0u);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    r1 = flip_req();
+    assert(aar_serve_core_request(&serve, &r1, &d) == AAR_SERVE_REQ_DEFERRED);
+    assert(palette_one(5u, 0x050505u) == AAR_OK);
+    r2 = flip_req();
+    assert(aar_serve_core_request(&serve, &r2, &d) == AAR_SERVE_REQ_DEFERRED);
+    r3 = mkreq(AAR_OP_DISPLAY_CLOSE);
+    r3.arg[AAR_A_DISPLAY_ID] = AAR_SERVE_DISPLAY_ID;
+    assert(serve_one(&r3, &d) == AAR_OK);
+    display_open(320u, 200u, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC, AAR_OK);
+    r1 = flip_req();
+    assert(aar_serve_core_request(&serve, &r1, &d) == AAR_SERVE_REQ_DEFERRED);
+    assert(fd_.loads == 0);
+    aar_serve_display_flip_safe(&serve.display);
 }
 
 static void test_display_close_ends_the_screen_and_pending_flips(void)
@@ -4658,6 +4837,9 @@ int main(void)
     test_a_single_buffer_flip_waits_for_the_frame_only_when_asked();
     test_flips_name_the_open_display();
     test_palette_becomes_a_loadrgb32_table();
+    test_palette_sync_is_granted_for_a_clut8_table_with_loadrgb32();
+    test_palette_sync_holds_the_colours_until_a_flip_shows_its_frame();
+    test_palette_sync_gives_a_queued_flip_the_colours_before_it();
     test_display_close_ends_the_screen_and_pending_flips();
     test_audio_open_binds_the_runtimes_ring();
     test_audio_open_refusals();

@@ -6,7 +6,9 @@
  * committed span; heap_grow and heap_shrink commit and release whole
  * AAR_HEAP_GRANULE frames inside it, up to its limit. The span never moves.
  * An app that calls malloc runs on the host's own allocator; the arena is for
- * freestanding code that grows the heap through the table.
+ * freestanding code that grows the heap through the table. Code regions
+ * (codegen.c) are mapped apart from the arena but charged to the same 8 MiB
+ * limit, so heap_info.committed counts both.
  *
  * Shared buffers: ordinary process memory under the default 16 MiB shared
  * limit. A block has a synthetic token (aar_shared.haddr), allocated from a
@@ -41,6 +43,7 @@ static struct host_shared shared[HOST_SHARED_SLOTS];
 static uint64_t shared_used;
 static uint32_t app_blocks;
 static uint64_t heap_committed;
+static uint64_t code_charged;
 
 /* AAR_EV_LOW_MEMORY (spec 4.1): the pool is the arena. The event is raised when
  * the free pool falls below the low-water mark, and again only after it has
@@ -57,7 +60,7 @@ void host_memory_set_low_notify(void (*fn)(void))
 
 static void update_water(void)
 {
-    uint64_t free_bytes = HOST_ARENA_BYTES - heap_committed;
+    uint64_t free_bytes = HOST_ARENA_BYTES - heap_committed - code_charged;
 
     if (low_armed && free_bytes < HOST_LOW_WATER) {
         low_armed = 0;
@@ -185,6 +188,26 @@ uint64_t host_shared_used(void)
     return shared_used;
 }
 
+int host_code_charge(uint64_t bytes)
+{
+    if (!arena || bytes > HOST_ARENA_BYTES - heap_committed - code_charged)
+        return AAR_E_NOMEM;
+    code_charged += bytes;
+    update_water();
+    return AAR_OK;
+}
+
+void host_code_release(uint64_t bytes)
+{
+    code_charged -= bytes < code_charged ? bytes : code_charged;
+    update_water();
+}
+
+uint64_t host_code_used(void)
+{
+    return code_charged;
+}
+
 int aar_host_shared_resolve(uint32_t haddr, uint64_t offset, uint64_t bytes,
                             void **out)
 {
@@ -269,7 +292,7 @@ static int api_heap_grow(uint64_t bytes, void **old_break)
         return AAR_E_NOMEM;
     if (!whole_granule(bytes))
         return AAR_E_INVAL;
-    if (bytes > HOST_ARENA_BYTES - heap_committed)
+    if (bytes > HOST_ARENA_BYTES - heap_committed - code_charged)
         return AAR_E_NOMEM;
     if (old_break)
         *old_break = arena + heap_committed;
@@ -296,9 +319,9 @@ static int api_heap_info(aar_heap_info *out)
 {
     if (!out)
         return AAR_E_INVAL;
-    out->committed = heap_committed;
+    out->committed = heap_committed + code_charged;
     out->limit = arena ? HOST_ARENA_BYTES : 0u;
-    out->pool_free = arena ? HOST_ARENA_BYTES - heap_committed : 0u;
+    out->pool_free = arena ? HOST_ARENA_BYTES - heap_committed - code_charged : 0u;
     return AAR_OK;
 }
 
@@ -336,6 +359,7 @@ void host_memory_init(void)
     shared_used = 0;
     app_blocks = 0;
     heap_committed = 0;
+    code_charged = 0;
     low_armed = 1;
     memset(shared, 0, sizeof shared);
     if (arena)
@@ -355,6 +379,7 @@ void host_memory_shutdown(void)
     shared_used = 0;
     app_blocks = 0;
     heap_committed = 0;
+    code_charged = 0;
     low_armed = 1;
 }
 

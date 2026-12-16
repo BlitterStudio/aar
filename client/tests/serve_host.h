@@ -2046,6 +2046,7 @@ HX_UNUSED static int hx_p96_buffer_pitch_differs;    /* the second buffer has an
 HX_UNUSED static ULONG hx_last_mode_asked, hx_last_mode_used;
 HX_UNUSED static int hx_screens, hx_buffers_live, hx_windows;
 HX_UNUSED static unsigned long hx_changes, hx_safe_msgs, hx_pans, hx_palettes;
+HX_UNUSED static unsigned long hx_palette_changes; /* hx_changes at the last LoadRGB32 */
 HX_UNUSED static ULONG hx_last_palette[2 + 256 * 3];
 HX_UNUSED static int hx_pub_front;                   /* the public screen was brought to front */
 HX_UNUSED static int hx_pub_locks;
@@ -2603,6 +2604,7 @@ HX_UNUSED static void hx_load_rgb32(struct ViewPort *vp, const ULONG *table)
         HX_FAIL("palette too long");
     memcpy(hx_last_palette, table, n * sizeof(ULONG));
     hx_palettes++;
+    hx_palette_changes = hx_changes;
 }
 
 HX_UNUSED static void hx_wait_tof(void)
@@ -3731,7 +3733,7 @@ HX_UNUSED static void hx_reset(void)
     hx_p96_fail_buffers = hx_p96_buffer_pitch_differs = 0;
     hx_last_mode_asked = hx_last_mode_used = 0;
     hx_screens = hx_buffers_live = hx_windows = 0;
-    hx_changes = hx_safe_msgs = hx_pans = hx_palettes = 0;
+    hx_changes = hx_safe_msgs = hx_pans = hx_palettes = hx_palette_changes = 0;
     hx_pub_front = hx_pub_locks = 0;
     hx_cur_screen = NULL;
     hx_cur_window = NULL;

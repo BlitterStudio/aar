@@ -76,6 +76,12 @@ mutant("revoke-not-noticed", "revoke", CORE,
        ("    if (rc == AAR_E_STALE)\n        revoke(h);", "    if (rc == AAR_E_STALE)\n        (void)0;"))
 mutant("revoked-claim-not-released", "revoke", CORE,
        ("    if (h->claim.handle != 0u) {\n        if (h->started", "    if (h->claim.handle != 0u && !h->revoked) {\n        if (h->started"))
+mutant("query-ignores-the-runtime-minor", "query", CORE,
+       ("local.api_minor = q.api_minor && q.api_minor < AAR_API_MINOR ? q.api_minor : AAR_API_MINOR;",
+        "local.api_minor = AAR_API_MINOR;"))
+mutant("query-raises-to-the-runtime-minor", "query", CORE,
+       ("local.api_minor = q.api_minor && q.api_minor < AAR_API_MINOR ? q.api_minor : AAR_API_MINOR;",
+        "local.api_minor = q.api_minor ? q.api_minor : AAR_API_MINOR;"))
 # ---- core: reap ------------------------------------------------------------------
 mutant("tombstone-freed-too-early", "reap", CORE,
        ("owner_look(&memo, owner_state, user, &h->owner) == AAR_OWNER_ABSENT) {\n                gone = h;",
@@ -769,6 +775,32 @@ mutant("palette-on-a-truecolor-screen", "serve_core", SC,
        ("d->format != AAR_FMT_CLUT8 ||", ""))
 mutant("palette-buffer-unchecked", "serve_core", SC,
        (" || req->buf_len < count * 4u", ""))
+mutant("palette-sync-without-the-flag", "serve_core", SC,
+       ("    if ((open_flags & AAR_DISPLAY_PALETTE_SYNC) && (features & AAR_DISPCAP_PALETTE_SYNC))",
+        "    if (features & AAR_DISPCAP_PALETTE_SYNC)"))
+mutant("palette-sync-for-a-truecolor-surface", "serve_core", SC,
+       ("    if (d->format == AAR_FMT_CLUT8 && d->ops.load_rgb32)", "    if (d->ops.load_rgb32)"))
+mutant("palette-sync-loaded-at-once", "display_palette_sync", SC,
+       ("    if (d->caps & AAR_DISPCAP_PALETTE_SYNC) {", "    if (0) {"),
+       loop_case="test_display_palette_sync_waits_for_the_flip")
+mutant("palette-sync-two-buffer-flip-loads-nothing", "display_palette_sync", SC,
+       ("        palette_apply(d, &d->pal[d->pal_held]);\n        if (!display_flip_two(d, req)) {",
+        "        if (!display_flip_two(d, req)) {"),
+       loop_case="test_display_palette_sync_waits_for_the_flip")
+mutant("palette-sync-loaded-after-the-pan", "serve_core", SC,
+       ("        palette_apply(d, &d->pal[d->pal_held]);\n        d->ops.pan(d->ops.ctx, next);",
+        "        d->ops.pan(d->ops.ctx, next);\n        palette_apply(d, &d->pal[d->pal_held]);"))
+mutant("palette-sync-loaded-after-present", "serve_core", SC,
+       ("    palette_apply(d, &d->pal[d->pal_held]);\n    if (d->ops.present)\n        d->ops.present(d->ops.ctx);",
+        "    if (d->ops.present)\n        d->ops.present(d->ops.ctx);\n    palette_apply(d, &d->pal[d->pal_held]);"))
+mutant("palette-sync-queued-flip-takes-later-colours", "serve_core", SC,
+       ("            d->pal_held ^= 1u;\n", ""))
+mutant("palette-sync-queued-flip-loads-nothing", "serve_core", SC,
+       ("        palette_apply(d, &d->pal[d->pal_held ^ 1u]);\n", ""))
+mutant("palette-sync-one-run-to-the-end", "serve_core", SC,
+       ("        while (i < 256u && palette_marked(p, i))", "        while (i < 256u)"))
+mutant("palette-sync-survives-the-close", "serve_core", SC,
+       ("    memset(d->pal[0].set, 0, sizeof(d->pal[0].set));\n    memset(d->pal[1].set, 0, sizeof(d->pal[1].set));\n", ""))
 mutant("display-opened-twice", "serve_core", SC,
        ("        else if (s->display.open)\n            done->result = AAR_E_BUSY;\n", ""))
 mutant("display-size-unchecked", "serve_core", SC,

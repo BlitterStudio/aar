@@ -1494,6 +1494,35 @@ static void test_display_palette_reaches_loadrgb32(void)
     finish();
 }
 
+/* With AAR_DISPLAY_PALETTE_SYNC the palette request completes at once and its
+ * colours are loaded just before the next flip changes the screen buffer. */
+static void test_display_palette_sync_waits_for_the_flip(void)
+{
+    struct comp c;
+    uint8_t *p;
+
+    setup("display_palette_sync");
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_CLUT8, AAR_DISPLAY_PALETTE_SYNC));
+    CHECK(c.result == AAR_OK && (c.flags & AAR_DISPCAP_PALETTE_SYNC));
+    p = (uint8_t *)(uintptr_t)buf(0x100);
+    p[0] = 0;
+    p[1] = 0x10;
+    p[2] = 0x20;
+    p[3] = 0x30;
+    CHECK(call(AAR_OP_DISPLAY_PALETTE, 24, AAR_SERVE_DISPLAY_ID, 5, 1, 0, 0x100, 4, &c));
+    CHECK(c.result == AAR_OK && hx_palettes == 0);
+    CHECK(call(AAR_OP_DISPLAY_FLIP, 25, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(c.result == AAR_OK && hx_changes == 1 && hx_palettes == 1 && hx_palette_changes == 0);
+    CHECK(hx_last_palette[0] == ((1u << 16) | 5u) && hx_last_palette[1] == 0x10101010u &&
+          hx_last_palette[4] == 0);
+    /* nothing held: the next flip loads nothing */
+    CHECK(call(AAR_OP_DISPLAY_FLIP, 26, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(c.result == AAR_OK && hx_changes == 2 && hx_palettes == 1);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 27, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    finish();
+}
+
 static void test_display_that_cannot_open_stops_the_app(void)
 {
     struct comp c;
@@ -5380,6 +5409,7 @@ static const struct {
     T(test_display_falls_back_to_two_pages_then_one_buffer),
     T(test_display_strategy_starts_the_walk_later),
     T(test_display_palette_reaches_loadrgb32),
+    T(test_display_palette_sync_waits_for_the_flip),
     T(test_display_that_cannot_open_stops_the_app),
     T(test_the_raw_key_ctrl_c_in_the_window_stops_and_the_key_goes_to_the_app),
     T(test_mouse_buttons_and_close_gadget),

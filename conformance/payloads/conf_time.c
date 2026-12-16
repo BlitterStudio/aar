@@ -90,6 +90,74 @@ static void test_resolution(void)
     conf_end(&t);
 }
 
+/* C-TIME.14: the timing words of aar_info (minor 7), each when it is not 0 (unknown). The
+ * smallest step of aar_time_us is not finer than time_resolution_ns allows, and
+ * time_call_ns is within a factor of 10 of the cost the app measures over 100000 calls. */
+#define COST_CALLS 100000u
+
+static void test_info_timing(void)
+{
+    struct conf_test t;
+    aar_info info;
+    uint64_t start;
+    uint64_t prev;
+    uint64_t now;
+    uint64_t min_step = 0;
+    uint64_t cost_ns;
+    uint32_t i;
+    volatile uint64_t sink = 0;
+
+    conf_begin(&t, "C-TIME.14");
+    for (i = 0; i < (uint32_t)sizeof info; i++)
+        ((uint8_t *)&info)[i] = 0;
+    info.size = (uint32_t)sizeof info;
+    if (aar_get_info(&info) != AAR_OK) {
+        conf_check(&t, 0, "aar_get_info failed");
+        conf_end(&t);
+        return;
+    }
+    start = aar_time_us();
+    for (i = 0; i < COST_CALLS; i++)
+        sink += aar_time_us();
+    now = aar_time_us();
+    cost_ns = (now - start) * 1000u / COST_CALLS;
+    (void)sink;
+    start = prev = now = aar_time_us();
+    while (now - start < 50000u) {
+        now = aar_time_us();
+        if (now > prev) {
+            if (min_step == 0 || now - prev < min_step)
+                min_step = now - prev;
+            prev = now;
+        }
+    }
+    if (info.time_resolution_ns && min_step && min_step * 1000u + 999u < info.time_resolution_ns &&
+        conf_fail_first(&t)) {
+        conf_buf_str(&t.why, "aar_time_us stepped by ");
+        conf_buf_u64(&t.why, min_step);
+        conf_buf_str(&t.why, " us, finer than time_resolution_ns ");
+        conf_buf_u64(&t.why, info.time_resolution_ns);
+    }
+    if (info.time_call_ns && cost_ns &&
+        ((uint64_t)info.time_call_ns * 10u < cost_ns || info.time_call_ns > cost_ns * 10u) &&
+        conf_fail_first(&t)) {
+        conf_buf_str(&t.why, "time_call_ns ");
+        conf_buf_u64(&t.why, info.time_call_ns);
+        conf_buf_str(&t.why, " is not within a factor of 10 of the measured ");
+        conf_buf_u64(&t.why, cost_ns);
+        conf_buf_str(&t.why, " ns");
+    }
+    conf_buf_str(&t.note, "time_resolution_ns ");
+    conf_buf_u64(&t.note, info.time_resolution_ns);
+    conf_buf_str(&t.note, ", time_call_ns ");
+    conf_buf_u64(&t.note, info.time_call_ns);
+    conf_buf_str(&t.note, " (measured ");
+    conf_buf_u64(&t.note, cost_ns);
+    conf_buf_str(&t.note, " ns), app_cores ");
+    conf_buf_u64(&t.note, info.app_cores);
+    conf_end(&t);
+}
+
 static const uint32_t sleeps_us[] = { 1000u, 10000u, 50000u };
 #define SLEEP_COUNT (sizeof sleeps_us / sizeof sleeps_us[0])
 
@@ -356,6 +424,7 @@ int aar_main(int argc, char **argv)
 {
     test_monotonic();
     test_resolution();
+    test_info_timing();
     test_sleep_floor();
     test_sleep_ceiling();
     test_unix_epoch();

@@ -184,9 +184,10 @@ On a runtime with `AAR_INFOF_ISOLATED`, user code may access its private memory,
 its granted shared buffers and its own surfaces. Any other access takes an app
 fault and ends only that app. The runtime also validates every pointer that an
 app passes to a call: a bad pointer returns `AAR_E_FAULT` (or, for a GL draw
-call, an invalid-value error), so do not use a bad pointer to probe memory. On a
-runtime without the flag a bad pointer is undefined behaviour and the platform
-documents what happens.
+call, an invalid-value error), so do not use a bad pointer to probe memory. On a runtime without the flag a bad pointer is undefined behaviour and the platform
+documents what happens. Your image's code stays read-only. Code you generate
+at run time goes into code regions, the only place it may run from (see
+[Generated code](#generated-code)).
 
 ## Shared buffers
 
@@ -688,6 +689,156 @@ Then `socket(AF_INET6, ...)` fails with `EAFNOSUPPORT`, and `aar_net_socket`
 with `AAR_AF_INET6` returns `AAR_E_NOSYS`. An app that has to run on such a
 stack asks for `AF_INET`, or tries each address `getaddrinfo` returns and
 skips a family that fails. The host runner and a stack with IPv6 serve both.
+
+## Generated code
+
+The code generation group, `AAR_GROUP_CODEGEN` (minor 7), lets an app write
+machine code and run it: the dynamic recompiler of an emulator, a JIT for a
+scripting language, or code specialised for one input. The runtime serves it
+without the client. The rules are in
+[spec section 8.10](../spec/aar.md#810-code-generation-aar_group_codegen) and
+the calls in the [reference](aar-api.md#code-generation-group).
+
+Require the group in the note when the app cannot work without it, so a
+platform that lacks it refuses the load with `AAR_E_NOGROUP`. When the app
+has an interpreter to fall back on, list it as optional and test `groups` at
+run time:
+
+```c
+AAR_NOTE(0, 0, AAR_GROUP_DISPLAY | AAR_GROUP_INPUT, AAR_GROUP_CODEGEN)
+```
+
+`aar_code_alloc` gives a region with two views of the same pages when you
+ask for `AAR_CODE_DUAL`. Write instructions through `region.rw`, which is
+never executable, and branch to them through `region.rx`, which is never
+writable. Every platform with the group grants this mode. `AAR_CODE_RWX`
+asks for one view that is both; a platform may refuse it with
+`AAR_E_NOSYS`, so keep the dual path. A pointer into the code, such as a
+branch target or a return address your generated code computes, is an `rx`
+address: to patch an instruction, write at the same offset from `rw`.
+
+After writing a block, call `aar_code_sync` on the `rx` range you wrote
+before the first branch to it, and again after patching code that has run
+(a chained branch, for example). Executing code that was written and not
+synced has an undefined result. The call is cheap enough to make once per
+translated block: it does no cache-wide flush for a short range. After
+you flush the translation cache and fill it again, one `aar_code_sync_all`
+covers the region.
+
+This A32 example writes `mov r0, #42` and `bx lr` and calls the result:
+
+```c
+#include <aar/app.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef int (*gen_fn)(void);
+
+static int call_generated(int *result)
+{
+    static const uint32_t code[] = {
+        0xE3A0002Au,            /* mov r0, #42 */
+        0xE12FFF1Eu,            /* bx  lr      */
+    };
+    aar_code_region region;
+    int rc;
+
+    if (!(aar_api_ptr->groups & AAR_GROUP_CODEGEN))
+        return AAR_E_NOSYS;     /* interpret instead */
+    rc = aar_code_alloc(sizeof code, AAR_CODE_DUAL, &region);
+    if (rc != AAR_OK)
+        return rc;
+    memcpy(region.rw, code, sizeof code);
+    rc = aar_code_sync(region.rx, sizeof code);
+    if (rc == AAR_OK)
+        *result = ((gen_fn)(uintptr_t)region.rx)();   /* 42 */
+    aar_code_free(&region);
+    return rc;
+}
+```
+
+A region is at least one `heap_granule` (1 MiB). Code regions are private
+memory: they count in `aar_heap_info.committed` and against its `limit`,
+like the heap, and `aar_info.code_used` reports them on their own.
+`aar_info.code_limit` is the most code memory the app may hold. A region
+over either limit is `AAR_E_NOMEM`, and so is a region beyond the
+platform's count, which is at least `AAR_MIN_CODE_REGIONS` (4). Allocate a
+few large regions and manage the space inside them yourself. Keep each
+`aar_code_region` descriptor outside the region it describes:
+`aar_code_free` zeroes it after unmapping the region, so a descriptor inside
+it is `AAR_E_INVAL` and nothing is freed. Exit, stop and fault free every
+region.
+
+A fault in generated code, such as an undefined instruction or a write
+through `rx`, ends the app with a fault report like any other app fault, and
+the `pc` in the report is an `rx` address.
+
+**ZZ9000 note.** The A32 instructions that clean and invalidate the caches
+by address are privileged, so `aar_code_sync` is a trap into the runtime,
+cheap but not free. Batch it per block, never per instruction.
+
+## Block storage
+
+The block storage group, `AAR_GROUP_BLOCK` (minor 7), gives an app named
+stores of fixed-size sectors that the platform keeps on its own storage,
+such as the hard disk image of an emulated PC. The runtime serves them
+without the client, so the sectors never travel to the Amiga. The rules are in
+[spec section 8.11](../spec/aar.md#811-block-storage-aar_group_block) and the
+calls in the [reference](aar-api.md#block-storage-group).
+
+The user decides which stores exist, and which are read-only, by the
+platform's own means. An app sees only those stores, by name, never a device,
+a partition or a path. `aar_block_list` lists them: call it with a `max` of 0
+and a NULL buffer to count them, then again with room for the records. Each
+record gives `sector_count`, `sector_size` (at least 512), `max_sectors` (the
+most sectors one call moves, at least 128) and the flags
+`AAR_BLOCKF_READONLY` and `AAR_BLOCKF_IN_USE`.
+
+`aar_block_open(name, mode, &info)` opens a store for reading
+(`AAR_BLOCK_READ`) or for reading and writing
+(`AAR_BLOCK_READ | AAR_BLOCK_WRITE`) and returns a block id of 0 or more.
+Block ids are their own id space; they are not file descriptors. A write
+open is exclusive: it is `AAR_E_BUSY` while any other app, or the platform,
+has the store open, and a read open is `AAR_E_BUSY` while a writer has it.
+A write open of a read-only store is `AAR_E_ACCES`; open it for reading
+instead, or tell the user.
+
+```c
+aar_block_info info;
+static uint8_t sector[512];
+int id = aar_block_open("dos-c", AAR_BLOCK_READ | AAR_BLOCK_WRITE, &info);
+
+if (id == AAR_E_ACCES)
+    id = aar_block_open("dos-c", AAR_BLOCK_READ, &info);
+if (id >= 0 && info.sector_size == sizeof sector &&
+    aar_block_read(id, 0, 1, sector) == AAR_OK) {
+    /* sector 0, the boot sector of the image */
+}
+```
+
+`aar_block_read` and `aar_block_write` move 1 to `max_sectors` sectors and
+park the app until the transfer is done. The buffer needs no alignment. A
+write is on the medium only after `aar_block_flush` returns, so flush where
+the emulated machine flushes its disk cache, or on a timer. `aar_block_close`
+flushes, and the runtime flushes and closes every store when the app ends,
+however it ends.
+
+To keep a frame loop running during a transfer, use `aar_block_read_async`
+or `aar_block_write_async`, which return a ticket at once, and poll
+`aar_block_collect` once per frame. `AAR_E_BUSY` means the transfer still
+runs; `AAR_OK` consumes the ticket and gives the transfer's result in
+`status`. Leave the buffer alone until then. An app has one pending block
+ticket, and it stays pending until `aar_block_collect` consumes it, even when
+the transfer has already finished, so a second submission before that is
+`AAR_E_BUSY`.
+
+Without the group, keep the image in an AmigaDOS file and use
+`aar_file_seek` and `aar_file_read` (or the
+[asynchronous file calls](#stream-files-without-stalling-the-app)). That path
+goes through the client, and it works on every platform.
+
+**ZZ9000 note.** A store is a preallocated image file in a folder on the
+FAT32 partition of the card's SD card.
 
 ## Building
 
@@ -1198,6 +1349,16 @@ present feedback when the display grants them, and
 [Fire](../examples/README.md#fire) uses an 8-bit palette with the
 latest-frame mode.
 
+On a CLUT8 surface a palette change normally takes effect when the client
+handles it, which can be in the middle of the frame on screen. An emulator
+that fades the palette, as a game does through a VGA DAC, wants each step to
+appear with its frame. Open the display with `AAR_DISPLAY_PALETTE_SYNC`
+(minor 7) and check `AAR_DISPCAP_PALETTE_SYNC` in the granted caps: with it,
+the palette changes you make before a flip take effect with that flipped
+frame, in call order, and never before it. A runtime of minor 6 refuses the
+unknown flag, so pass it only when the table covers the minor 7 slots
+(`AAR_API_COVERS(aar_api_ptr, block_collect)`).
+
 Audio is interleaved S16LE stereo. Every platform with audio supports 22050 Hz
 and may also grant 44100 and 48000 Hz. Read the granted `rate` and `frames`
 from `aar_audio`. Write ahead of `*read_frame` and never more than `frames`
@@ -1437,7 +1598,9 @@ still 0. A compatible minor appends calls without changing the offsets,
 signatures or semantics of any slot available to an older accepted minor.
 The first 30 slots (`exit` through `msg_wait`) can stay stable without a
 note flag, but preserving those slots alone does not make an older minor
-compatible. The current draft accepts only API 0.6.
+compatible. The current draft accepts API 0.6 and 0.7. Minor 7 only appends
+slots, groups, constants and `aar_info` fields, so a 0.6 app runs unchanged on
+a 0.7 runtime.
 
 Gate every appended slot with `AAR_API_COVERS` and a non-NULL function pointer.
 `libaar` already does this and returns `AAR_E_NOSYS` when a slot is missing. A
@@ -1451,7 +1614,9 @@ API release.
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
 minor falls outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
-Both bounds are 6 in this draft. A release can keep the old floor if it
+In this draft the floor is 6 and the ceiling 7. An app that uses the minor 7
+calls only after testing that the table covers them can declare minor 6 with
+`AAR_NOTE_EX` and run on runtimes of both minors. A release can keep the old floor if it
 preserves the full ABI for every accepted minor, including structure layouts
 and constant values. If a change breaks that ABI, the floor must rise unless
 the runtime actually implements the old ABI. From 1.0, an ABI break requires

@@ -47,7 +47,9 @@ AAR_NOTE(0, 0, 0, 0)
 #define SLOT_SERVICES  71u  /* sha256 .. audio_decode_close: 8 slots */
 #define SLOT_NET       79u  /* net_socket .. net_resolve: 14 slots */
 #define SLOT_DISPLAY_MENU 98u /* optional native menu, not part of DISPLAY */
-#define SLOT_COUNT     99u
+#define SLOT_CODEGEN   99u  /* code_alloc .. code_free: 4 slots */
+#define SLOT_BLOCK     103u /* block_list .. block_collect: 9 slots */
+#define SLOT_COUNT     112u
 
 AAR_STATIC_ASSERT(SLOT_COUNT == AAR_API_SLOT_COUNT, "table slot count");
 
@@ -78,6 +80,9 @@ static const char *const slot_names[SLOT_COUNT] = {
     "net_poll", "net_resolve",
     "file_read_async", "file_write_async", "file_collect",
     "file_request", "requester", "display_set_menu",
+    "code_alloc", "code_sync", "code_sync_all", "code_free",
+    "block_list", "block_open", "block_close", "block_read", "block_write", "block_flush",
+    "block_read_async", "block_write_async", "block_collect",
 };
 
 static uint32_t slot_end(uint32_t i)
@@ -323,6 +328,16 @@ static void test_group_slots(const aar_api *api, uint32_t declared)
         check_slots(&t, api, SLOT_NET, 14u, "network");
         conf_end(&t);
     }
+    if (declared & AAR_GROUP_CODEGEN) {
+        conf_begin(&t, "C-TABLE.34");
+        check_slots(&t, api, SLOT_CODEGEN, 4u, "code generation");
+        conf_end(&t);
+    }
+    if (declared & AAR_GROUP_BLOCK) {
+        conf_begin(&t, "C-TABLE.35");
+        check_slots(&t, api, SLOT_BLOCK, 9u, "block storage");
+        conf_end(&t);
+    }
 }
 
 /* ---- C-TABLE.8: the wrappers of a group that is not declared ------------------------------------- */
@@ -371,6 +386,9 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
     aar_sockaddr naddr;
     aar_pollfd npoll;
     uint32_t nval = 0;
+    aar_code_region region;
+    aar_block_info binfo;
+    int32_t bstatus = 0;
     uint8_t digest[32];
     uint8_t buf[16];
     uint32_t session = 0;
@@ -399,6 +417,11 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
     npoll.id = 1;
     npoll.events = AAR_POLL_IN;
     npoll.revents = 0;
+    for (i = 0; i < (uint32_t)sizeof region; i++)
+        ((uint8_t *)&region)[i] = 0;
+    region.rw = buf;
+    region.rx = buf;
+    binfo.sector_count = 0;
 
     if (!(declared & AAR_GROUP_DISPLAY)) {
 #define CLEAR_CALL(slot, call, name)           \
@@ -481,6 +504,23 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
         CLEAR_CALL(SLOT_NET + 12u, aar_net_poll(&npoll, 1u, 0u, &nval), "net_poll");
         CLEAR_CALL(SLOT_NET + 13u, aar_net_resolve("127.0.0.1", 0u, &naddr, 1u, &nval), "net_resolve");
     }
+    if (!(declared & AAR_GROUP_CODEGEN)) {
+        CLEAR_CALL(SLOT_CODEGEN + 0u, aar_code_alloc(1u, AAR_CODE_DUAL, &region), "code_alloc");
+        CLEAR_CALL(SLOT_CODEGEN + 1u, aar_code_sync(buf, sizeof buf), "code_sync");
+        CLEAR_CALL(SLOT_CODEGEN + 2u, aar_code_sync_all(&region), "code_sync_all");
+        CLEAR_CALL(SLOT_CODEGEN + 3u, aar_code_free(&region), "code_free");
+    }
+    if (!(declared & AAR_GROUP_BLOCK)) {
+        CLEAR_CALL(SLOT_BLOCK + 0u, aar_block_list(&binfo, 1u, &nval), "block_list");
+        CLEAR_CALL(SLOT_BLOCK + 1u, aar_block_open("conf", AAR_BLOCK_READ, &binfo), "block_open");
+        CLEAR_CALL(SLOT_BLOCK + 2u, aar_block_close(0), "block_close");
+        CLEAR_CALL(SLOT_BLOCK + 3u, aar_block_read(0, 0u, 1u, buf), "block_read");
+        CLEAR_CALL(SLOT_BLOCK + 4u, aar_block_write(0, 0u, 1u, buf), "block_write");
+        CLEAR_CALL(SLOT_BLOCK + 5u, aar_block_flush(0), "block_flush");
+        CLEAR_CALL(SLOT_BLOCK + 6u, aar_block_read_async(0, 0u, 1u, buf, &nval), "block_read_async");
+        CLEAR_CALL(SLOT_BLOCK + 7u, aar_block_write_async(0, 0u, 1u, buf, &nval), "block_write_async");
+        CLEAR_CALL(SLOT_BLOCK + 8u, aar_block_collect(1u, &bstatus), "block_collect");
+    }
 #undef CLEAR_CALL
     /* The menu is optional even with both DISPLAY and INPUT. */
     if (slot_absent(api, SLOT_DISPLAY_MENU)) {
@@ -498,10 +538,12 @@ static void test_clear_groups(const aar_api *api, uint32_t declared)
 
 /* ---- C-TABLE.30: group bits that no version of the standard gives to a platform --------------- */
 
-/* Bits 6 to 27 are reserved for later versions (spec 8.1; bit 5 is AAR_GROUP_NET): a platform does not set one in
- * the table or in aar_info. Bits 28 to 31 are for experiments and are allowed. The client's
- * AARInfo.groups is checked by C-CLIENT.5. */
-#define GROUPS_RESERVED 0x0FFFFFC0u
+/* Bits 8 to 27 are reserved for later versions (spec 8.1; bits 6 and 7 are AAR_GROUP_CODEGEN and
+ * AAR_GROUP_BLOCK): a platform does not set one in the table or in aar_info. Bits 28 to 31 are
+ * for experiments and are allowed. The client's AARInfo.groups is checked by C-CLIENT.5. */
+#define GROUPS_RESERVED 0x0FFFFF00u
+AAR_STATIC_ASSERT((GROUPS_RESERVED & (AAR_GROUPS_DEFINED | AAR_GROUPS_EXPERIMENTAL)) == 0u,
+                  "reserved group bits");
 
 static void test_group_bits(const aar_api *api)
 {
@@ -513,12 +555,12 @@ static void test_group_bits(const aar_api *api)
     if ((api->groups & GROUPS_RESERVED) != 0u && conf_fail_first(&t)) {
         conf_buf_str(&t.why, "the table groups ");
         conf_buf_hex(&t.why, api->groups);
-        conf_buf_str(&t.why, " set a bit from 6 to 27");
+        conf_buf_str(&t.why, " set a bit from 8 to 27");
     }
     if (!t.failed && (info.groups & GROUPS_RESERVED) != 0u && conf_fail_first(&t)) {
         conf_buf_str(&t.why, "aar_info.groups ");
         conf_buf_hex(&t.why, info.groups);
-        conf_buf_str(&t.why, " sets a bit from 6 to 27");
+        conf_buf_str(&t.why, " sets a bit from 8 to 27");
     }
     conf_buf_str(&t.note, "groups ");
     conf_buf_hex(&t.note, api->groups);
@@ -787,6 +829,39 @@ static void test_info_sockets(uint32_t declared)
     }
     conf_buf_str(&t.note, "max_sockets ");
     conf_buf_u64(&t.note, info.max_sockets);
+    conf_end(&t);
+}
+
+/* C-TABLE.36: the code words of minor 7. Without the group both are 0; with it the limit is
+ * above 0 and within the private limit, and an app that has allocated nothing holds no code. */
+static void test_info_code(uint32_t declared)
+{
+    struct conf_test t;
+    aar_info info;
+    aar_heap_info heap;
+
+    conf_begin(&t, "C-TABLE.36");
+    need_info(&t, &info);
+    if (declared & AAR_GROUP_CODEGEN) {
+        conf_check(&t, info.code_limit > 0u, "code_limit is 0 with the code generation group");
+        if (aar_get_heap_info(&heap) == AAR_OK && info.code_limit > heap.limit &&
+            conf_fail_first(&t)) {
+            conf_buf_str(&t.why, "code_limit ");
+            conf_buf_u64(&t.why, info.code_limit);
+            conf_buf_str(&t.why, " exceeds the private limit ");
+            conf_buf_u64(&t.why, heap.limit);
+        }
+        conf_check(&t, info.code_used == 0u, "code_used is not 0 before the first code_alloc");
+    } else {
+        conf_check(&t, info.code_limit == 0u, "code_limit is not 0 without the code generation group");
+        conf_check(&t, info.code_used == 0u, "code_used is not 0 without the code generation group");
+    }
+    conf_check(&t, info.reserved[0] == 0u && info.reserved[1] == 0u && info.reserved[2] == 0u,
+               "aar_info.reserved is not 0");
+    conf_buf_str(&t.note, "code_limit ");
+    conf_buf_u64(&t.note, info.code_limit);
+    conf_buf_str(&t.note, ", app_cores ");
+    conf_buf_u64(&t.note, info.app_cores);
     conf_end(&t);
 }
 
@@ -1136,6 +1211,16 @@ static void test_error_codes(uint32_t declared)
         FAILING(aar_display_open(0u, 0u, AAR_FMT_RGB565, 0u, &surf));
         FAILING(aar_display_close(0xFFFFu));
     }
+    if (declared & AAR_GROUP_CODEGEN) {
+        aar_code_region region;
+
+        FAILING(aar_code_alloc(0u, AAR_CODE_DUAL, &region));
+        FAILING(aar_code_sync(buf, sizeof buf));
+    }
+    if (declared & AAR_GROUP_BLOCK) {
+        FAILING(aar_block_open("", AAR_BLOCK_READ, 0));
+        FAILING(aar_block_close(-1));
+    }
     if (declared & AAR_GROUP_AUDIO) {
         rc = aar_audio_open(1234u, 7u, &audio);
         if (rc == AAR_OK)
@@ -1192,6 +1277,7 @@ int aar_main(int argc, char **argv)
     test_info_stall(&c);
     test_info_files();
     test_info_sockets(declared);
+    test_info_code(declared);
     test_info_shared(&c);
     test_heap_info();
 #if defined(TABLE_ARM)
