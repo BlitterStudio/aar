@@ -46,7 +46,9 @@ C:aar-run notes.elf todo.txt
 C:aar-run breakout.elf
 ```
 
-Use a launcher and runtime that support AAR API 0.6. See the
+Use a launcher and runtime that support AAR API 0.7: `AAR_NOTE()` records
+the API minor of the headers an example is built with, and a runtime of
+minor 6 refuses the image. See the
 [aar-run manual](../client/run/README.md#platform-notes) for the ZZ9000
 requirements. The two native clients need `m68k-amigaos-gcc`:
 `sh examples/waveform/build-viewer.sh` and
