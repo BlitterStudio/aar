@@ -1,7 +1,11 @@
 #!/bin/sh
-# Runs libaar on a real instruction stream: builds tests/runtime_test.c (libc
-# flavour) and tests/freestanding_test.c for a profile, builds tests/loader.c
-# for Linux user mode, and runs both apps under qemu with a few table shapes.
+# Runs libaar on a real instruction stream: builds tests/runtime_test.c and
+# tests/thread_test.c (libc flavour) and tests/freestanding_test.c for a
+# profile, builds tests/loader.c for Linux user mode, and runs the apps under
+# qemu with a few table shapes. thread_test also runs in its two failure
+# modes, a deadlock and a stack overflow, which must end the app with status 1
+# and the scheduler's message. On A32 thread_test has thread-local variables:
+# its PT_TLS must not hold the loader back, and aar-check must pass it.
 #
 #   libaar/tests/runtime_test.sh <SDK directory> <a32|a64>
 #
@@ -43,6 +47,7 @@ build() { # app source freestanding
 }
 
 build runtime_test libaar/tests/runtime_test.c 0
+build thread_test libaar/tests/thread_test.c 0
 build freestanding_test libaar/tests/freestanding_test.c 1
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
@@ -78,3 +83,38 @@ run "libc flavour, heap committed at start, table ends before ext" \
 run "libc flavour, coherent runtime" "publish=0" $TENV COHERENT=1 "$QEMU" "$WORK/loader" "$APP"
 run "freestanding flavour" "freestanding_test PASS" "$QEMU" "$WORK/loader" \
   "$WORK/build/freestanding_test.elf"
+
+run_fails() { # label status expected-text env... -- app
+  label=$1; status=$2; want=$3; shift 3
+  rm -rf "$WORK/root"
+  mkdir "$WORK/root"
+  rc=0
+  out=$(env AAR_ROOT="$WORK/root" "$@" 2>&1) || rc=$?
+  if [ "$rc" -ne "$status" ]; then
+    echo "$out"; echo "runtime test ($PROFILE): $label ended with status $rc, not $status"; exit 1
+  fi
+  case "$out" in
+    *"$want"*) ;;
+    *) echo "$out"; echo "runtime test ($PROFILE): $label did not report '$want'"; exit 1 ;;
+  esac
+  echo "runtime test ($PROFILE): $label ok"
+}
+
+THREADS="$WORK/build/thread_test.elf"
+python3 "$SDK/tools/aar-check" --profile "$PROFILE" "$THREADS" >/dev/null
+# libaar's threads.o defines newlib's lock functions; libc.a's no-op lock.o
+# must stay out.
+if grep -q 'libc_a-lock\.o' "$WORK/build/thread_test.map"; then
+  echo "runtime test ($PROFILE): the link took newlib's lock.o"; exit 1
+fi
+if [ "$PROFILE" = a32 ]; then
+  # The thread-local variables of the test are in PT_TLS, and the link
+  # resolved their accesses: aar-check above saw only R_ARM_RELATIVE.
+  "${CROSS}readelf" -lW "$THREADS" | grep -Eq '^ +TLS +0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+ 0x0*[1-9a-f]' || {
+    "${CROSS}readelf" -lW "$THREADS"; echo "runtime test ($PROFILE): thread_test has no PT_TLS"; exit 1; }
+fi
+run "threads" "thread_test PASS" "$QEMU" "$WORK/loader" "$THREADS"
+run_fails "threads, deadlock" 1 "aar threads: deadlock" \
+  AAR_THREAD_MODE=deadlock "$QEMU" "$WORK/loader" "$THREADS"
+run_fails "threads, stack overflow" 1 "overflowed its stack of 16384 bytes" \
+  AAR_THREAD_MODE=overflow "$QEMU" "$WORK/loader" "$THREADS"

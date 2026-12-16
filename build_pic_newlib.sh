@@ -3,7 +3,14 @@
 # 4.6.0.20260123, the release used by Arm GNU Toolchain 15.3.rel2. Stock
 # archives are non-PIC.
 #
-#   AAR_PROFILE=a32   arm-none-eabi, Cortex-A9, hard-float, NEON (default)
+# newlib is built for threads with retargetable locking: malloc, stdio, atexit
+# and the environment take the __retarget_lock_* locks, which libaar's
+# cooperative threads (libaar/src/threads.c) define, and errno and the other
+# per-thread state live in the struct _reent that _impure_ptr points to, which
+# libaar switches with the thread.
+#
+#   AAR_PROFILE=a32   arm-none-eabi, Cortex-A9, hard-float, NEON, -mtp=soft
+#                     (the default)
 #   AAR_PROFILE=a64   aarch64-none-elf, ARMv8-A, FP and ASIMD
 #
 # The output prefix is AAR_SYSROOT, or AAR_SYSROOT_A32 / AAR_SYSROOT_A64 for the
@@ -26,7 +33,7 @@ AAR_PROFILE=${AAR_PROFILE:-a32}
 case "$AAR_PROFILE" in
 a32)
     TARGET=arm-none-eabi
-    TARGET_CFLAGS='-mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard -fPIC -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections'
+    TARGET_CFLAGS='-mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard -mtp=soft -fPIC -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections'
     DEFAULT_PREFIX=${AAR_SYSROOT_A32:-}
     ;;
 a64)
@@ -80,7 +87,6 @@ cd "$BUILD_ROOT/build"
     --disable-multilib \
     --disable-nls \
     --disable-newlib-supplied-syscalls \
-    --disable-newlib-multithread \
     --enable-newlib-io-long-long \
     --enable-newlib-io-c99-formats \
     --enable-newlib-retargetable-locking

@@ -17,7 +17,9 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CHECK = os.path.join(ROOT, "tools", "aar-check")
 
-PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_NOTE = 1, 2, 3, 4
+PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_NOTE, PT_TLS = 1, 2, 3, 4, 7
+SHF_WRITE, SHF_ALLOC, SHF_TLS = 0x1, 0x2, 0x400
+SHT_NOBITS = 8
 SHT_RELA, SHT_DYNAMIC, SHT_NOTE, SHT_REL, SHT_RELR = 4, 6, 7, 9, 19
 DT_NEEDED, DT_RELA, DT_RELASZ, DT_RELAENT = 1, 7, 8, 9
 DT_REL, DT_RELSZ, DT_RELENT, DT_JMPREL = 17, 18, 19, 23
@@ -59,6 +61,8 @@ def build(profile="a32", **o):
         phs.append("note")
     if o.get("interp"):
         phs.append("interp")
+    if o.get("tls"):
+        phs.append("tls")
     phs += ["load0"] * o.get("extra_loads", 0)
 
     cur = ehsz + phsz * len(phs)
@@ -137,6 +141,10 @@ def build(profile="a32", **o):
         sh(o.get("note_section", ".note.aar"), SHT_NOTE, 2, note_off, len(note))
     if o.get("relr_section"):
         sh(".relr.dyn", SHT_RELR, 2, rel_off, 8)
+    if o.get("tls_section"):
+        # A .tbss in the RW segment, as a link of a thread_local variable
+        # leaves it.
+        sh(".tbss", SHT_NOBITS, SHF_WRITE | SHF_ALLOC | SHF_TLS, data_off, 16)
     shstr_off = data_off + data_len
     shstr_name = name(".shstrtab")
     shdrs.append(struct.pack(shdr_fmt, shstr_name, 3, 0, 0, shstr_off,
@@ -159,6 +167,10 @@ def build(profile="a32", **o):
                    load1_memsz, 0x1000)
         elif kind_name == "dynamic":
             row = (PT_DYNAMIC, 6, dyn_off, dyn_off, dyn_size, dyn_size, 8)
+        elif kind_name == "tls":
+            # The thread-local template at the start of the RW segment: no
+            # file bytes (all .tbss) and 16 bytes per thread.
+            row = (PT_TLS, 4, data_off, data_off, 0, 16, 8)
         elif kind_name == "note":
             row = (PT_NOTE, 4, note_off + o.get("note_seg_shift", 0),
                    note_off, o.get("note_filesz", len(note_blob)),
@@ -294,6 +306,15 @@ def elf_rules():
             "writable and executable")
         bad("PT_INTERP [%s]" % profile, build(profile, interp=True),
             "PT_INTERP is present")
+        # libaar gives each A32 thread a TLS block; A64 has no thread pointer
+        # the standard gives an app.
+        if profile == "a32":
+            ok("PT_TLS and .tbss [a32]", build(profile, tls=True, tls_section=True))
+        else:
+            bad("PT_TLS [a64]", build(profile, tls=True),
+                "not supported on A64 yet")
+            bad(".tbss without PT_TLS [a64]", build(profile, tls_section=True),
+                "not supported on A64 yet")
         bad("DT_NEEDED [%s]" % profile, build(profile, needed=True),
             "DT_NEEDED")
         bad("DT_RELR [%s]" % profile, build(profile, relr=True),

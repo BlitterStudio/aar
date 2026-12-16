@@ -11,7 +11,9 @@ set(CMAKE_SYSTEM_NAME Generic)
 if(AAR_PROFILE STREQUAL "a32")
   set(CMAKE_SYSTEM_PROCESSOR arm)
   set(AAR_TARGET_TRIPLE "arm-none-eabi")
-  set(AAR_PROFILE_FLAGS "-mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard")
+  # A thread-local access calls __aeabi_read_tp (libaar) instead of reading
+  # TPIDRURO, and resolves to a constant offset at link time.
+  set(AAR_PROFILE_FLAGS "-mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard -mtp=soft -ftls-model=local-exec")
   set(AAR_SYSROOT_VAR AAR_SYSROOT_A32)
 else()
   set(CMAKE_SYSTEM_PROCESSOR aarch64)

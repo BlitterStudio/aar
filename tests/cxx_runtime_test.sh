@@ -8,7 +8,9 @@
 # destructor runs from exit() and logs after that. libaar/tests/cxx_env_test.cpp
 # then reads the host environment with std::getenv and _getenv_r in both modes.
 # libstdc++ also references getenv, so these checks fail if the link took
-# newlib's getenv instead of libaar's.
+# newlib's getenv instead of libaar's. libaar/tests/cxx_thread_test.cpp,
+# built with -std=c++20, runs the thread support library on libaar's
+# cooperative threads; its link map must not hold newlib's no-op locks.
 #
 #   tests/cxx_runtime_test.sh <SDK directory> <a32|a64>
 #
@@ -40,16 +42,23 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/root"
 cd "$SDK"
 
-build() { # app exceptions [source]
+build() { # app exceptions [source [CXXFLAGS]]
   make -s -f "$SDK/mk/aar.mk" AAR_SDK="$SDK" AAR_PROFILE="$PROFILE" \
     CROSS="$CROSS" APP="$1" SRCS="${3:-templates/cxx_hello.cpp}" BUILD="$WORK/build" \
-    AAR_CXX_EXCEPTIONS="$2" all
+    AAR_CXX_EXCEPTIONS="$2" CXXFLAGS="${4:-}" all
 }
 
 build cxx_hello 1
 build cxx_hello_noexc 0
 build cxx_env 1 libaar/tests/cxx_env_test.cpp
 build cxx_env_noexc 0 libaar/tests/cxx_env_test.cpp
+build cxx_threads 1 libaar/tests/cxx_thread_test.cpp -std=c++20
+python3 "$SDK/tools/aar-check" --profile "$PROFILE" "$WORK/build/cxx_threads.elf" >/dev/null
+# libaar's threads.o defines newlib's lock functions; libc.a's no-op lock.o
+# must stay out.
+if grep -q 'libc_a-lock\.o' "$WORK/build/cxx_threads.map"; then
+  echo "C++ runtime test ($PROFILE): the link took newlib's lock.o"; exit 1
+fi
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
   "$SDK/libaar/tests/loader.c" "$SDK/loader/aar_load.c" "$SDK/loader/aar_image.c" -o "$WORK/loader"
@@ -79,3 +88,4 @@ run "without exceptions" cxx_hello_noexc "global constructor ran" "hello from c+
   "exceptions: off" "cxx_hello PASS" "global destructor ran"
 run "environment, with exceptions" cxx_env "cxx_env PASS"
 run "environment, without exceptions" cxx_env_noexc "cxx_env PASS"
+run "threads" cxx_threads "cxx_threads PASS"

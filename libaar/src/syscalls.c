@@ -28,7 +28,15 @@
  *
  * Time. `_gettimeofday` (and so `time`) is aar_time_unix_us. `_times` (and so
  * `clock`) counts aar_time_us from the start of the program, in
- * CLOCKS_PER_SEC ticks, all of it as user time.
+ * CLOCKS_PER_SEC ticks, all of it as user time. `clock_gettime` reads
+ * CLOCK_REALTIME from aar_time_unix_us and CLOCK_MONOTONIC from aar_time_us;
+ * both have a resolution of 1 microsecond. The sleeps (nanosleep and the
+ * rest) are in threads.c, because they run the app's other threads.
+ *
+ * sysconf. This file defines `__wrap_sysconf`, and the link passes
+ * -Wl,--wrap=sysconf: newlib's malloc asks sysconf for the page size, which
+ * would pull newlib's A32 sysconf.o, which knows nothing else. The wrapper
+ * answers the page size, the clock tick and the number of processors, 1.
  *
  * Environment. `getenv`, `_getenv_r`, `setenv`, `unsetenv` and `putenv` use a
  * private table. A name is read from the host with aar_env_get the first time
@@ -885,6 +893,63 @@ clock_t _times(struct tms *buf)
         buf->tms_cstime = 0;
     }
     return ticks;
+}
+
+int clock_gettime(clockid_t clock, struct timespec *ts)
+{
+    if (!ts) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (clock == CLOCK_MONOTONIC) {
+        uint64_t us = aar_time_us();
+
+        ts->tv_sec = (time_t)(us / 1000000u);
+        ts->tv_nsec = (long)(us % 1000000u) * 1000L;
+        return 0;
+    }
+    if (clock == CLOCK_REALTIME) {
+        struct timeval tv;
+
+        if (_gettimeofday(&tv, NULL) != 0)
+            return -1;
+        ts->tv_sec = tv.tv_sec;
+        ts->tv_nsec = (long)tv.tv_usec * 1000L;
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+int clock_getres(clockid_t clock, struct timespec *res)
+{
+    if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (res) {
+        res->tv_sec = 0;
+        res->tv_nsec = 1000;
+    }
+    return 0;
+}
+
+/* ---- sysconf ------------------------------------------------------------ */
+
+long __wrap_sysconf(int name)
+{
+    switch (name) {
+    case _SC_PAGESIZE:
+        return 4096;
+    case _SC_CLK_TCK:
+        return CLOCKS_PER_SEC;
+    case _SC_NPROCESSORS_CONF:
+    case _SC_NPROCESSORS_ONLN:
+        return 1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
 }
 
 /* ---- Environment -------------------------------------------------------- */

@@ -15,11 +15,15 @@
 # guide under docs/.
 #
 # A source ending in .cpp, .cc or .cxx makes the target a C++ target: the
-# project must enable CXX (project(app C CXX ASM)), the link takes libstdc++
-# and libgcc_eh from the sysroot (build_pic_libstdcxx.sh) and the script
-# libaar/<profile>/aar-cxx.ld, and libaar/src/cxx.c is linked in. FREESTANDING
-# targets refuse C++ sources. -DAAR_CXX_EXCEPTIONS=OFF compiles C++ without
-# exceptions.
+# project must enable CXX (project(app C CXX ASM)), the C++ sources compile
+# against the C++ headers in the sysroot (-nostdinc++), the link takes
+# libstdc++ and libgcc_eh from the sysroot (build_pic_libstdcxx.sh) and the
+# script libaar/<profile>/aar-cxx.ld, and libaar/src/cxx.c is linked in.
+# FREESTANDING targets refuse C++ sources. -DAAR_CXX_EXCEPTIONS=OFF compiles
+# C++ without exceptions.
+#
+# A target with libc gets libaar's cooperative threads (threads.c and
+# thread_switch.S) and the POSIX headers of libaar/posix.
 #
 # SPDX-License-Identifier: MIT
 
@@ -112,13 +116,16 @@ function(aar_add_executable name)
       "${AAR_SDK}/libaar/src/gl.c"
       "${AAR_SDK}/libaar/src/syscalls.c"
       "${AAR_SDK}/libaar/src/sockets.c"
+      "${AAR_SDK}/libaar/src/threads.c"
+      "${AAR_SDK}/libaar/${AAR_PROFILE}/thread_switch.S"
       ${cxx_support}
       ${AA_SOURCES})
-    # syscalls.c defines getenv and _getenv_r as __wrap_getenv and
-    # __wrap__getenv_r; the wrap sends every reference (app, libstdc++, newlib)
-    # to them, so newlib's getenv.o and getenv_r.o are never extracted.
+    # syscalls.c defines getenv, _getenv_r and sysconf as __wrap_getenv,
+    # __wrap__getenv_r and __wrap_sysconf; the wrap sends every reference
+    # (app, libstdc++, newlib) to them, so newlib's getenv.o, getenv_r.o and
+    # sysconf.o are never extracted.
     target_link_options(${name} PRIVATE
-      "-Wl,--wrap=getenv" "-Wl,--wrap=_getenv_r")
+      "-Wl,--wrap=getenv" "-Wl,--wrap=_getenv_r" "-Wl,--wrap=sysconf")
     if(has_cxx)
       target_link_libraries(${name} PRIVATE
         -Wl,--start-group stdc++ c gcc_eh gcc m -Wl,--end-group)
@@ -132,6 +139,21 @@ function(aar_add_executable name)
     "-Wl,-Map=$<TARGET_FILE:${name}>.map")
   set_target_properties(${name} PROPERTIES LINK_DEPENDS "${ld_script}")
   if(has_cxx)
+    # The C++ headers of the PIC C++ runtime: its bits/c++config.h and
+    # bits/gthr-default.h enable the thread support library, which the
+    # toolchain's do not.
+    set(cxx_inc "${AAR_SYSROOT}/${AAR_TARGET_TRIPLE}/include/c++/${CMAKE_CXX_COMPILER_VERSION}")
+    if(NOT EXISTS "${cxx_inc}/${AAR_TARGET_TRIPLE}/bits/c++config.h")
+      message(FATAL_ERROR
+        "aar_add_executable(${name}) has C++ sources: run build_pic_libstdcxx.sh "
+        "for profile ${AAR_PROFILE} into ${AAR_SYSROOT_VAR} (${cxx_inc} has no "
+        "C++ headers)")
+    endif()
+    target_compile_options(${name} PRIVATE
+      "$<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>"
+      "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-isystem ${cxx_inc}>"
+      "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-isystem ${cxx_inc}/${AAR_TARGET_TRIPLE}>"
+      "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-isystem ${cxx_inc}/backward>")
     # Per target and read at every configure, so flipping AAR_CXX_EXCEPTIONS in
     # an existing build directory takes effect.
     if(NOT DEFINED AAR_CXX_EXCEPTIONS OR AAR_CXX_EXCEPTIONS)
@@ -148,8 +170,8 @@ function(aar_add_executable name)
     "${AAR_SDK}/include"
     "${AAR_SDK}/libaar/src")
   if(NOT freestanding)
-    # The POSIX socket headers that newlib lacks. A freestanding target has
-    # no libc and no sockets, and does not see them.
+    # The POSIX socket and thread headers that newlib lacks. A freestanding
+    # target has no libc, no sockets and no threads, and does not see them.
     target_include_directories(${name} PRIVATE "${AAR_SDK}/libaar/posix")
   endif()
   add_custom_command(TARGET ${name} POST_BUILD

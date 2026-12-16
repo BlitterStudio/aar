@@ -17,6 +17,13 @@ aar-check is a lint for build output and is stricter than a runtime: it also
 requires the section headers and compares the relocation and note sections with
 the segments (spec 2.4). A runtime and the image probe of aar.library apply the
 rules of spec 2.2 and 2.3 only and do not refuse an image for these.
+
+Thread-local storage is an SDK matter that the standard does not define. An
+A32 image may carry PT_TLS: libaar's threads give each thread a block, and the
+link resolves every access to a constant offset (-mtp=soft
+-ftls-model=local-exec), so the loader sees no TLS relocation and ignores the
+segment. An A64 image may not: its thread pointer is TPIDR_EL0, which no rule
+of the standard gives the app yet.
 """
 import re
 import struct
@@ -55,6 +62,8 @@ PT_LOAD = 1
 PT_DYNAMIC = 2
 PT_INTERP = 3
 PT_NOTE = 4
+PT_TLS = 7
+SHF_TLS = 0x400
 PF_X = 1
 PF_W = 2
 SHT_RELA = 4
@@ -220,6 +229,8 @@ def check_segments(img):
         del align
         if p_type == PT_INTERP:
             fail("PT_INTERP is present")
+        if p_type == PT_TLS and img.profile == "a64":
+            fail(A64_TLS_MESSAGE)
         if off + filesz > len(blob):
             fail("segment extends past the file")
         if p_type == PT_LOAD:
@@ -239,6 +250,22 @@ def check_segments(img):
         if v0 + m0 > v1:
             fail("PT_LOAD segments overlap")
     return loads
+
+
+A64_TLS_MESSAGE = ("thread-local storage (PT_TLS or a TLS section) is not "
+                   "supported on A64 yet: thread_local, _Thread_local and "
+                   "__thread need a thread pointer the standard does not give "
+                   "an A64 app; use pthread_key_create and pthread_getspecific")
+
+
+def check_tls_sections(img):
+    """An A64 image links TLS sections without a PT_TLS when its linker
+    script has none, so the sections are checked as well."""
+    if img.profile != "a64":
+        return
+    for sh in img.shdrs:
+        if sh[2] & SHF_TLS:
+            fail(A64_TLS_MESSAGE)
 
 
 def vaddr_to_off(loads, vaddr, size):
@@ -445,6 +472,7 @@ def check(path, want_profile):
     img.check_header()
     img.parse_tables()
     loads = check_segments(img)
+    check_tls_sections(img)
     check_dynamic(img, loads)
     check_section_relocs(img, loads)
     check_entry(img, loads)
