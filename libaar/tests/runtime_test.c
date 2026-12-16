@@ -2,8 +2,9 @@
  * libaar libc-flavour test app, run by runtime_test.sh under tests/loader.c.
  * Checks the entry contract (argc, argv, table), .preinit_array and
  * .init_array (priorities too), newlib over libaar layer 2 (printf, malloc
- * across heap grow and shrink, aar_alloc, fopen for every mode, stat), and the
- * wrappers on a table without the optional slots. Prints "runtime_test PASS"
+ * across heap grow and shrink, aar_alloc, fopen for every mode, stat, fstat
+ * and the dates of open files, the working directory and directory streams),
+ * and the wrappers on a table without the optional slots. Prints "runtime_test PASS"
  * and returns 0 when everything holds.
  *
  * SPDX-License-Identifier: MIT
@@ -20,6 +21,7 @@
 #include <time.h>
 #include <utime.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <unistd.h>
 
 #include "aar/app.h"
@@ -424,7 +426,7 @@ static mode_t perm_of(const char *path)
  * chmod leaves alone. */
 static int test_modes(void)
 {
-    struct stat st;
+    struct stat st, st2;
     aar_stat as;
     int fd;
 
@@ -433,10 +435,11 @@ static int test_modes(void)
     CHECK(chmod("m.txt", 0644) == 0 && perm_of("m.txt") == 0644);
     CHECK(chmod("m.txt", 0444) == 0 && perm_of("m.txt") == 0444);
     fd = open("m.txt", O_RDONLY);
-    /* fstat knows only the descriptor: a regular file with the default
-     * permission bits and no date. The real bits are those of stat. */
+    /* fstat takes the mode, the permission bits and the date from a stat of
+     * the path the descriptor was opened with. */
     CHECK(fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
-    CHECK((st.st_mode & 0777) == 0644 && st.st_size == 1 && st.st_mtime == 0);
+    CHECK((st.st_mode & 0777) == 0444 && st.st_size == 1 && st.st_mtime != 0);
+    CHECK(stat("m.txt", &st2) == 0 && st2.st_mtime == st.st_mtime);
     CHECK(close(fd) == 0);
     /* The client refuses to delete what is write protected. */
     errno = 0;
@@ -461,11 +464,11 @@ static int test_modes(void)
     return 0;
 }
 
-/* fstat describes the descriptor, not the path: after the path was renamed
- * and replaced, and after it was deleted and made again, fstat still gives
- * the size of the open file and the default bits, while stat of the path
- * gives the replacement's size and date. The raw AAR calls do the renaming,
- * so nothing in the libc layer can track it. */
+/* fstat gives the size of the open file, and the mode and date of the path it
+ * was opened with. After the path was renamed and replaced, those are the
+ * replacement's; after it was deleted, fstat falls back to a regular file
+ * with mode 0644 and the date 0. The raw AAR calls do the renaming, so
+ * nothing in the libc layer can track it. */
 static int test_fstat_descriptor(void)
 {
     struct stat st;
@@ -473,29 +476,276 @@ static int test_fstat_descriptor(void)
     int fd;
 
     CHECK(write_text("fd-open.txt", "12345") == 0);
+    ub.actime = 1400000000;
+    ub.modtime = 1400000000;
+    CHECK(utime("fd-open.txt", &ub) == 0);
     fd = open("fd-open.txt", O_RDONLY);
     CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 5);
+    CHECK((st.st_mode & 0777) == 0644 && st.st_mtime == 1400000000);
 
-    /* The path is renamed away and a dated file of another size takes its
-     * name. */
+    /* The path is renamed away and a dated file of another size and mode
+     * takes its name. */
     CHECK(aar_file_rename("fd-open.txt", "fd-moved.txt", 0) == AAR_OK);
     CHECK(write_text("fd-repl.txt", "abcdefg") == 0);
     ub.actime = 1500000000;
     ub.modtime = 1500000000;
-    CHECK(utime("fd-repl.txt", &ub) == 0);
+    CHECK(utime("fd-repl.txt", &ub) == 0 && chmod("fd-repl.txt", 0755) == 0);
     CHECK(aar_file_rename("fd-repl.txt", "fd-open.txt", AAR_RENAME_REPLACE) == AAR_OK);
-    CHECK(fstat(fd, &st) == 0 && st.st_size == 5 && (st.st_mode & 0777) == 0644 &&
-          st.st_mtime == 0);
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 5 && (st.st_mode & 0777) == 0755 &&
+          st.st_mtime == 1500000000);
     CHECK(stat("fd-open.txt", &st) == 0 && st.st_size == 7 && st.st_mtime == 1500000000);
     CHECK(lseek(fd, 0, SEEK_END) == 5);
 
-    /* The path is deleted and made again with other contents. */
+    /* The path is deleted: fstat has nothing to ask about. */
     CHECK(aar_file_delete("fd-open.txt") == AAR_OK);
-    CHECK(write_text("fd-open.txt", "x") == 0);
-    CHECK(fstat(fd, &st) == 0 && st.st_size == 5);
-    CHECK(stat("fd-open.txt", &st) == 0 && st.st_size == 1);
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 5 && S_ISREG(st.st_mode) &&
+          (st.st_mode & 0777) == 0644 && st.st_mtime == 0);
     CHECK(close(fd) == 0);
-    CHECK(unlink("fd-open.txt") == 0 && unlink("fd-moved.txt") == 0);
+    CHECK(unlink("fd-moved.txt") == 0);
+    return 0;
+}
+
+/* runtime_test.sh starts the loader with CLOSE_SETS_DATE=1: closing a file
+ * that was written dates it now, as AmigaDOS does. A copy that keeps the
+ * source's date sets it while the destination is open, with fstat and
+ * futimes or with stat and utime on the path; the date must survive the
+ * close. */
+static int copy_keeping_date(const char *from, const char *to, int by_path)
+{
+    char buf[8];
+    struct stat src, dst;
+    struct timeval tv[2];
+    struct utimbuf ub;
+    ssize_t n;
+    int in = open(from, O_RDONLY);
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    CHECK(in >= 0 && out >= 0);
+    while ((n = read(in, buf, sizeof buf)) > 0)
+        CHECK(write(out, buf, (size_t)n) == n);
+    CHECK(n == 0);
+    if (by_path) {
+        CHECK(stat(from, &src) == 0);
+        ub.actime = src.st_mtime;
+        ub.modtime = src.st_mtime;
+        CHECK(utime(to, &ub) == 0);
+    } else {
+        CHECK(fstat(in, &src) == 0);
+        tv[0].tv_sec = src.st_mtime;
+        tv[0].tv_usec = 0;
+        tv[1] = tv[0];
+        CHECK(futimes(out, tv) == 0);
+    }
+    /* While the file is open, fstat reports the date set on it. */
+    CHECK(fstat(out, &dst) == 0 && dst.st_mtime == src.st_mtime &&
+          dst.st_size == src.st_size);
+    CHECK(close(in) == 0 && close(out) == 0);
+    return 0;
+}
+
+static int test_keep_date(void)
+{
+    struct utimbuf ub;
+    struct timespec ts[2];
+    struct stat st;
+    int fd;
+
+    CHECK(write_text("kd-src.txt", "keep my date, please") == 0);
+    ub.actime = 1234567890;
+    ub.modtime = 1234567890;
+    CHECK(utime("kd-src.txt", &ub) == 0);
+    CHECK(copy_keeping_date("kd-src.txt", "kd-fd.txt", 0) == 0);
+    CHECK(stat("kd-fd.txt", &st) == 0 && st.st_mtime == 1234567890 && st.st_size == 20);
+    CHECK(copy_keeping_date("kd-src.txt", "kd-path.txt", 1) == 0);
+    CHECK(stat("kd-path.txt", &st) == 0 && st.st_mtime == 1234567890 && st.st_size == 20);
+
+    /* The loader does date a written file at its close. */
+    CHECK(utime("kd-path.txt", &ub) == 0);
+    fd = open("kd-path.txt", O_WRONLY | O_APPEND);
+    CHECK(fd >= 0 && write(fd, "!", 1) == 1 && close(fd) == 0);
+    CHECK(stat("kd-path.txt", &st) == 0 && st.st_mtime != 1234567890);
+
+    /* futimens: an explicit time, then UTIME_OMIT, which keeps it. */
+    fd = open("kd-path.txt", O_WRONLY | O_APPEND);
+    CHECK(fd >= 0);
+    ts[0].tv_sec = 0;
+    ts[0].tv_nsec = UTIME_OMIT;
+    ts[1].tv_sec = 1111111111;
+    ts[1].tv_nsec = 0;
+    CHECK(futimens(fd, ts) == 0);
+    ts[1].tv_nsec = UTIME_OMIT;
+    CHECK(futimens(fd, ts) == 0);
+    ts[1].tv_nsec = 1000000000L;
+    errno = 0;
+    CHECK(futimens(fd, ts) == -1 && errno == EINVAL);
+    CHECK(write(fd, "?", 1) == 1 && close(fd) == 0);
+    CHECK(stat("kd-path.txt", &st) == 0 && st.st_mtime == 1111111111);
+
+    /* utimensat by path; UTIME_OMIT changes nothing. */
+    ts[1].tv_sec = 1222222222;
+    ts[1].tv_nsec = 5;
+    CHECK(utimensat(AT_FDCWD, "kd-path.txt", ts, 0) == 0);
+    ts[1].tv_nsec = UTIME_OMIT;
+    CHECK(utimensat(AT_FDCWD, "kd-path.txt", ts, 0) == 0);
+    CHECK(stat("kd-path.txt", &st) == 0 && st.st_mtime == 1222222222);
+    errno = 0;
+    CHECK(utimensat(AT_FDCWD, "kd-missing.txt", ts, 0) == -1 && errno == ENOENT);
+
+    /* Only a descriptor that open made has a path to date. */
+    errno = 0;
+    CHECK(futimes(1, NULL) == -1 && errno == EBADF);
+    CHECK(unlink("kd-src.txt") == 0 && unlink("kd-fd.txt") == 0 &&
+          unlink("kd-path.txt") == 0);
+    return 0;
+}
+
+/* The path that the loader's last file call received (loader.c serves it as
+ * AAR_LAST_PATH), read around newlib's getenv cache. */
+static int last_path_is(const char *want)
+{
+    char buf[AAR_PATH_MAX + 1];
+    uint32_t n = 0;
+
+    return aar_env_get("AAR_LAST_PATH", buf, sizeof buf, &n) == AAR_OK &&
+           strcmp(buf, want) == 0;
+}
+
+static int cwd_is(const char *want)
+{
+    char buf[AAR_PATH_MAX + 2];
+
+    return getcwd(buf, sizeof buf) == buf && strcmp(buf, want) == 0;
+}
+
+/* The entries of a directory listing: one bit per name in names, and bit 31
+ * for any other name or a wrong type. names ends with NULL; a name that
+ * starts with '/' is a directory. */
+static unsigned listing(const char *path, const char *const *names)
+{
+    DIR *dir = opendir(path);
+    struct dirent *e;
+    unsigned seen = 0;
+    int i;
+
+    if (!dir)
+        return 1u << 31;
+    while ((e = readdir(dir)) != NULL) {
+        unsigned bit = 1u << 31;
+
+        for (i = 0; names[i]; i++) {
+            const char *name = names[i] + (names[i][0] == '/');
+            unsigned char type = names[i][0] == '/' ? DT_DIR : DT_REG;
+
+            if (strcmp(e->d_name, name) == 0 && e->d_type == type && e->d_ino != 0)
+                bit = 1u << i;
+        }
+        seen |= bit;
+    }
+    if (closedir(dir) != 0)
+        seen |= 1u << 31;
+    return seen;
+}
+
+/* chdir and getcwd, and every path through them: relative to the working
+ * directory, a leading '/' from the root, ".." folded, a climb above the root
+ * refused by the client, and a volume path passed on unchanged (the loader
+ * runs with ABS_PATHS=1 and serves VOL: from the directory VOL). */
+static int test_cwd(void)
+{
+    static const char *const in_b[] = { "moved.txt", "f2.txt", "/sub", NULL };
+    static const char *const in_root[] = { "/cw", "/VOL", "top.txt", NULL };
+    char buf[16];
+    char longname[AAR_PATH_MAX + 2];
+    struct stat st;
+    struct dirent *e;
+    DIR *dir;
+    char *p;
+
+    CHECK(cwd_is("/"));
+    CHECK(mkdir("cw", 0755) == 0 && mkdir("cw/a", 0755) == 0 && mkdir("cw/a/b", 0755) == 0);
+    CHECK(write_text("top.txt", "T") == 0);
+
+    CHECK(chdir("cw/a") == 0 && cwd_is("/cw/a"));
+    CHECK(write_text("in-a.txt", "A") == 0 && last_path_is("cw/a/in-a.txt"));
+    /* A leading '/' is the client's root, which the client refused before. */
+    CHECK(exists("/cw/a/in-a.txt") && last_path_is("cw/a/in-a.txt"));
+    CHECK(slurp("/top.txt", buf, sizeof buf) == 1 && buf[0] == 'T' && last_path_is("top.txt"));
+    CHECK(slurp("../../top.txt", buf, sizeof buf) == 1 && last_path_is("top.txt"));
+    CHECK(chdir("b") == 0 && cwd_is("/cw/a/b"));
+    CHECK(exists("./.././in-a.txt") && last_path_is("cw/a/in-a.txt"));
+
+    /* What getcwd gives resolves back to the same directory. */
+    p = getcwd(NULL, 0);
+    CHECK(p && strcmp(p, "/cw/a/b") == 0);
+    CHECK(chdir("/") == 0 && cwd_is("/") && chdir(p) == 0 && cwd_is("/cw/a/b"));
+    free(p);
+    errno = 0;
+    CHECK(getcwd(buf, 7) == NULL && errno == ERANGE);
+    errno = 0;
+    CHECK(getcwd(buf, 0) == NULL && errno == EINVAL);
+
+    /* ".." above the root stays in the path, and the client refuses it. */
+    errno = 0;
+    CHECK(stat("../../../../top.txt", &st) == -1 && errno == EACCES &&
+          last_path_is("../top.txt"));
+    errno = 0;
+    CHECK(chdir("../../../..") == -1 && errno == EACCES && cwd_is("/cw/a/b"));
+    errno = 0;
+    CHECK(chdir("/top.txt") == -1 && errno == ENOTDIR && cwd_is("/cw/a/b"));
+    errno = 0;
+    CHECK(chdir("nope") == -1 && errno == ENOENT);
+    errno = 0;
+    CHECK(stat("", &st) == -1 && errno == ENOENT);
+    memset(longname, 'x', sizeof longname - 1);
+    longname[sizeof longname - 1] = 0;
+    errno = 0;
+    CHECK(stat(longname, &st) == -1 && errno == ENAMETOOLONG);
+
+    /* The calls that change files take relative paths too. */
+    CHECK(chdir("..") == 0 && cwd_is("/cw/a"));
+    CHECK(rename("in-a.txt", "b/moved.txt") == 0 && !exists("in-a.txt"));
+    CHECK(exists("/cw/a/b/moved.txt") && truncate("b/moved.txt", 0) == 0);
+    CHECK(chmod("b/moved.txt", 0644) == 0 && utime("b/moved.txt", NULL) == 0);
+    CHECK(write_text("b/f2.txt", "2") == 0 && mkdir("b/sub", 0755) == 0);
+    CHECK(lstat("b/sub", &st) == 0 && S_ISDIR(st.st_mode));
+
+    /* Directory listings, from the working directory and from the root. */
+    CHECK(listing("b", in_b) == 7u);
+    /* The root holds the files of the earlier tests as well. */
+    CHECK(chdir("b") == 0 && listing(".", in_b) == 7u && (listing("/", in_root) & 7u) == 5u);
+    dir = opendir("sub");
+    CHECK(dir && readdir(dir) == NULL);
+    CHECK(write_text("sub/late.txt", "L") == 0);
+    rewinddir(dir);
+    e = readdir(dir);
+    CHECK(e && strcmp(e->d_name, "late.txt") == 0 && readdir(dir) == NULL);
+    CHECK(closedir(dir) == 0);
+    errno = 0;
+    CHECK(opendir("moved.txt") == NULL && errno == ENOTDIR);
+    errno = 0;
+    CHECK(opendir("nope") == NULL && errno == ENOENT);
+    CHECK(unlink("sub/late.txt") == 0 && rmdir("sub") == 0);
+
+    /* A volume path reaches the client unchanged. */
+    CHECK(mkdir("/VOL", 0755) == 0 && mkdir("/VOL/Games", 0755) == 0);
+    (void)stat("VOL:Games/./x//y/..", &st);
+    CHECK(last_path_is("VOL:Games/./x//y/.."));
+    CHECK(chdir("VOL:Games") == 0 && cwd_is("VOL:Games"));
+    CHECK(write_text("g.txt", "G") == 0 && last_path_is("VOL:Games/g.txt"));
+    CHECK(exists("/VOL/Games/g.txt") && exists("../Games/./g.txt") &&
+          last_path_is("VOL:Games/g.txt"));
+    /* ".." above a volume stops at the volume. */
+    CHECK(chdir("..") == 0 && cwd_is("VOL:"));
+    CHECK(chdir("../..") == 0 && cwd_is("VOL:"));
+    CHECK(exists("Games/g.txt") && last_path_is("VOL:Games/g.txt"));
+    CHECK(chdir("VOL:Games/../Games") == 0 && cwd_is("VOL:Games"));
+    CHECK(unlink("g.txt") == 0);
+
+    CHECK(chdir("/") == 0 && cwd_is("/"));
+    CHECK(rmdir("VOL/Games") == 0 && rmdir("VOL") == 0);
+    CHECK(unlink("cw/a/b/moved.txt") == 0 && unlink("cw/a/b/f2.txt") == 0);
+    CHECK(rmdir("cw/a/b") == 0 && rmdir("cw/a") == 0 && rmdir("cw") == 0);
+    CHECK(unlink("top.txt") == 0);
     return 0;
 }
 
@@ -1037,7 +1287,7 @@ int aar_main(int argc, char **argv)
     if (test_init_arrays() || test_heap() || test_files() ||
         test_open_flags() || test_big_size() || test_wrappers() ||
         test_names() || test_truncate() || test_modes() || test_fstat_descriptor() ||
-        test_utime() ||
+        test_keep_date() || test_cwd() || test_utime() ||
         test_clock() || test_env() || test_net() || test_codegen_block())
         return 1;
     printf("printf %d %s %5.2f\n", 42, "ok", 3.14159);

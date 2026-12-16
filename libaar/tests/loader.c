@@ -26,12 +26,23 @@
  *   STOP_AFTER_US=<n> a stop is requested n microseconds after the app starts:
  *                    should_stop answers 1 from then on, and sleep_us ends
  *                    when the stop comes or returns at once after it
+ *   ABS_PATHS=1      serve a path with a volume or assign prefix, VOL:rest,
+ *                    from the directory VOL under AAR_ROOT (default: refused
+ *                    with AAR_E_ACCES)
+ *   CLOSE_SETS_DATE=1 closing a file that was written through its id sets
+ *                    its modification time to now, as AmigaDOS does
+ *
+ * File paths follow the policy that aar-run applies (spec 7.1): a leading
+ * '/' and a ".." that leaves the root are AAR_E_ACCES. Directory lists are
+ * served from the host directory, without "." and "..".
  *
  * env_get serves host variables whose names start with AAR_, and
- * AAR_ENV_CALLS answers with the number of other env_get calls so far. The
- * clipboard is kept in memory. The protection bits of a file are the host's
- * owner bits (read, write, execute; write also stands for delete); the
- * archive, pure, script and hold bits are kept in a small table.
+ * AAR_ENV_CALLS answers with the number of other env_get calls so far.
+ * AAR_LAST_PATH answers with the path that the last file call received, as
+ * the app passed it to the table. The clipboard is kept in memory. The
+ * protection bits of a file are the host's owner bits (read, write, execute;
+ * write also stands for delete); the archive, pure, script and hold bits are
+ * kept in a small table.
  *
  * Two paths have a meaning of their own: huge.bin opens as a file of 3 GiB
  * (no data, seeks tracked), and stat-calls.magic stats as a file whose size is
@@ -43,6 +54,9 @@
  * SPDX-License-Identifier: MIT
  */
 #define _GNU_SOURCE
+/* A 32-bit readdir fails with EOVERFLOW on a host whose directory offsets
+ * need 64 bits, which qemu-arm passes through. */
+#define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -51,6 +65,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <dirent.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,6 +86,9 @@ static int huge[MAX_FILES];
 static int64_t huge_pos[MAX_FILES];
 static unsigned stat_calls;
 static uint8_t file_write[MAX_FILES];
+static uint8_t file_written[MAX_FILES];
+/* CLOSE_SETS_DATE=1: closing a file that was written dates it now. */
+static int close_sets_date;
 static unsigned env_calls;
 
 static void app_exit(int code)
@@ -192,11 +210,59 @@ static int aar_error(void)
     }
 }
 
-static void host_path(char *out, size_t size, const char *path)
+static int bad_path(const char *path)
+{
+    return path[0] == 0 || strlen(path) > 255;
+}
+
+/* The path of the last file call, for AAR_LAST_PATH. */
+static char last_path[AAR_PATH_MAX + 1];
+static int abs_paths;
+
+/* The host path for path, after the policy that aar-run applies (spec 7.1):
+ * a leading '/' and a ".." that leaves the root are AAR_E_ACCES, and so is a
+ * volume or assign prefix unless ABS_PATHS=1, which serves "VOL:rest" from
+ * the directory VOL under the root. An empty component ("a//b", the parent in
+ * AmigaDOS) is AAR_E_INVAL: the loader does not serve it. */
+static int host_path(char *out, size_t size, const char *path)
 {
     const char *root = getenv("AAR_ROOT");
+    const char *colon = strchr(path, ':');
+    const char *slash = strchr(path, '/');
+    const char *rest = path;
+    const char *p;
+    int depth = 0;
 
-    snprintf(out, size, "%s/%s", root ? root : ".", path);
+    snprintf(last_path, sizeof last_path, "%s", path);
+    if (bad_path(path))
+        return AAR_E_INVAL;
+    if (colon && (!slash || colon < slash)) {
+        if (!abs_paths)
+            return AAR_E_ACCES;
+        rest = colon + 1;
+    }
+    if (rest[0] == '/')
+        return AAR_E_ACCES;
+    for (p = rest; *p;) {
+        size_t n = strcspn(p, "/");
+
+        if (n == 0)
+            return AAR_E_INVAL;
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            if (--depth < 0)
+                return AAR_E_ACCES;
+        } else if (!(n == 1 && p[0] == '.')) {
+            depth++;
+        }
+        p += n;
+        if (*p == '/')
+            p++;
+    }
+    if (rest != path)
+        snprintf(out, size, "%s/%.*s/%s", root ? root : ".", (int)(colon - path), path, rest);
+    else
+        snprintf(out, size, "%s/%s", root ? root : ".", path);
+    return AAR_OK;
 }
 
 static int host_fd(int id)
@@ -235,10 +301,14 @@ static int app_file_open(const char *path, uint32_t flags)
     if (flags & AAR_FILE_EXCL)
         mode |= O_EXCL;
     is_huge = strcmp(path, MAGIC_HUGE) == 0;
-    if (is_huge)
+    if (is_huge) {
         strcpy(full, "/dev/null");
-    else
-        host_path(full, sizeof full, path);
+    } else {
+        int rc = host_path(full, sizeof full, path);
+
+        if (rc != AAR_OK)
+            return rc;
+    }
     fd = open(full, mode, 0644);
     if (fd < 0)
         return aar_error();
@@ -246,6 +316,7 @@ static int app_file_open(const char *path, uint32_t flags)
         if (!files[i]) {
             files[i] = fd;
             file_write[i] = (flags & AAR_FILE_WRITE) != 0;
+            file_written[i] = 0;
             huge[i] = is_huge;
             huge_pos[i] = 0;
             return i + AAR_FD_BASE;
@@ -261,6 +332,10 @@ static int app_file_close(int id)
 
     if (fd <= 0)
         return AAR_E_BADF;
+    /* AmigaDOS dates a file that was written through a handle when the
+     * handle is closed, after any date set while it was open. */
+    if (close_sets_date && file_written[id - AAR_FD_BASE])
+        futimens(fd, NULL);
     close(fd);
     files[id - AAR_FD_BASE] = 0;
     huge[id - AAR_FD_BASE] = 0;
@@ -292,6 +367,8 @@ static int app_file_write(int id, const void *buf, uint32_t len,
     n = write(fd, buf, len);
     if (n < 0)
         return AAR_E_IO;
+    if (n > 0)
+        file_written[id - AAR_FD_BASE] = 1;
     *out_n = (uint32_t)n;
     return AAR_OK;
 }
@@ -371,6 +448,7 @@ static int app_file_stat(const char *path, aar_stat *out)
 {
     char full[300];
     struct stat st;
+    int rc;
 
     memset(out, 0, sizeof *out);
     if (strcmp(path, MAGIC_STAT_CALLS) == 0) {
@@ -386,7 +464,9 @@ static int app_file_stat(const char *path, aar_stat *out)
         out->mode = AAR_MODE_FILE;
         return AAR_OK;
     }
-    host_path(full, sizeof full, path);
+    rc = host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     if (stat(full, &st) != 0)
         return aar_error();
     out->size = (uint64_t)st.st_size;
@@ -396,20 +476,15 @@ static int app_file_stat(const char *path, aar_stat *out)
     return AAR_OK;
 }
 
-static int bad_path(const char *path)
-{
-    return path[0] == 0 || strlen(path) > 255;
-}
-
 static int app_file_delete(const char *path)
 {
     char full[300];
     struct stat st;
     int rc;
 
-    if (bad_path(path))
-        return AAR_E_INVAL;
-    host_path(full, sizeof full, path);
+    rc = host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     if (stat(full, &st) != 0)
         return aar_error();
     if (stat_protect(path, &st) & AAR_PROT_DELETE)
@@ -425,11 +500,15 @@ static int app_file_rename(const char *from, const char *to, uint32_t flags)
 {
     char a[300], b[300];
     struct stat st, st2;
+    int rc;
 
-    if (bad_path(from) || bad_path(to) || (flags & ~(uint32_t)AAR_RENAME_REPLACE))
+    if (flags & ~(uint32_t)AAR_RENAME_REPLACE)
         return AAR_E_INVAL;
-    host_path(a, sizeof a, from);
-    host_path(b, sizeof b, to);
+    rc = host_path(a, sizeof a, from);
+    if (rc == AAR_OK)
+        rc = host_path(b, sizeof b, to);
+    if (rc != AAR_OK)
+        return rc;
     if (stat(a, &st) != 0)
         return aar_error();
     /* The same object (spec 7.1): nothing changes, with or without the flag. The loader compares
@@ -445,13 +524,71 @@ static int app_file_rename(const char *from, const char *to, uint32_t flags)
     return AAR_OK;
 }
 
+/* Directory lists: a table of their own, ids from AAR_FD_BASE (spec 7.1). */
+static DIR *lists[MAX_FILES];
+
+static int app_list_open(const char *path)
+{
+    char full[300];
+    int rc = host_path(full, sizeof full, path);
+    int i;
+
+    if (rc != AAR_OK)
+        return rc;
+    for (i = 0; i < MAX_FILES; i++) {
+        if (!lists[i]) {
+            lists[i] = opendir(full);
+            return lists[i] ? i + AAR_FD_BASE : aar_error();
+        }
+    }
+    return AAR_E_NOMEM;
+}
+
+static DIR *host_list(int id)
+{
+    if (id < AAR_FD_BASE || id >= AAR_FD_BASE + MAX_FILES)
+        return NULL;
+    return lists[id - AAR_FD_BASE];
+}
+
+static int app_list_next(int id, aar_dirent *out)
+{
+    DIR *dir = host_list(id);
+    struct dirent *e;
+    struct stat st;
+
+    if (!dir)
+        return AAR_E_BADF;
+    do {
+        e = readdir(dir);
+    } while (e && (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0));
+    if (!e)
+        return AAR_E_NOENT;
+    memset(out, 0, sizeof *out);
+    out->mode = fstatat(dirfd(dir), e->d_name, &st, 0) == 0 && S_ISDIR(st.st_mode) ?
+                AAR_MODE_DIR : AAR_MODE_FILE;
+    snprintf(out->name, sizeof out->name, "%s", e->d_name);
+    return AAR_OK;
+}
+
+static int app_list_close(int id)
+{
+    DIR *dir = host_list(id);
+
+    if (!dir)
+        return AAR_E_BADF;
+    closedir(dir);
+    lists[id - AAR_FD_BASE] = NULL;
+    return AAR_OK;
+}
+
 static int app_dir_create(const char *path)
 {
     char full[300];
+    int rc = host_path(full, sizeof full, path);
 
-    if (bad_path(path))
-        return AAR_E_INVAL;
-    host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     if (mkdir(full, 0755) != 0)
         return aar_error();
     return AAR_OK;
@@ -461,10 +598,10 @@ static int app_file_set_date(const char *path, int64_t mtime)
 {
     char full[300];
     struct timespec ts[2];
+    int rc = host_path(full, sizeof full, path);
 
-    if (bad_path(path))
-        return AAR_E_INVAL;
-    host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     ts[0].tv_sec = 0;
     ts[0].tv_nsec = UTIME_OMIT;
     ts[1].tv_sec = (time_t)mtime;
@@ -479,10 +616,13 @@ static int app_file_set_protect(const char *path, uint32_t protect)
     char full[300];
     struct stat st;
     mode_t u = 0;
+    int rc;
 
-    if (bad_path(path) || (protect & ~0xffu))
+    if (protect & ~0xffu)
         return AAR_E_INVAL;
-    host_path(full, sizeof full, path);
+    rc = host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     if (stat(full, &st) != 0)
         return aar_error();
     if (!(protect & AAR_PROT_READ))
@@ -509,6 +649,7 @@ static int app_file_truncate(int id, uint64_t size)
         return AAR_OK;
     if (ftruncate(fd, (off_t)size) != 0)
         return aar_error();
+    file_written[id - AAR_FD_BASE] = 1;
     return AAR_OK;
 }
 
@@ -518,10 +659,10 @@ static int app_volume_info(const char *path, aar_volume_info *out)
     struct statvfs sv;
     aar_volume_info v;
     uint32_t size = out->size;
+    int rc = host_path(full, sizeof full, path);
 
-    if (bad_path(path))
-        return AAR_E_INVAL;
-    host_path(full, sizeof full, path);
+    if (rc != AAR_OK)
+        return rc;
     if (statvfs(full, &sv) != 0)
         return aar_error();
     memset(&v, 0, sizeof v);
@@ -588,6 +729,8 @@ static int app_env_get(const char *name, char *buf, uint32_t bytes, uint32_t *ou
     if (strcmp(name, "AAR_ENV_CALLS") == 0) {
         snprintf(count, sizeof count, "%u", env_calls);
         value = count;
+    } else if (strcmp(name, "AAR_LAST_PATH") == 0) {
+        value = last_path;
     } else {
         env_calls++;
         value = strncmp(name, "AAR_", 4) == 0 ? getenv(name) : NULL;
@@ -702,6 +845,9 @@ static void build_table(aar_api *api)
     api->file_write = app_file_write;
     api->file_seek = app_file_seek;
     api->file_stat = app_file_stat;
+    api->file_list_open = app_list_open;
+    api->file_list_next = app_list_next;
+    api->file_list_close = app_list_close;
     api->file_delete = app_file_delete;
     api->file_rename = app_file_rename;
     api->dir_create = app_dir_create;
@@ -1071,25 +1217,6 @@ static int stub_msg_wait(uint32_t timeout_us)
     return AAR_E_TIMEDOUT;
 }
 
-static int stub_list_open(const char *path)
-{
-    (void)path;
-    return AAR_E_NOENT;
-}
-
-static int stub_list_next(int list, aar_dirent *out)
-{
-    (void)list;
-    (void)out;
-    return AAR_E_BADF;
-}
-
-static int stub_list_close(int list)
-{
-    (void)list;
-    return AAR_E_BADF;
-}
-
 static void contract_table(aar_api *api)
 {
     const char *cap = getenv("HEAP_CAP_MIB");
@@ -1112,12 +1239,6 @@ static void contract_table(aar_api *api)
         api->msg_poll = stub_msg_poll;
     if (!api->msg_wait)
         api->msg_wait = stub_msg_wait;
-    if (!api->file_list_open)
-        api->file_list_open = stub_list_open;
-    if (!api->file_list_next)
-        api->file_list_next = stub_list_next;
-    if (!api->file_list_close)
-        api->file_list_close = stub_list_close;
 }
 
 /* argv: the image path's last component, "alpha", "beta gamma", then the
@@ -1171,6 +1292,8 @@ int main(int argc, char **argv)
         return 2;
     }
     coherent = getenv("COHERENT") != NULL;
+    abs_paths = getenv("ABS_PATHS") != NULL;
+    close_sets_date = getenv("CLOSE_SETS_DATE") != NULL;
     if (getenv("STOP_AFTER_US"))
         stop_at = app_time_us() + strtoull(getenv("STOP_AFTER_US"), NULL, 10);
     img = read_file(argv[1], &size);

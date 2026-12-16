@@ -484,6 +484,13 @@ recommended default, which aar-run follows, is:
 
 The root constrains path resolution. It does not sandbox the app.
 
+These rules are the client's, for the paths that reach the `aar_file_*`
+calls. In the libc flavor, `open`, `stat` and the other POSIX calls first
+resolve a path against a working directory that the app sets with `chdir`, and
+a leading `/` there means the client's root (see
+[The libc layer](#the-libc-layer)). The `aar_file_*` calls take paths as they
+are.
+
 At least 16 files and, in a separate table, 16 directory lists can be open.
 Ids are small integers from `AAR_FD_BASE` (3), chosen by the runtime, and a bad
 id is `AAR_E_BADF`. A call waits up to 30 seconds for the client
@@ -1020,19 +1027,50 @@ program run:
   `O_EXCL` is depends on the client; see `aar_file_open` in the API reference.
   `stat` and `fstat` return -1 with `errno` set to `EOVERFLOW` when the size
   does not fit `off_t`, which is 32 bits on A32 (a file of 2 GiB or more);
-  `lseek` does the same for a position. A64 has a 64-bit `off_t`.
-  The path rules of the client apply. For a directory use `aar_file_list_open`,
-  `aar_file_list_next` and `aar_file_list_close`, and for a path use
-  `aar_file_stat`, which reports a 64-bit size.
-  `stat` also gives permission bits and the date: the owner's read, write and
-  execute bits are set when `AAR_PROT_READ`, `AAR_PROT_WRITE` and
-  `AAR_PROT_EXECUTE` are clear in `aar_stat.protect`, and group and other get
-  the owner's read and execute bits. A file made with default AmigaDOS bits
-  therefore shows 0755.
-  `fstat` does not have them: the descriptor carries only its size, so `fstat`
-  reports a regular file with the mode 0644 and the date 0, and this does not
-  change when the path is renamed, replaced or deleted meanwhile. Call `stat`
-  on the path for the real bits.
+  `lseek` does the same for a position. A64 has a 64-bit `off_t`. For a
+  64-bit size on A32 use `aar_file_stat`.
+  `stat` and `lstat`, which is the same call because there are no links, also
+  give permission bits and the date: the owner's read, write and execute bits
+  are set when `AAR_PROT_READ`, `AAR_PROT_WRITE` and `AAR_PROT_EXECUTE` are
+  clear in `aar_stat.protect`, and group and other get the owner's read and
+  execute bits. A file made with default AmigaDOS bits therefore shows 0755.
+  The table has no call that stats an open file, so `open` keeps the path it
+  opened, after the resolution below, and `fstat` takes the size from the
+  descriptor and the mode, permission bits and date from `aar_file_stat` on
+  that path. After the file is renamed, or the path is replaced, that path
+  names another file or none: `fstat` then reports the other file's mode and
+  date with the open file's size, or, when the stat fails, a regular file
+  with the mode 0644 and the date 0. A descriptor that `aar_file_open` returned
+  directly has no path and always gets that answer.
+- Paths and the working directory: the libc keeps a working directory for the
+  process and resolves every path it is given against it before the
+  `aar_file_*` call: `open` and `fopen`, `stat`, `lstat`, `unlink`, `remove`,
+  `rename`, `mkdir`, `rmdir`, `truncate`, `chmod`, `utime`, `utimes`,
+  `utimensat`, `opendir` and `chdir`. A path with a volume or assign prefix (a
+  `:` in its first component) goes to the client unchanged, and the client
+  decides whether it allows it (`aar-run ABS`). A path that starts with `/`
+  starts at the client's root; before this resolution such a path reached the
+  client, which refused it. Any other path starts at the working directory.
+  `.` and `..` are folded as text. A `..` that climbs above the root stays at
+  the front of the path, so the client refuses it with `EACCES`, and above a
+  volume it stops at the volume (`DH0:Games` and `..` give `DH0:`). The root
+  itself reaches the client as `.`. A resolved path longer than 255 bytes is
+  `ENAMETOOLONG`, and an empty path is `ENOENT`. The working directory starts
+  at the client's root. `chdir` changes it when `aar_file_stat` reports a
+  directory (`ENOTDIR` otherwise), and `getcwd` returns `/` at the root,
+  `/a/b` under it and the Amiga path, such as `DH0:Games`, after a `chdir` to
+  a volume, so a path built from it resolves to the same place. `getcwd` with
+  a NULL buffer allocates one with `malloc`. The `aar_file_*` calls do not
+  know the working directory: they still take paths from the client's root.
+  `fchdir` is not provided.
+- Directories: `opendir`, `readdir`, `rewinddir` and `closedir` work over
+  `aar_file_list_*`. `<dirent.h>` gets its types from `libaar/posix`;
+  `struct dirent` has `d_name`, `d_type` (`DT_DIR` or `DT_REG`) and `d_ino`,
+  which is never 0 and is not a file identity. The listing has no `.` and `..`
+  entries. `rewinddir` opens the list again, so it sees files added since.
+  The other functions that newlib's `<dirent.h>` declares
+  (`readdir_r`, `scandir`, `alphasort`, `seekdir`, `telldir`, `dirfd`,
+  `fdopendir`) are not provided and fail to link.
 - Changing files and directories uses the calls of API 0.6 and needs a client
   that serves them (`errno` is `ENOSYS` when it does not). `unlink` and `remove`
   delete a file or an empty directory; a directory that is not empty is
@@ -1041,14 +1079,30 @@ program run:
   the target and then renames, and a failure in between loses the target; a
   rename across volumes is `EINVAL`. `mkdir` ignores its mode, `rmdir` refuses
   a file with `ENOTDIR`, `ftruncate` and `truncate` shorten a file or extend it
-  with zero bytes, and `utime` and `utimes` set the modification time. `chmod`
-  maps the owner's read, write and execute bits to the AmigaDOS bits, which
-  deny when set: a mode without write also denies delete, and the archive,
-  pure, script and hold bits stay as they were. Group, other, set-id and
+  with zero bytes, and `utime`, `utimes` and `utimensat` set the modification
+  time; the access time is ignored. `chmod` maps the owner's read, write and
+  execute bits to the AmigaDOS bits, which deny when set: a mode without
+  write also denies delete, and the archive, pure, script and hold bits stay
+  as they were. Group, other, set-id and
   sticky bits have no meaning and are ignored. Newlib's `<utime.h>` has no
   prototype for `utime`; declare it yourself or use `utimes`. `link`, `fchmod`,
-  `futimes`, `symlink`, `readlink` and `fsync` are not provided and fail to
-  link.
+  `symlink`, `readlink` and `fsync` are not provided and fail to link.
+- Dates of open files: AmigaDOS dates a file that was written when it is
+  closed, so a date set while the file is open would be lost. `futimes` and
+  `futimens` therefore record the date on the descriptor: `fstat` reports it
+  while the descriptor is open, and `close` sets it with
+  `aar_file_set_date` on the descriptor's path after the client has closed
+  the file. `utime`, `utimes` and `utimensat` set the date at once and also
+  record it on every descriptor that `open` opened for writing with the same
+  resolved path, so that a copy can open the target, write it, set the
+  source's date and then close. While such a descriptor is open, a client that
+  refuses the date because the file is in use does not make the call fail.
+  `UTIME_NOW` and `UTIME_OMIT` work in `futimens` and `utimensat`, which take
+  only `AT_FDCWD` as the directory unless the path is absolute.
+  `close` returns 0 when the client closed the file, even when setting the
+  recorded date then fails: the data is on disk, and the file keeps the date
+  of its close. Like `fstat`, the date goes to the path the file was opened
+  with, which after a rename can name another file.
 - Time: `gettimeofday` and `time` read the wall clock through
   `aar_time_unix_us`, in UTC (set `TZ` for `localtime`). `clock` and `times`
   count `aar_time_us` from the start of the program, all of it as user time.
@@ -1153,8 +1207,11 @@ A32, FPCR and FPSR on A64) belong to the thread too: a new thread starts with
 the values of the thread that created it. newlib's locks (`malloc`, stdio,
 `atexit`, the time zone) are the scheduler's mutexes, so a thread that holds a
 stream with `flockfile` across a sleep makes the other threads that use it
-wait. `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`
-work on both profiles, and a key's destructor runs when a thread ends.
+wait. The working directory belongs to the process, as in POSIX: a `chdir` in
+one thread changes it for all of them, and no thread switch happens while a
+path is resolved against it. `pthread_key_create`, `pthread_getspecific` and
+`pthread_setspecific` work on both profiles, and a key's destructor runs when
+a thread ends.
 
 Thread-local variables (`thread_local`, `_Thread_local`, `__thread`) work on
 A32. The SDK compiles A32 code with `-mtp=soft -ftls-model=local-exec`: a
@@ -1587,9 +1644,14 @@ default (`-ffp-contract=off`).
 1. Rename `main` to `aar_main`. Return the exit code. `exit` works in the libc
    flavor and ends in `aar_exit`.
 2. Keep `printf` and `fprintf(stderr, ...)`. They reach the console. `fopen`,
-   `fread`, `fwrite`, `fseek` and `fclose` work over the client's files. For a
-   directory use `aar_file_list_*`, and for one read-only input that fits in the
-   shared limit consider `aar_map_file` where the platform has it.
+   `fread`, `fwrite`, `fseek` and `fclose` work over the client's files, and
+   `opendir` and `readdir` list a directory. For one read-only input that fits
+   in the shared limit consider `aar_map_file` where the platform has it.
+   `chdir` and `getcwd` work on a working directory inside the app, which
+   starts at the client's root; a path that starts with `/` means that root.
+   `fstat` gives the date and mode of the path the file was opened with, and a
+   tool that copies dates can set them with `futimes` or `utime` before it
+   closes the copy.
 3. Treat stdin end of input as a zero-length read. Do not wait for Ctrl-\ on OS
    3.2. Document that the user redirects input, or stop on Ctrl-C through
    `aar_should_stop`.

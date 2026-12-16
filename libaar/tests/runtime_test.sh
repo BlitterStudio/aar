@@ -82,9 +82,12 @@ run() { # label expected-text env... -- app
 APP="$WORK/build/runtime_test.elf"
 # The libc test reads the host environment and the clock through the loader:
 # UNIX_US_BASE fixes the wall clock, AAR_TEST_VAR and AAR_TEST_LONG are what
-# getenv finds (AAR_TEST_LONG is 299 'y' and a 'z').
+# getenv finds (AAR_TEST_LONG is 299 'y' and a 'z'). CLOSE_SETS_DATE dates a
+# written file at its close, as AmigaDOS does, so a date the app sets while
+# the file is open has to survive the close; ABS_PATHS serves VOL:rest from
+# the directory VOL, for the working directory on a volume.
 LONG=$(printf '%0299d' 0 | tr 0 y)z
-TENV="UNIX_US_BASE=1700000000123456 AAR_TEST_VAR=hello AAR_TEST_LONG=$LONG"
+TENV="UNIX_US_BASE=1700000000123456 AAR_TEST_VAR=hello AAR_TEST_LONG=$LONG CLOSE_SETS_DATE=1 ABS_PATHS=1"
 # shellcheck disable=SC2086
 run "libc flavour" "runtime_test PASS" $TENV "$QEMU" "$WORK/loader" "$APP"
 # shellcheck disable=SC2086
