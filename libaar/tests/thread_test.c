@@ -4,8 +4,11 @@
  * recursive, error checking, timed), condition variables (signal, broadcast,
  * timed waits on both clocks), once, keys with destructors, read-write locks,
  * semaphores, per-thread errno, sleeps that interleave, aar_yield and
- * aar_sleep_us running the other threads, thread-local variables (A32), stack
- * sizes and detached threads. It ends with pthread_exit in the main thread:
+ * aar_sleep_us running the other threads, the callee-saved registers and the
+ * rounding mode across switches, a thread whose own stdout is closed by a
+ * callback that switches threads as the thread ends, key destructors that set
+ * their key again, thread-local variables (A32, also over-aligned), stack
+ * sizes, oversized stacks and detached threads. It ends with pthread_exit in the main thread:
  * the last thread to end exits with status 0, and the atexit handler prints
  * "thread_test PASS" when everything held.
  *
@@ -15,12 +18,16 @@
  * three threads for ten seconds while the loader requests a stop after 0.1 s
  * (STOP_AFTER_US): every sleep must end soon after the stop, and a sleep that
  * repeats for the time left must still reach its end; it prints
- * "thread_test stop PASS".
+ * "thread_test stop PASS". AAR_THREAD_MODE=stop-yield has a thread sleep for
+ * ten seconds while another yields without pause, so the scheduler never
+ * idles: the stop must still end the sleep; it prints
+ * "thread_test stop-yield PASS".
  *
  * SPDX-License-Identifier: MIT
  */
 #define _DEFAULT_SOURCE 1
 #include <errno.h>
+#include <fenv.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -500,12 +507,415 @@ static void test_errno_and_sleeps(void)
     CHECK(sysconf(_SC_NPROCESSORS_ONLN) == 1);
 }
 
+/* ---- Registers, floating-point environment, ending threads -------------- */
+
+/* int regs_survive(void (*fn)(void), uintptr_t seed): fills the callee-saved
+ * registers (A32 r4-r11 and d8-d15, A64 x19-x28 and d8-d15) with values made
+ * from seed, calls fn, and returns how many of them changed. Two threads run
+ * it with different seeds and switch inside fn, so a switch that loses a
+ * register shows. */
+int regs_survive(void (*fn)(void), uintptr_t seed);
+
+#if defined(__arm__)
+__asm__(
+    ".text\n"
+    ".arm\n"
+    ".balign 4\n"
+    ".global regs_survive\n"
+    ".type regs_survive, %function\n"
+    "regs_survive:\n"
+    "push {r4-r11, lr}\n"
+    "vpush {d8-d15}\n"
+    "sub sp, sp, #12\n"
+    "str r1, [sp]\n"
+    "mov r12, r0\n"
+    "add r4, r1, #4\n"
+    "add r5, r1, #5\n"
+    "add r6, r1, #6\n"
+    "add r7, r1, #7\n"
+    "add r8, r1, #8\n"
+    "add r9, r1, #9\n"
+    "add r10, r1, #10\n"
+    "add r11, r1, #11\n"
+    "vmov d8, r4, r5\n"
+    "vmov d9, r6, r7\n"
+    "vmov d10, r8, r9\n"
+    "vmov d11, r10, r11\n"
+    "vmov d12, r5, r4\n"
+    "vmov d13, r7, r6\n"
+    "vmov d14, r9, r8\n"
+    "vmov d15, r11, r10\n"
+    "blx r12\n"
+    "ldr r1, [sp]\n"
+    "mov r0, #0\n"
+    "add r2, r1, #4\n"
+    "cmp r4, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #5\n"
+    "cmp r5, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #6\n"
+    "cmp r6, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #7\n"
+    "cmp r7, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #8\n"
+    "cmp r8, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #9\n"
+    "cmp r9, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #10\n"
+    "cmp r10, r2\n"
+    "addne r0, r0, #1\n"
+    "add r2, r1, #11\n"
+    "cmp r11, r2\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d8\n"
+    "add r12, r1, #4\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #5\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d9\n"
+    "add r12, r1, #6\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #7\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d10\n"
+    "add r12, r1, #8\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #9\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d11\n"
+    "add r12, r1, #10\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #11\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d12\n"
+    "add r12, r1, #5\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #4\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d13\n"
+    "add r12, r1, #7\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #6\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d14\n"
+    "add r12, r1, #9\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #8\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "vmov r2, r3, d15\n"
+    "add r12, r1, #11\n"
+    "cmp r2, r12\n"
+    "addne r0, r0, #1\n"
+    "add r12, r1, #10\n"
+    "cmp r3, r12\n"
+    "addne r0, r0, #1\n"
+    "add sp, sp, #12\n"
+    "vpop {d8-d15}\n"
+    "pop {r4-r11, pc}\n"
+    ".size regs_survive, . - regs_survive\n");
+#else
+__asm__(
+    ".text\n"
+    ".balign 4\n"
+    ".global regs_survive\n"
+    ".type regs_survive, %function\n"
+    "regs_survive:\n"
+    "stp x29, x30, [sp, #-96]!\n"
+    "stp x19, x20, [sp, #16]\n"
+    "stp x21, x22, [sp, #32]\n"
+    "stp x23, x24, [sp, #48]\n"
+    "stp x25, x26, [sp, #64]\n"
+    "stp x27, x28, [sp, #80]\n"
+    "stp d8, d9, [sp, #-80]!\n"
+    "stp d10, d11, [sp, #16]\n"
+    "stp d12, d13, [sp, #32]\n"
+    "stp d14, d15, [sp, #48]\n"
+    "str x1, [sp, #64]\n"
+    "add x19, x1, #19\n"
+    "add x20, x1, #20\n"
+    "add x21, x1, #21\n"
+    "add x22, x1, #22\n"
+    "add x23, x1, #23\n"
+    "add x24, x1, #24\n"
+    "add x25, x1, #25\n"
+    "add x26, x1, #26\n"
+    "add x27, x1, #27\n"
+    "add x28, x1, #28\n"
+    "add x2, x1, #108\n"
+    "fmov d8, x2\n"
+    "add x2, x1, #109\n"
+    "fmov d9, x2\n"
+    "add x2, x1, #110\n"
+    "fmov d10, x2\n"
+    "add x2, x1, #111\n"
+    "fmov d11, x2\n"
+    "add x2, x1, #112\n"
+    "fmov d12, x2\n"
+    "add x2, x1, #113\n"
+    "fmov d13, x2\n"
+    "add x2, x1, #114\n"
+    "fmov d14, x2\n"
+    "add x2, x1, #115\n"
+    "fmov d15, x2\n"
+    "blr x0\n"
+    "ldr x1, [sp, #64]\n"
+    "mov x0, #0\n"
+    "add x2, x1, #19\n"
+    "cmp x19, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #20\n"
+    "cmp x20, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #21\n"
+    "cmp x21, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #22\n"
+    "cmp x22, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #23\n"
+    "cmp x23, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #24\n"
+    "cmp x24, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #25\n"
+    "cmp x25, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #26\n"
+    "cmp x26, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #27\n"
+    "cmp x27, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #28\n"
+    "cmp x28, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #108\n"
+    "fmov x3, d8\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #109\n"
+    "fmov x3, d9\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #110\n"
+    "fmov x3, d10\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #111\n"
+    "fmov x3, d11\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #112\n"
+    "fmov x3, d12\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #113\n"
+    "fmov x3, d13\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #114\n"
+    "fmov x3, d14\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "add x2, x1, #115\n"
+    "fmov x3, d15\n"
+    "cmp x3, x2\n"
+    "cinc x0, x0, ne\n"
+    "ldp d14, d15, [sp, #48]\n"
+    "ldp d12, d13, [sp, #32]\n"
+    "ldp d10, d11, [sp, #16]\n"
+    "ldp d8, d9, [sp], #80\n"
+    "ldp x27, x28, [sp, #80]\n"
+    "ldp x25, x26, [sp, #64]\n"
+    "ldp x23, x24, [sp, #48]\n"
+    "ldp x21, x22, [sp, #32]\n"
+    "ldp x19, x20, [sp, #16]\n"
+    "ldp x29, x30, [sp], #96\n"
+    "ret\n"
+    ".size regs_survive, . - regs_survive\n");
+#endif
+
+static void yield_a_few(void)
+{
+    int i;
+
+    for (i = 0; i < 4; i++)
+        sched_yield();
+}
+
+static void *keep_registers(void *arg)
+{
+    int i;
+
+    for (i = 0; i < 3; i++)
+        CHECK(regs_survive(yield_a_few, (uintptr_t)arg + (uintptr_t)i) == 0);
+    return NULL;
+}
+
+static void *keep_rounding(void *arg)
+{
+    int mode = (int)(intptr_t)arg;
+    volatile float one = 1.0f;
+    volatile float three = 3.0f;
+    float third;
+    int i;
+
+    CHECK(fegetround() == FE_TONEAREST);    /* the creator's */
+    CHECK(fesetround(mode) == 0);
+    for (i = 0; i < 3; i++) {
+        sched_yield();
+        CHECK(fegetround() == mode);
+    }
+    third = one / three;
+    return (void *)(intptr_t)(third * 3.0f > 1.0f);
+}
+
+static void test_registers(void)
+{
+    pthread_t t[4];
+    void *up;
+    void *down;
+    int i;
+
+    pthread_create(&t[0], NULL, keep_registers, (void *)0x1000);
+    pthread_create(&t[1], NULL, keep_registers, (void *)0x7000);
+    CHECK(regs_survive(yield_a_few, 0x4000) == 0);
+    for (i = 0; i < 2; i++)
+        pthread_join(t[i], NULL);
+
+    pthread_create(&t[2], NULL, keep_rounding, (void *)(intptr_t)FE_UPWARD);
+    pthread_create(&t[3], NULL, keep_rounding, (void *)(intptr_t)FE_DOWNWARD);
+    sched_yield();
+    CHECK(fegetround() == FE_TONEAREST);
+    pthread_join(t[2], &up);
+    pthread_join(t[3], &down);
+    CHECK(up == (void *)1 && down == (void *)0);
+    CHECK(fegetround() == FE_TONEAREST);
+}
+
+/* A thread that made a stream its own stdout: newlib closes it as the thread
+ * ends, and the close callback switches threads. The thread must count as
+ * ended only after that, so the join returns after the callback is done. */
+static int closes;
+
+static int stream_write(void *cookie, const char *buf, _READ_WRITE_BUFSIZE_TYPE n)
+{
+    (void)cookie;
+    (void)buf;
+    return (int)n;
+}
+
+static int stream_close(void *cookie)
+{
+    int i;
+
+    (void)cookie;
+    for (i = 0; i < 3; i++)
+        sched_yield();
+    closes++;
+    return 0;
+}
+
+static void *own_stdout(void *arg)
+{
+    stdout = funopen(arg, NULL, stream_write, NULL, stream_close);
+    CHECK(stdout != NULL);
+    printf("to the thread's own stream\n");
+    return (void *)7;
+}
+
+static void *join_other(void *arg)
+{
+    void *result;
+
+    CHECK(pthread_join(*(pthread_t *)arg, &result) == 0);
+    CHECK(closes == 1);
+    return result;
+}
+
+static void *yield_twenty(void *arg)
+{
+    int i;
+
+    (void)arg;
+    for (i = 0; i < 20; i++)
+        sched_yield();
+    return NULL;
+}
+
+/* The joiner blocks first, and a third thread is ready when the owner ends,
+ * so a switch inside the owner's cleanup reaches the joiner. */
+static void test_thread_end(void)
+{
+    pthread_t owner;
+    pthread_t joiner;
+    pthread_t other;
+    void *result;
+
+    pthread_create(&joiner, NULL, join_other, &owner);
+    pthread_create(&owner, NULL, own_stdout, NULL);
+    pthread_create(&other, NULL, yield_twenty, NULL);
+    CHECK(pthread_join(joiner, &result) == 0 && result == (void *)7);
+    CHECK(pthread_join(other, NULL) == 0);
+    CHECK(closes == 1);
+    printf("main's stdout still works\n");
+}
+
+/* A destructor that sets its key again runs again, up to
+ * PTHREAD_DESTRUCTOR_ITERATIONS times. */
+static pthread_key_t sticky_key;
+static int sticky_runs;
+
+static void sticky_destructor(void *value)
+{
+    sticky_runs++;
+    CHECK(pthread_setspecific(sticky_key, value) == 0);
+}
+
+static void *set_sticky(void *arg)
+{
+    pthread_setspecific(sticky_key, arg);
+    return NULL;
+}
+
+static void test_destructor_rounds(void)
+{
+    pthread_t t;
+
+    CHECK(pthread_key_create(&sticky_key, sticky_destructor) == 0);
+    pthread_create(&t, NULL, set_sticky, &sticky_runs);
+    pthread_join(t, NULL);
+    CHECK(sticky_runs == PTHREAD_DESTRUCTOR_ITERATIONS);
+    pthread_key_delete(sticky_key);
+}
+
 /* ---- Thread-local variables (A32) ---------------------------------------- */
 
 #if defined(__arm__)
 static _Thread_local int tl_value = 7;
 static _Thread_local int tl_zero;
 static _Thread_local int *tl_pointer = &counter;
+static _Alignas(64) _Thread_local char tl_aligned[8] = "aligned";
 
 static void *use_tls(void *arg)
 {
@@ -515,12 +925,15 @@ static void *use_tls(void *arg)
     CHECK(tl_value == 7);
     CHECK(tl_zero == 0);
     CHECK(tl_pointer == &counter);
+    CHECK((uintptr_t)tl_aligned % 64 == 0 && strcmp(tl_aligned, "aligned") == 0);
+    tl_aligned[0] = (char)mine;
     for (i = 0; i < 3; i++) {
         tl_value = mine + i;
         tl_zero = -mine;
         sched_yield();
         CHECK(tl_value == mine + i);
         CHECK(tl_zero == -mine);
+        CHECK(tl_aligned[0] == (char)mine);
     }
     return &tl_value;
 }
@@ -539,6 +952,7 @@ static void test_tls(void)
     CHECK(a != b && a != (void *)&tl_value);
     CHECK(tl_value == 70);
     CHECK(tl_zero == 0);
+    CHECK((uintptr_t)tl_aligned % 64 == 0 && tl_aligned[0] == 'a');
 }
 #else
 static void test_tls(void)
@@ -580,6 +994,16 @@ static void test_stacks(void)
     CHECK(pthread_create(&t, &attr, mark_ran, NULL) == 0);
     CHECK(pthread_join(t, NULL) == EINVAL);
     sched_yield();
+    CHECK(ran == 1);
+    /* A size that leaves no room for the canary and the alignment, and one
+     * the heap cannot have. */
+    CHECK(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE) == 0);
+    CHECK(pthread_attr_setstacksize(&attr, SIZE_MAX) == 0);
+    CHECK(pthread_create(&t, &attr, mark_ran, NULL) == EAGAIN);
+    CHECK(pthread_attr_setstacksize(&attr, SIZE_MAX - 300) == 0);
+    CHECK(pthread_create(&t, &attr, mark_ran, NULL) == EAGAIN);
+    CHECK(pthread_attr_setstacksize(&attr, SIZE_MAX / 2) == 0);
+    CHECK(pthread_create(&t, &attr, mark_ran, NULL) == EAGAIN);
     CHECK(ran == 1);
     pthread_attr_destroy(&attr);
     CHECK(pthread_cancel(pthread_self()) == ENOSYS);
@@ -649,6 +1073,33 @@ static int test_stop(void)
     return 0;
 }
 
+static int stop_done;
+
+static void *yield_until_done(void *arg)
+{
+    (void)arg;
+    while (!stop_done)
+        sched_yield();
+    return NULL;
+}
+
+static int test_stop_yield(void)
+{
+    pthread_t t[2];
+    uint64_t start = aar_time_us();
+
+    pthread_create(&t[0], NULL, yield_until_done, NULL);
+    pthread_create(&t[1], NULL, sleep_long, NULL);
+    pthread_join(t[1], NULL);
+    stop_done = 1;
+    pthread_join(t[0], NULL);
+    CHECK(aar_time_us() - start < 3000000u);
+    if (failures)
+        return 1;
+    puts("thread_test stop-yield PASS");
+    return 0;
+}
+
 /* ---- The end ------------------------------------------------------------- */
 
 static int late;
@@ -684,6 +1135,8 @@ int aar_main(int argc, char **argv)
     }
     if (mode && strcmp(mode, "stop") == 0)
         return test_stop();
+    if (mode && strcmp(mode, "stop-yield") == 0)
+        return test_stop_yield();
     if (mode && strcmp(mode, "overflow") == 0) {
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN);
@@ -700,6 +1153,9 @@ int aar_main(int argc, char **argv)
     test_rwlock_and_sem();
     test_errno_and_sleeps();
     test_tls();
+    test_registers();
+    test_thread_end();
+    test_destructor_rounds();
     test_stacks();
 
     /* The main thread ends first; the app ends when the last thread does. */

@@ -117,6 +117,7 @@ static struct __aar_thread *all_threads = &main_thread;
 static struct __aar_waitq ready;
 static unsigned int live = 1;       /* threads that have not ended */
 static unsigned int timed_count;    /* threads waiting with a deadline */
+static unsigned int sleeping_count; /* threads in T_SLEEPING */
 static unsigned int next_id = 1;
 static struct __aar_thread *reap_pending;
 static struct __aar_waitq once_waiters;
@@ -272,6 +273,8 @@ static void set_tp(const struct __aar_thread *t)
 
 static void make_ready(struct __aar_thread *t)
 {
+    if (t->state == T_SLEEPING)
+        sleeping_count--;
     if (t->timed) {
         t->timed = 0;
         timed_count--;
@@ -352,19 +355,22 @@ static uint64_t earliest_deadline(void)
 }
 
 /* No thread is ready: sleep in the runtime until the earliest deadline. A stop
- * ends the runtime's sleep early (spec 7.3); it then ends the sleeps of the
- * threads too, as it ends aar_sleep_us. */
+ * ends the runtime's sleep early (spec 7.3), and schedule then ends the sleeps
+ * of the threads. */
 static void idle(void)
 {
     uint64_t now = aar_time_us();
     uint64_t until = earliest_deadline();
+
+    if (until > now)
+        aar_runtime_sleep_us(until - now > UINT32_MAX ? UINT32_MAX : (uint32_t)(until - now));
+}
+
+/* A stop ends the sleeps of the threads, as it ends aar_sleep_us. */
+static void stop_sleepers(void)
+{
     struct __aar_thread *t;
 
-    if (until <= now)
-        return;
-    aar_runtime_sleep_us(until - now > UINT32_MAX ? UINT32_MAX : (uint32_t)(until - now));
-    if (aar_should_stop() != 1)
-        return;
     for (t = all_threads; t; t = t->all_next) {
         if (t->state == T_SLEEPING) {
             t->stopped = 1;
@@ -386,21 +392,25 @@ static void free_thread(struct __aar_thread *t)
     free(t);
 }
 
-/* Frees what a thread that ended left behind. Runs on the next thread, once
- * the ended one is off its stack. */
+/* Frees the stack of a thread that ended, and its control block when it was
+ * detached. Runs on the next thread, once the ended one is off its stack.
+ * Everything else the thread held it freed itself before it ended
+ * (pthread_exit). t is not read after the first statements, so a joiner that
+ * frees it later finds nothing in use. */
 static void reap(void)
 {
     struct __aar_thread *t = reap_pending;
+    unsigned char *stack;
 
     if (!t)
         return;
     reap_pending = NULL;
-    _reclaim_reent(&((struct thread_block *)t)->reent);
-    free(t->stack);
+    stack = t->stack;
     t->stack = NULL;
     t->canary = NULL;
     if (t->detached)
         free_thread(t);
+    free(stack);
 }
 
 /* Runs the next ready thread. The caller has put the running thread in a
@@ -413,6 +423,10 @@ static void schedule(void)
 
     check_stack(self);
     for (;;) {
+        /* Before any ready thread runs, so a thread that keeps yielding does
+         * not hold off a stop or a due deadline. */
+        if (sleeping_count && aar_should_stop() == 1)
+            stop_sleepers();
         if (timed_count)
             expire(aar_time_us());
         next = q_pop(&ready);
@@ -441,6 +455,8 @@ static int block(struct __aar_waitq *q, const uint64_t *deadline, unsigned char 
     struct __aar_thread *self = current;
 
     self->state = state;
+    if (state == T_SLEEPING)
+        sleeping_count++;
     self->timed_out = 0;
     self->waitq = q;
     if (q)
@@ -491,7 +507,15 @@ static int timespec_ok(const struct timespec *ts)
     return ts && ts->tv_nsec >= 0 && ts->tv_nsec < 1000000000L;
 }
 
-/* Microseconds in ts, rounded up, saturated. */
+/* Microseconds in ts, rounded down: a clock reading. */
+static uint64_t timespec_floor_us(const struct timespec *ts)
+{
+    if (ts->tv_sec < 0)
+        return 0;
+    return (uint64_t)ts->tv_sec * 1000000u + (uint64_t)ts->tv_nsec / 1000u;
+}
+
+/* Microseconds in ts, rounded up, saturated: a wait never ends early. */
 static uint64_t timespec_us(const struct timespec *ts)
 {
     uint64_t sec;
@@ -509,23 +533,29 @@ static uint64_t add_us(uint64_t a, uint64_t b)
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
 }
 
-/* The aar_time_us value at which clock reads abstime. */
+/* The aar_time_us value at which clock reads abstime. CLOCK_MONOTONIC is
+ * aar_time_us itself. For CLOCK_REALTIME the wall clock is read first and
+ * aar_time_us after it, so the time between the two readings can only
+ * lengthen the wait. */
 static int deadline_of(clockid_t clock, const struct timespec *abstime, uint64_t *out)
 {
-    uint64_t now = aar_time_us();
     uint64_t target;
-    uint64_t clock_now;
+    uint64_t real_now;
+    uint64_t now;
     struct timespec ts;
 
     if (!timespec_ok(abstime))
         return EINVAL;
-    if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
-        return EINVAL;
-    if (clock_gettime(clock, &ts) != 0)
-        return EINVAL;
-    clock_now = timespec_us(&ts);
     target = timespec_us(abstime);
-    *out = target <= clock_now ? now : add_us(now, target - clock_now);
+    if (clock == CLOCK_MONOTONIC) {
+        *out = target;
+        return 0;
+    }
+    if (clock != CLOCK_REALTIME || clock_gettime(CLOCK_REALTIME, &ts) != 0)
+        return EINVAL;
+    real_now = timespec_floor_us(&ts);
+    now = aar_time_us();
+    *out = target <= real_now ? now : add_us(now, target - real_now);
     return 0;
 }
 
@@ -638,8 +668,19 @@ void pthread_exit(void *result)
 
     run_key_destructors(self);
     if (self != &main_thread) {
+        /* The thread frees its own state while it is still alive, so no one
+         * can join or free it meanwhile: newlib's cleanup may close a stream
+         * the thread made its own (stdout = ...), which runs the stream's
+         * callbacks, and they may switch threads. _reclaim_reent leaves the
+         * reent that _impure_ptr points to alone, so the thread uses newlib's
+         * global one from here on. The thread-local block goes last, as the
+         * callbacks may read it. */
+        _impure_ptr = _GLOBAL_REENT;
+        _reclaim_reent(&((struct thread_block *)self)->reent);
         free(self->tls_block);
         self->tls_block = NULL;
+        self->tp = NULL;
+        set_tp(self);
     }
     self->result = result;
     self->state = T_DONE;
@@ -679,9 +720,10 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     unsigned char *low;
     unsigned int i;
 
-    bytes = (bytes + 15u) & ~(size_t)15u;
-    if (bytes > SIZE_MAX - STACK_GAP - CANARY_BYTES - 16u)
+    /* Checked before the rounding, which would wrap around. */
+    if (bytes > SIZE_MAX - STACK_GAP - CANARY_BYTES - 32u)
         return EAGAIN;
+    bytes = (bytes + 15u) & ~(size_t)15u;
     b = calloc(1, sizeof *b);
     raw = malloc(STACK_GAP + CANARY_BYTES + bytes + 15u);
     if (!b || !raw) {

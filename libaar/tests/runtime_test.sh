@@ -3,9 +3,13 @@
 # tests/thread_test.c (libc flavour) and tests/freestanding_test.c for a
 # profile, builds tests/loader.c for Linux user mode, and runs the apps under
 # qemu with a few table shapes. thread_test also runs with a stop requested
-# while its threads sleep, and in its two failure modes, a deadlock and a stack
-# overflow, which must end the app with status 1 and the scheduler's message. On A32 thread_test has thread-local variables:
-# its PT_TLS must not hold the loader back, and aar-check must pass it.
+# while its threads sleep (once with the scheduler idle, once with a thread
+# that keeps yielding), and in its two failure modes, a deadlock and a stack
+# overflow, which must end the app with status 1 and the scheduler's message.
+# On A32 thread_test has thread-local variables: its PT_TLS must not hold the
+# loader back, and aar-check must pass it; and tests/tls_bss_test.c has only
+# zero-initialised ones, one of them over-aligned, so its TLS segment is .tbss
+# alone.
 #
 #   libaar/tests/runtime_test.sh <SDK directory> <a32|a64>
 #
@@ -48,6 +52,9 @@ build() { # app source freestanding
 
 build runtime_test libaar/tests/runtime_test.c 0
 build thread_test libaar/tests/thread_test.c 0
+if [ "$PROFILE" = a32 ]; then
+  build tls_bss_test libaar/tests/tls_bss_test.c 0
+fi
 build freestanding_test libaar/tests/freestanding_test.c 1
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
@@ -116,7 +123,19 @@ fi
 run "threads" "thread_test PASS" "$QEMU" "$WORK/loader" "$THREADS"
 run "threads, a stop ends the sleeps" "thread_test stop PASS" \
   AAR_THREAD_MODE=stop STOP_AFTER_US=100000 "$QEMU" "$WORK/loader" "$THREADS"
+run "threads, a stop ends a sleep while a thread keeps yielding" \
+  "thread_test stop-yield PASS" \
+  AAR_THREAD_MODE=stop-yield STOP_AFTER_US=100000 "$QEMU" "$WORK/loader" "$THREADS"
 run_fails "threads, deadlock" 1 "aar threads: deadlock" \
   AAR_THREAD_MODE=deadlock "$QEMU" "$WORK/loader" "$THREADS"
 run_fails "threads, stack overflow" 1 "overflowed its stack of 16384 bytes" \
   AAR_THREAD_MODE=overflow "$QEMU" "$WORK/loader" "$THREADS"
+if [ "$PROFILE" = a32 ]; then
+  TBSS="$WORK/build/tls_bss_test.elf"
+  python3 "$SDK/tools/aar-check" --profile a32 "$TBSS" >/dev/null
+  if "${CROSS}readelf" -SW "$TBSS" | grep -q ' \.tdata '; then
+    echo "runtime test (a32): tls_bss_test has a .tdata"; exit 1
+  fi
+  run "thread-local .tbss only, over-aligned" "tls_bss_test PASS" \
+    "$QEMU" "$WORK/loader" "$TBSS"
+fi

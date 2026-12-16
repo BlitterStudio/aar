@@ -306,15 +306,8 @@ def elf_rules():
             "writable and executable")
         bad("PT_INTERP [%s]" % profile, build(profile, interp=True),
             "PT_INTERP is present")
-        # libaar gives each A32 thread a TLS block; A64 has no thread pointer
-        # the standard gives an app.
         if profile == "a32":
             ok("PT_TLS and .tbss [a32]", build(profile, tls=True, tls_section=True))
-        else:
-            bad("PT_TLS [a64]", build(profile, tls=True),
-                "not supported on A64 yet")
-            bad(".tbss without PT_TLS [a64]", build(profile, tls_section=True),
-                "not supported on A64 yet")
         bad("DT_NEEDED [%s]" % profile, build(profile, needed=True),
             "DT_NEEDED")
         bad("DT_RELR [%s]" % profile, build(profile, relr=True),
@@ -686,11 +679,22 @@ def header_constants():
                             "says %#x" % (name, value, define(name)))
 
 
+def sdk_policy_rules():
+    """The SDK's build policy, which the standard does not have: no TLS on A64.
+    Kept apart from elf_rules, whose cases the probe and loader corpora take
+    as the spec's verdicts. An A32 image with TLS is in elf_rules."""
+    bad("PT_TLS [a64]", build("a64", tls=True),
+        "SDK build policy: thread-local storage")
+    bad(".tbss without PT_TLS [a64]", build("a64", tls_section=True),
+        "SDK build policy: thread-local storage")
+
+
 def main():
     if not os.path.isfile(CHECK):
         raise SystemExit("missing %s" % CHECK)
     header_constants()
     elf_rules()
+    sdk_policy_rules()
     clang_fixture()
     note_rules()
     expect_note_rules()
