@@ -9,7 +9,10 @@
 # On A32 thread_test has thread-local variables: its PT_TLS must not hold the
 # loader back, and aar-check must pass it; and tests/tls_bss_test.c has only
 # zero-initialised ones, one of them over-aligned, so its TLS segment is .tbss
-# alone.
+# alone. tests/atexit_test.c registers 300 atexit handlers and
+# tests/cxx_atexit_test.cpp has 40 objects with static storage duration, more
+# than newlib's static block of 32 exit handlers: every handler and destructor
+# must run at exit, in reverse order.
 #
 #   libaar/tests/runtime_test.sh <SDK directory> <a32|a64>
 #
@@ -56,6 +59,8 @@ if [ "$PROFILE" = a32 ]; then
   build tls_bss_test libaar/tests/tls_bss_test.c 0
 fi
 build freestanding_test libaar/tests/freestanding_test.c 1
+build atexit_test libaar/tests/atexit_test.c 0
+build cxx_atexit_test libaar/tests/cxx_atexit_test.cpp 0
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
   "$SDK/libaar/tests/loader.c" "$SDK/loader/aar_load.c" "$SDK/loader/aar_image.c" -o "$WORK/loader"
@@ -90,6 +95,10 @@ run "libc flavour, heap committed at start, table ends before ext" \
 run "libc flavour, coherent runtime" "publish=0" $TENV COHERENT=1 "$QEMU" "$WORK/loader" "$APP"
 run "freestanding flavour" "freestanding_test PASS" "$QEMU" "$WORK/loader" \
   "$WORK/build/freestanding_test.elf"
+run "300 atexit handlers" "atexit_test PASS" "$QEMU" "$WORK/loader" \
+  "$WORK/build/atexit_test.elf"
+run "40 C++ static destructors" "cxx_atexit_test PASS" "$QEMU" "$WORK/loader" \
+  "$WORK/build/cxx_atexit_test.elf"
 
 run_fails() { # label status expected-text env... -- app
   label=$1; status=$2; want=$3; shift 3

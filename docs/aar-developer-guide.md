@@ -1076,6 +1076,13 @@ program run:
   `aar_net_*`. A socket is a descriptor, so `read`, `write` and `close` work
   on it. See [Networking](#networking).
 - `exit` flushes stdio, runs the `atexit` handlers, and ends in `aar_exit`.
+  The handlers run in reverse order of registration. Their number is limited
+  only by the heap: newlib keeps the first 32 in a static block and allocates
+  a block for each further 32 with `malloc`. Stock newlib allocates those
+  blocks only in a build where the target supplies `malloc`
+  (`MALLOC_PROVIDED`), so `build_pic_newlib.sh` patches it to allocate them in
+  the SDK's build too. The destructors of C++ objects with
+  static storage duration share the same list (`__cxa_atexit`).
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
 - POSIX threads, run cooperatively: see the next section.
