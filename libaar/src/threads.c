@@ -462,18 +462,21 @@ static void thread_yield(void)
 }
 
 /* Sleeps the running thread until aar_time_us reaches deadline while the
- * others run. Returns EINTR when a stop ended the sleep, else 0. */
+ * others run. Returns EINTR when a stop ended the sleep early, else 0. With a
+ * stop pending the call only lets the others run once; it still returns 0
+ * once the deadline has passed, so a caller that sleeps again for the time
+ * left (libstdc++'s sleep_for does) gets to the end. */
 static int sleep_until(uint64_t deadline)
 {
     struct __aar_thread *self = current;
 
     if (aar_should_stop() == 1) {
         thread_yield();
-        return EINTR;
+        return aar_time_us() < deadline ? EINTR : 0;
     }
     self->stopped = 0;
     block(NULL, &deadline, T_SLEEPING);
-    return self->stopped ? EINTR : 0;
+    return self->stopped && aar_time_us() < deadline ? EINTR : 0;
 }
 
 static void thread_sleep_us(uint32_t us)

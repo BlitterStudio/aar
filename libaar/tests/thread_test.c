@@ -11,7 +11,11 @@
  *
  * AAR_THREAD_MODE=deadlock blocks every thread with no timeout, and
  * AAR_THREAD_MODE=overflow overruns a thread's stack; both must end the app
- * with status 1 and the scheduler's message.
+ * with status 1 and the scheduler's message. AAR_THREAD_MODE=stop sleeps in
+ * three threads for ten seconds while the loader requests a stop after 0.1 s
+ * (STOP_AFTER_US): every sleep must end soon after the stop, and a sleep that
+ * repeats for the time left must still reach its end; it prints
+ * "thread_test stop PASS".
  *
  * SPDX-License-Identifier: MIT
  */
@@ -602,6 +606,49 @@ static void *overflow(void *arg)
     return (void *)(intptr_t)buf[0];
 }
 
+static void *sleep_long(void *arg)
+{
+    struct timespec req = { 10, 0 };
+    struct timespec rem = { 0, 0 };
+
+    (void)arg;
+    CHECK(nanosleep(&req, &rem) == -1 && errno == EINTR);
+    CHECK(rem.tv_sec >= 8);
+    return NULL;
+}
+
+static void *sleep_again(void *arg)
+{
+    struct timespec ts = { 0, 300000000L };
+    uint64_t start = aar_time_us();
+
+    (void)arg;
+    /* As std::this_thread::sleep_for does: sleep again for what is left. */
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+        ;
+    CHECK(aar_time_us() - start >= 300000);
+    return NULL;
+}
+
+static int test_stop(void)
+{
+    pthread_t t[2];
+    uint64_t start = aar_time_us();
+
+    pthread_create(&t[0], NULL, sleep_long, NULL);
+    pthread_create(&t[1], NULL, sleep_again, NULL);
+    aar_sleep_us(10000000u);
+    CHECK(aar_should_stop() == 1);
+    CHECK(sleep(10) >= 9);
+    pthread_join(t[0], NULL);
+    pthread_join(t[1], NULL);
+    CHECK(aar_time_us() - start < 3000000u);
+    if (failures)
+        return 1;
+    puts("thread_test stop PASS");
+    return 0;
+}
+
 /* ---- The end ------------------------------------------------------------- */
 
 static int late;
@@ -635,6 +682,8 @@ int aar_main(int argc, char **argv)
         puts("thread_test: the deadlock went unnoticed");
         return 0;
     }
+    if (mode && strcmp(mode, "stop") == 0)
+        return test_stop();
     if (mode && strcmp(mode, "overflow") == 0) {
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN);

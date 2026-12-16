@@ -1114,10 +1114,12 @@ Cooperative means:
 - A stop belongs to the app. Any thread may poll `aar_should_stop` or see
   `AAR_EV_STOP`, and the app ends its threads by returning from `aar_main` or
   calling `exit`. A stop ends every sleep early, as it ends `aar_sleep_us`:
-  `nanosleep`, `usleep` and `clock_nanosleep` fail with `EINTR`, `sleep`
-  returns the seconds left, and a sleep that starts while the stop is pending
-  only lets the other threads run once. Timed waits still run to their
-  deadline. Poll `aar_should_stop` in the loop of every thread that runs long,
+  `nanosleep`, `usleep` and `clock_nanosleep` fail with `EINTR` while time is
+  left, `sleep` returns the seconds left, and a sleep that starts while the
+  stop is pending only lets the other threads run once. A loop that sleeps
+  again for the time left, as `std::this_thread::sleep_for` does, keeps
+  letting the other threads run until its time is up. Timed waits still run
+  to their deadline. Poll `aar_should_stop` in the loop of every thread that runs long,
   so the app ends within the stop grace time.
 - `exit` from any thread ends the app, and so does a return from `aar_main`.
   The other threads do not run again; the `atexit` handlers and the global

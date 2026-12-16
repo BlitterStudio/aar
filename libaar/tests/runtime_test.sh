@@ -2,9 +2,9 @@
 # Runs libaar on a real instruction stream: builds tests/runtime_test.c and
 # tests/thread_test.c (libc flavour) and tests/freestanding_test.c for a
 # profile, builds tests/loader.c for Linux user mode, and runs the apps under
-# qemu with a few table shapes. thread_test also runs in its two failure
-# modes, a deadlock and a stack overflow, which must end the app with status 1
-# and the scheduler's message. On A32 thread_test has thread-local variables:
+# qemu with a few table shapes. thread_test also runs with a stop requested
+# while its threads sleep, and in its two failure modes, a deadlock and a stack
+# overflow, which must end the app with status 1 and the scheduler's message. On A32 thread_test has thread-local variables:
 # its PT_TLS must not hold the loader back, and aar-check must pass it.
 #
 #   libaar/tests/runtime_test.sh <SDK directory> <a32|a64>
@@ -114,6 +114,8 @@ if [ "$PROFILE" = a32 ]; then
     "${CROSS}readelf" -lW "$THREADS"; echo "runtime test ($PROFILE): thread_test has no PT_TLS"; exit 1; }
 fi
 run "threads" "thread_test PASS" "$QEMU" "$WORK/loader" "$THREADS"
+run "threads, a stop ends the sleeps" "thread_test stop PASS" \
+  AAR_THREAD_MODE=stop STOP_AFTER_US=100000 "$QEMU" "$WORK/loader" "$THREADS"
 run_fails "threads, deadlock" 1 "aar threads: deadlock" \
   AAR_THREAD_MODE=deadlock "$QEMU" "$WORK/loader" "$THREADS"
 run_fails "threads, stack overflow" 1 "overflowed its stack of 16384 bytes" \

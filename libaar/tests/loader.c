@@ -23,6 +23,9 @@
  *   UNIX_US_BASE=<n> time_unix_us answers n microseconds since 1970 plus the
  *                    time elapsed since its first call (default: the host's
  *                    clock)
+ *   STOP_AFTER_US=<n> a stop is requested n microseconds after the app starts:
+ *                    should_stop answers 1 from then on, and sleep_us ends
+ *                    when the stop comes or returns at once after it
  *
  * env_get serves host variables whose names start with AAR_, and
  * AAR_ENV_CALLS answers with the number of other env_get calls so far. The
@@ -82,11 +85,6 @@ static void app_yield(void)
 {
 }
 
-static int app_should_stop(void)
-{
-    return 0;
-}
-
 static uint64_t app_time_us(void)
 {
     struct timespec ts;
@@ -95,8 +93,22 @@ static uint64_t app_time_us(void)
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+/* app_time_us at which a stop is requested (STOP_AFTER_US), or 0 for never. */
+static uint64_t stop_at;
+
+static int app_should_stop(void)
+{
+    return stop_at && app_time_us() >= stop_at;
+}
+
 static void app_sleep_us(uint32_t us)
 {
+    uint64_t now = app_time_us();
+
+    if (stop_at && now >= stop_at)
+        return;
+    if (stop_at && now + us > stop_at)
+        us = (uint32_t)(stop_at - now);
     usleep(us);
 }
 
@@ -1159,6 +1171,8 @@ int main(int argc, char **argv)
         return 2;
     }
     coherent = getenv("COHERENT") != NULL;
+    if (getenv("STOP_AFTER_US"))
+        stop_at = app_time_us() + strtoull(getenv("STOP_AFTER_US"), NULL, 10);
     img = read_file(argv[1], &size);
     if (!img)
         return 2;
