@@ -214,6 +214,9 @@ target_include_directories(codegen_unit PRIVATE ${AAR_UNIT_INCLUDES})
 # Includes block.c, over the files of a directory it makes in the build tree.
 add_executable(block_unit tests/block_unit.c)
 target_include_directories(block_unit PRIVATE ${AAR_UNIT_INCLUDES})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(block_unit PRIVATE -Wl,--wrap=flock)
+endif()
 
 # The C-FREE.8 decision of the conformance runner (plain C, no SDL).
 add_executable(free_judge_test ${AAR_CONF_DIR}/tests/free_judge_test.c)

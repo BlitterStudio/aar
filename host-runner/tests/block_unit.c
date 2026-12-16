@@ -441,6 +441,31 @@ static void test_other_process(void)
 }
 #endif
 
+#ifdef __linux__
+/* Simulate a filesystem without flock support; other tests use real locks. */
+static int lock_unsupported;
+
+int __real_flock(int fd, int operation);
+
+int __wrap_flock(int fd, int operation)
+{
+    if (lock_unsupported) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return __real_flock(fd, operation);
+}
+
+static void test_lock_unsupported(void)
+{
+    lock_unsupported = 1;
+    CHECK_RC(api.block_open("Disk.img", AAR_BLOCK_READ, 0), AAR_E_IO);
+    CHECK_RC(api.block_open("Disk.img", AAR_BLOCK_READ | AAR_BLOCK_WRITE, 0),
+             AAR_E_IO);
+    lock_unsupported = 0;
+}
+#endif
+
 /* The end of the run closes what the app left open, and a missing directory
  * is refused at start. */
 static void test_lifetime(void)
@@ -476,6 +501,9 @@ int main(void)
     test_tickets();
 #ifndef _WIN32
     test_other_process();
+#endif
+#ifdef __linux__
+    test_lock_unsupported();
 #endif
     test_lifetime();
     cleanup();

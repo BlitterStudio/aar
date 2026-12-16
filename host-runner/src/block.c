@@ -16,8 +16,8 @@
  * table says so; across processes (two runners on one directory) each open
  * holds an advisory lock on the file, shared for reading and exclusive for
  * writing, taken without waiting: flock on POSIX, LockFileEx on one byte far
- * past the data on Windows, so that the lock does not block I/O. A file
- * system without such locks leaves only the check within this process.
+ * past the data on Windows, so that the lock does not block I/O. A store
+ * cannot be opened on a file system that does not support these locks.
  * block_list reports IN_USE for a store another process holds for writing by
  * trying a shared lock on it. The async
  * calls do the transfer before they return, so their ticket is already
@@ -298,7 +298,7 @@ static int os_flush(struct block_slot *b)
 }
 
 /* The lock of an open: shared for reading, exclusive for writing. Returns
- * AAR_E_BUSY when another open holds a lock that conflicts. */
+ * AAR_E_BUSY on conflict, AAR_E_IO if the lock cannot be taken otherwise. */
 static int os_lock(struct block_slot *b, int write)
 {
 #ifdef _WIN32
@@ -316,9 +316,6 @@ static int os_lock(struct block_slot *b, int write)
         return AAR_OK;
     if (errno == EWOULDBLOCK || errno == EAGAIN)
         return AAR_E_BUSY;
-    /* The file system has no locks: only this process is checked. */
-    if (errno == ENOLCK || errno == EOPNOTSUPP || errno == EINVAL)
-        return AAR_OK;
     return AAR_E_IO;
 #endif
 }

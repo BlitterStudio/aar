@@ -731,10 +731,10 @@ it closes, shared for reading and exclusive for writing (`flock` on POSIX,
 `LockFileEx` on Windows), so two runners on one `--block-dir` exclude each
 other too, and `AAR_BLOCKF_IN_USE` in `aar_block_list` also shows a store
 another runner has open for writing. A program that ignores these locks can
-still change the file, and on a file system without them only opens in this
-runner are checked. `aar_block_flush` is `fsync` (`FlushFileBuffers` on
-Windows), and the runner flushes and closes every store the app leaves open
-when it exits.
+still change the file. On a file system without these locks, both read and
+write opens return `AAR_E_IO`. `aar_block_flush` is `fsync`
+(`FlushFileBuffers` on Windows), and the runner flushes and closes every
+store the app leaves open when it exits.
 
 The async calls move the sectors before they return, so `aar_block_collect`
 never returns `AAR_E_BUSY`. The ticket still counts as pending until it is
