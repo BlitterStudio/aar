@@ -139,7 +139,7 @@ names the cause and the exit code is 20:
 | malformed ELF or AAR note | `<file> is not an AAR image` |
 | the image declares an app API the library does not support (`AAR_E_VERSION`) | `<file> uses an AAR API version this library does not support.` |
 | wrong profile, for example an A64 image on an A32 platform | `<file> is an A64 app; this platform runs A32 apps only.` |
-| API too new for the platform, after a successful probe | `<file> needs AAR API 0.6, this platform has 0.5.` |
+| API too new for the platform, after a successful probe | `<file> needs AAR API 0.7, this platform has 0.6.` |
 | a required service group the platform lacks | `<file> needs service groups this platform lacks: gl.` |
 
 The library checks the image's structure, then its app API. A failed probe
@@ -473,9 +473,11 @@ an app after a stop, read by `aar_serve`), the supported `profiles` and
 `groups`. A launch the platform cannot run is refused before it claims anything.
 
 **ZZ9000.** The first platform behind `aar.library`. It needs a Zorro III board
-with firmware that implements AAR API 0.6, `zz9k.library` revision 36 or later
-(only to reach the board's mailbox) and `mmu.library` 41 or later, because the
-board's shared buffers must be mapped cache-inhibited. The platform takes 16
+with firmware that reports AAR API 0.6 or 0.7, `zz9k.library` revision 36 or
+later (only to reach the board's mailbox) and `mmu.library` 41 or later,
+because the board's shared buffers must be mapped cache-inhibited. The
+platform has the API version the firmware reports, so an app that needs 0.7
+runs only on firmware that reports 0.7. The platform takes 16
 strings of 127 bytes (so 15 app arguments), a `WEIGHT` from 1 to 256, and
 `HOSTMEM` up to 62 MiB (`shared_max_mib`), with a 16 MiB shared default. A Shell
 launch prints `caps <hex>` after the `runtime api` line, from the platform words of
