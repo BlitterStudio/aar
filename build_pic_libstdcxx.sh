@@ -291,7 +291,7 @@ if ! diff "$TOOLCHAIN_CXXCONFIG" "$CXXCONFIG" | awk -v allowed="$CXXCONFIG_THREA
     exit 1
 fi
 for macro in $CXXCONFIG_REQUIRED; do
-    if ! grep -q "^#define $macro 1\$" "$CXXCONFIG"; then
+    if ! grep -q "^#define $macro " "$CXXCONFIG"; then
         echo "libstdc++ configuration lacks $macro" >&2
         exit 1
     fi

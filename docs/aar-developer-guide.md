@@ -950,6 +950,9 @@ error. `aar-check` applies the rules the runtime applies at load:
   `R_AARCH64_RELATIVE` (A64) only, with no symbol.
 - The entry point is inside an executable segment.
 - Exactly one AAR note is present and valid.
+- An A64 image has no thread-local storage: no `PT_TLS` and no TLS section.
+  This rule is the SDK's, not the standard's ([Threads](#threads)); an A32
+  image may have `PT_TLS`.
 
 `--no-libc` checks the link map of a freestanding build.
 
@@ -972,6 +975,10 @@ What differs:
 - There is no C++ runtime. The make include and `aar_add_executable` refuse C++
   sources in this mode, because `libstdc++` sits on newlib. Use the libc flavor
   for C++.
+- There are no threads and no thread-local storage: `libaar/posix` is not on
+  the include path. On A32 an access to a thread-local variable fails to link
+  for want of `__aeabi_read_tp`, and `aar-check` refuses an A64 image that has
+  one.
 - The link has no `-lc` and no `-lm`, and `--no-undefined` stays. A call to
   `malloc`, `printf`, `strlen` or `sinf` fails at link time. Integer division
   comes from `libgcc` where the CPU has no divide instruction.
@@ -1045,6 +1052,10 @@ program run:
 - Time: `gettimeofday` and `time` read the wall clock through
   `aar_time_unix_us`, in UTC (set `TZ` for `localtime`). `clock` and `times`
   count `aar_time_us` from the start of the program, all of it as user time.
+  `clock_gettime` reads `CLOCK_REALTIME` from `aar_time_unix_us` and
+  `CLOCK_MONOTONIC` from `aar_time_us`, both with a resolution of 1
+  microsecond. `nanosleep`, `clock_nanosleep`, `usleep` and `sleep` sleep the
+  calling thread ([Threads](#threads)).
 - The environment: `getenv`, `setenv`, `unsetenv` and `putenv` use a table
   inside the app. `getenv` asks the client (`aar_env_get`, the `ENV:`
   variables) the first time it sees a name and keeps the answer, so the
@@ -1058,13 +1069,110 @@ program run:
   every reference lands on `libaar` and newlib's `getenv.o` and `getenv_r.o`
   are never taken from `libc`, whatever the order of the archives. A link
   that does not use those two includes must pass the same two options, or
-  `getenv` comes from newlib and reads an empty `environ`.
+  `getenv` comes from newlib and reads an empty `environ`. `sysconf` is
+  wrapped the same way (`-Wl,--wrap=sysconf`, `__wrap_sysconf`): it answers
+  the page size (4096), the clock tick and the number of processors (1).
 - With `AAR_GROUP_NET`, the BSD socket functions: `socket` and the rest, over
   `aar_net_*`. A socket is a descriptor, so `read`, `write` and `close` work
   on it. See [Networking](#networking).
 - `exit` flushes stdio, runs the `atexit` handlers, and ends in `aar_exit`.
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
+- POSIX threads, run cooperatively: see the next section.
+
+### Threads
+
+The libc flavor runs POSIX threads on the app's one CPU thread
+(`libaar/src/threads.c`, linked into every libc-flavor app). `pthread.h` and
+`semaphore.h` come from `libaar/posix`, and C++ builds `std::thread` and the
+rest of the thread support library on them ([C++ apps](#c-apps)). The runtime
+is not involved: threads work on every runtime, and the specification still
+gives an app one thread.
+
+Cooperative means:
+
+- A thread runs until it blocks, sleeps, yields or ends. These calls switch
+  threads: the waits on a mutex, condition variable, read-write lock or
+  semaphore, `pthread_once` while another thread runs the function,
+  `pthread_join`, `pthread_exit`, `sched_yield`, the sleeps (`nanosleep`,
+  `clock_nanosleep`, `usleep`, `sleep`), and `aar_yield` and `aar_sleep_us`.
+  Once the app has created a thread, `aar_yield` runs the other ready threads
+  before it yields to the runtime, and `aar_sleep_us` sleeps only the calling
+  thread. Nothing else switches. No timer preempts a thread and no two threads
+  run at the same time, so threads give an app structure, not speed.
+- A loop that waits for another thread without one of these calls never
+  ends, because the other thread never runs. Wait on a condition variable or a
+  semaphore, or call `sched_yield` in the loop.
+- A runtime call that parks blocks every thread: file and console I/O,
+  `aar_msg_wait`, a display flip, `aar_gl_swap`, a block transfer, a network
+  call that waits. Keep these calls short, or give one thread the device.
+- When no thread is ready, the scheduler sleeps in the runtime until the
+  earliest timed wait or sleep is due. When every thread is blocked and none
+  waits with a timeout, nothing can wake them: the app prints
+  `aar threads: deadlock: every thread is blocked and none waits with a timeout`
+  on the console and ends through `abort`, with status 1.
+- A stop belongs to the app. Any thread may poll `aar_should_stop` or see
+  `AAR_EV_STOP`, and the app ends its threads by returning from `aar_main` or
+  calling `exit`. A stop ends every sleep early, as it ends `aar_sleep_us`:
+  `nanosleep`, `usleep` and `clock_nanosleep` fail with `EINTR`, `sleep`
+  returns the seconds left, and a sleep that starts while the stop is pending
+  only lets the other threads run once. Timed waits still run to their
+  deadline. Poll `aar_should_stop` in the loop of every thread that runs long,
+  so the app ends within the stop grace time.
+- `exit` from any thread ends the app, and so does a return from `aar_main`.
+  The other threads do not run again; the `atexit` handlers and the global
+  destructors run on the thread that called `exit`. `pthread_exit` in the main
+  thread lets the other threads run to their end, and the app then exits with
+  status 0.
+
+Stacks. A thread created without an attribute gets 1 MiB of stack from the
+heap; `pthread_attr_setstacksize` sets another size, at least
+`PTHREAD_STACK_MIN` (16 KiB). Runtime calls run on the calling thread's stack,
+so leave room for them. A 64-byte canary sits at the low end of each thread
+stack, and the scheduler checks the canary of every thread that gives up the
+CPU. When the canary is damaged the app prints
+`aar threads: thread N overflowed its stack of B bytes` and ends through
+`abort`, with status 1. The check finds an overflow only at the thread's next
+switch, and an overflow that skips past the canary goes unseen, so size the
+stacks with room to spare. The main thread runs on the stack the note asks
+for.
+
+Per-thread state. `errno` and newlib's other per-thread state follow the
+thread: newlib's `_impure_ptr` points to the running thread's
+`struct _reent`. The floating-point status and control registers (FPSCR on
+A32, FPCR and FPSR on A64) belong to the thread too: a new thread starts with
+the values of the thread that created it. newlib's locks (`malloc`, stdio,
+`atexit`, the time zone) are the scheduler's mutexes, so a thread that holds a
+stream with `flockfile` across a sleep makes the other threads that use it
+wait. `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`
+work on both profiles, and a key's destructor runs when a thread ends.
+
+Thread-local variables (`thread_local`, `_Thread_local`, `__thread`) work on
+A32. The SDK compiles A32 code with `-mtp=soft -ftls-model=local-exec`: a
+thread-local access calls `__aeabi_read_tp` in `libaar`, and the link turns
+the variable into a constant offset from the thread pointer, so the loader
+sees no TLS relocation. `libaar` gives every thread its own copy of `.tdata`
+and a zeroed `.tbss`, the main thread before the first constructor runs, and
+frees it when the thread ends. The image has a `PT_TLS` segment, which a loader
+does not act on. An object compiled without `-mtp=soft` reads the thread
+pointer from TPIDRURO, which is not the app's; one compiled with another TLS
+model leaves a dynamic relocation that `aar-check` refuses, or needs
+`__tls_get_addr`, which `libaar` does not have. A64 apps have no thread-local
+storage yet: the A64 thread pointer is the TPIDR_EL0 register, which the
+standard does not give the app, and `aar-check` refuses an A64 image with a
+`PT_TLS` segment or a TLS section. Use pthread keys there.
+
+**ZZ9000 note.** On core 1, TPIDRURO points to the firmware's per-core data.
+`-mtp=soft` keeps compiled code from reading it as a thread pointer.
+
+Not provided: cancellation (`pthread_cancel` fails with `ENOSYS`), scheduling
+policies and priorities, process-shared objects, named semaphores
+(`sem_open`), the barriers and spin locks of `pthread.h` (C++ has
+`std::barrier`), `pthread_kill` and per-thread signal masks.
+`sysconf(_SC_NPROCESSORS_ONLN)` is 1. `time.h` declares the per-process timers
+(`timer_create` and the rest) because it sees `_POSIX_TIMERS`; they are not
+provided and fail to link. The freestanding flavor has no threads and no
+thread-local storage.
 
 ## C++ apps
 
@@ -1091,11 +1199,17 @@ What the build does:
   absolute relocations, and on A64 `ld -z text` stops with `read-only segment
   has dynamic relocations`. `build_pic_libstdcxx.sh` builds `libstdc++`,
   `libsupc++` and `libgcc_eh` with `-fPIC` from the GCC source of the toolchain
-  release (GCC 15.3.1), in ARM state on A32, with the toolchain's own library
-  configuration, and installs them next to the PIC newlib. The headers stay the
-  toolchain's, and the script stops unless the `bits/c++config.h` it generates
-  is the one the toolchain ships for the profile. Without the PIC runtime in the
-  sysroot, a build with C++ sources stops with a message that names the script.
+  release (GCC 15.3.1), in ARM state on A32, and installs them next to the PIC
+  newlib, with the C++ headers of that build in
+  `<sysroot>/<target>/include/c++/15.3.1`. C++ sources compile against those
+  headers (`-nostdinc++` and `-isystem`), not the toolchain's. The library
+  configuration is the toolchain's with the posix thread model on
+  [libaar's threads](#threads): the script stops unless the generated
+  `bits/c++config.h` differs from the toolchain's only in the macros of the
+  thread support library and its clocks and sleeps, `bits/gthr-default.h` is
+  the toolchain's `bits/gthr-posix.h`, and every other header is the
+  toolchain's. Without the PIC runtime or its headers in the sysroot, a build
+  with C++ sources stops with a message that names the script.
 
 What works:
 
@@ -1114,8 +1228,21 @@ What works:
   Both pull in the locale code and add 600 to 700 KiB to the image, so a small
   app prefers `aar_log` or `printf`.
 - `std::chrono::system_clock::now()` uses the platform wall clock through
-  newlib's `_gettimeofday`. For monotonic intervals and frame timing, use
-  `aar_time_us()` rather than relying on the bare-metal `steady_clock`.
+  `clock_gettime(CLOCK_REALTIME)`, and `std::chrono::steady_clock` is
+  monotonic, on `aar_time_us` through `clock_gettime(CLOCK_MONOTONIC)`.
+- Threads, on [libaar's cooperative threads](#threads): `std::thread`,
+  `std::jthread` with `std::stop_token`, `std::mutex`, `std::recursive_mutex`,
+  `std::timed_mutex`, `std::shared_mutex`, `std::condition_variable` and
+  `std::condition_variable_any`, `std::call_once`,
+  `std::this_thread::sleep_for` and `yield`, `std::async` with
+  `std::launch::async` and the futures, `<semaphore>`, `<latch>` and
+  `<barrier>`. An exception thrown and caught on one thread does not disturb
+  another thread's. `thread_local` works on A32; on A64 use pthread keys.
+  `std::thread::hardware_concurrency()` is 1. The cooperative rules apply: a
+  thread runs until it blocks, sleeps or yields, so a spin on a
+  `std::atomic` without `std::this_thread::yield` never ends. The function
+  passed to `std::call_once` must not throw, because `pthread_once` is C code
+  without unwind tables and the exception ends in `std::terminate`.
 - Exceptions and RTTI, on by default. See the next paragraphs.
 
 Exceptions. With `AAR_CXX_EXCEPTIONS=1` (the make default) or
@@ -1145,9 +1272,6 @@ RTTI stays on in both modes. `-fno-rtti` in `CXXFLAGS` turns it off.
 What does not work:
 
 - The freestanding flavor. See [Freestanding apps](#freestanding-apps).
-- Threads. The runtime has no thread model. `std::mutex` and
-  `std::condition_variable` are not declared, and `std::thread` has no
-  constructor that starts a thread.
 - `std::random_device` returns a fixed sequence, because there is no entropy
   source. Seed a generator from `aar_time_us()`.
 
@@ -1323,7 +1447,9 @@ See [Live GDB](../client/run/README.md#live-gdb) for ZZ9000 requirements.
 ## Performance
 
 **A32.** Compile with the profile's flags, `-mcpu=cortex-a9 -marm -mfpu=neon
--mfloat-abi=hard`; the make include and the CMake toolchain file set them. NEON
+-mfloat-abi=hard`, and for thread-local variables `-mtp=soft
+-ftls-model=local-exec`; the make include and the CMake toolchain file set
+them. NEON
 and the hard-float ABI are the app ABI. Use NEON for bulk pixel and sample
 work. Do not ship a soft-float object: it will not link against `libaar`.
 

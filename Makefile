@@ -283,8 +283,8 @@ conf-bundle: check-conf-payloads
 	$(PYTHON) $(AAR_SDK)/conformance/tools/conf_bundle.py stage $(BUNDLE) --build $(AAR_SDK)/build
 
 # libaar and the conformance payloads on a real instruction stream under qemu
-# user mode: init arrays, the libc glue, the freestanding flavour, and the
-# payloads of CONF_QEMU_AREAS. Not part of check, because it needs qemu and
+# user mode: init arrays, the libc glue, the threads, the freestanding flavour,
+# the C++ runtime with its threads, and the payloads of CONF_QEMU_AREAS. Not part of check, because it needs qemu and
 # Linux cross compilers that the SDK image does not carry; each profile prints
 # "skipped" when they are missing.
 check-runtime: $(foreach p,$(PROFILES),check-runtime-$(p))

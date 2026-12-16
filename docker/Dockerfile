@@ -87,9 +87,10 @@ RUN chmod 755 /tmp/build_pic_newlib.sh \
        /tmp/build_pic_newlib.sh \
     && rm -rf /tmp/newlib-cache /tmp/newlib-build /tmp/build_pic_newlib.sh
 
-# ---- PIC C++ runtime, built from the GCC source of the toolchain release into
-# the same sysroot as newlib. The stage needs the host libraries that GCC's own
-# configure wants. The job count is capped at 6 so the GCC host build fits a
+# ---- PIC C++ runtime and its headers, built from the GCC source of the
+# toolchain release into the same sysroot as newlib, with the thread headers of
+# libaar/posix. The stage needs the host libraries that GCC's own configure
+# wants. The job count is capped at 6 so the GCC host build fits a
 # build VM with 8 GiB of memory.
 FROM build-base AS cxx-base
 
@@ -101,30 +102,32 @@ RUN apt-get update \
 FROM cxx-base AS cxx-a32
 
 COPY --from=toolchain-a32 /opt/arm-gnu-toolchain-a32 /opt/arm-gnu-toolchain-a32
-COPY build_pic_libstdcxx.sh /tmp/build_pic_libstdcxx.sh
-RUN chmod 755 /tmp/build_pic_libstdcxx.sh \
+COPY build_pic_libstdcxx.sh /tmp/aar/build_pic_libstdcxx.sh
+COPY libaar/posix /tmp/aar/libaar/posix
+RUN chmod 755 /tmp/aar/build_pic_libstdcxx.sh \
     && PATH=/opt/arm-gnu-toolchain-a32/bin:${PATH} \
        AAR_PROFILE=a32 \
        AAR_SYSROOT=/opt/aar-sysroot-a32 \
        AAR_GCC_CACHE=/tmp/gcc-cache \
        AAR_GCC_BUILD=/tmp/gcc-build \
        JOBS="$(n=$(nproc); [ "$n" -gt 6 ] && n=6; echo "$n")" \
-       /tmp/build_pic_libstdcxx.sh \
-    && rm -rf /tmp/gcc-cache /tmp/gcc-build /tmp/build_pic_libstdcxx.sh
+       /tmp/aar/build_pic_libstdcxx.sh \
+    && rm -rf /tmp/gcc-cache /tmp/gcc-build /tmp/aar
 
 FROM cxx-base AS cxx-a64
 
 COPY --from=toolchain-a64 /opt/arm-gnu-toolchain-a64 /opt/arm-gnu-toolchain-a64
-COPY build_pic_libstdcxx.sh /tmp/build_pic_libstdcxx.sh
-RUN chmod 755 /tmp/build_pic_libstdcxx.sh \
+COPY build_pic_libstdcxx.sh /tmp/aar/build_pic_libstdcxx.sh
+COPY libaar/posix /tmp/aar/libaar/posix
+RUN chmod 755 /tmp/aar/build_pic_libstdcxx.sh \
     && PATH=/opt/arm-gnu-toolchain-a64/bin:${PATH} \
        AAR_PROFILE=a64 \
        AAR_SYSROOT=/opt/aar-sysroot-a64 \
        AAR_GCC_CACHE=/tmp/gcc-cache \
        AAR_GCC_BUILD=/tmp/gcc-build \
        JOBS="$(n=$(nproc); [ "$n" -gt 6 ] && n=6; echo "$n")" \
-       /tmp/build_pic_libstdcxx.sh \
-    && rm -rf /tmp/gcc-cache /tmp/gcc-build /tmp/build_pic_libstdcxx.sh
+       /tmp/aar/build_pic_libstdcxx.sh \
+    && rm -rf /tmp/gcc-cache /tmp/gcc-build /tmp/aar
 
 # ---- The SDK image.
 FROM debian:bookworm-slim
