@@ -246,7 +246,6 @@ glibcxx_cv_getentropy=no glibcxx_cv_arc4random=no glibcxx_cv_truncate=yes \
 # so the rest of the library ABI stays the toolchain's.
 CXXCONFIG_THREAD_MACROS='
 _GLIBCXX_HAS_GTHREADS
-_GTHREAD_USE_MUTEX_TIMEDLOCK
 _GLIBCXX_USE_PTHREAD_RWLOCK_T
 _GLIBCXX_USE_PTHREAD_COND_CLOCKWAIT
 _GLIBCXX_USE_PTHREAD_MUTEX_CLOCKLOCK
@@ -300,7 +299,7 @@ make -j"$JOBS"
 make install
 
 # The headers: the toolchain's, apart from the two generated thread headers.
-GXX_INCLUDE="$BUILD_ROOT/stage/$TARGET/include/c++/$GXX_VERSION"
+GXX_INCLUDE="$BUILD_ROOT/stage/include/c++/$GXX_VERSION"
 TOOLCHAIN_GXX_INCLUDE="$TOOLCHAIN_HEADERS/c++/$GXX_VERSION"
 diff -r -x "$TARGET" "$TOOLCHAIN_GXX_INCLUDE" "$GXX_INCLUDE"
 diff -r -x c++config.h -x gthr-default.h \
