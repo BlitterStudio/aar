@@ -27,19 +27,24 @@
  *                    should_stop answers 1 from then on, and sleep_us ends
  *                    when the stop comes or returns at once after it
  *   ABS_PATHS=1      serve a path with a volume or assign prefix, VOL:rest,
- *                    from the directory VOL under AAR_ROOT (default: refused
- *                    with AAR_E_ACCES)
+ *                    from the directory VOL under AAR_ROOT, reading rest as
+ *                    AmigaDOS does: "a//b" is b (default: refused with
+ *                    AAR_E_ACCES)
  *   CLOSE_SETS_DATE=1 closing a file that was written through its id sets
  *                    its modification time to now, as AmigaDOS does
  *
  * File paths follow the policy that aar-run applies (spec 7.1): a leading
  * '/' and a ".." that leaves the root are AAR_E_ACCES. Directory lists are
- * served from the host directory, without "." and "..".
+ * served from the host directory, without "." and "..". The first close of a
+ * list of a directory whose name contains "busy-close" answers AAR_E_BUSY
+ * and leaves the list open. file_set_date refuses a date before 1978, where
+ * AmigaDOS dates begin, with AAR_E_INVAL.
  *
  * env_get serves host variables whose names start with AAR_, and
  * AAR_ENV_CALLS answers with the number of other env_get calls so far.
  * AAR_LAST_PATH answers with the path that the last file call received, as
- * the app passed it to the table. The clipboard is kept in memory. The
+ * the app passed it to the table, and AAR_OPEN_LISTS with the number of
+ * directory lists open. The clipboard is kept in memory. The
  * protection bits of a file are the host's owner bits (read, write, execute;
  * write also stands for delete); the archive, pure, script and hold bits are
  * kept in a small table.
@@ -219,17 +224,55 @@ static int bad_path(const char *path)
 static char last_path[AAR_PATH_MAX + 1];
 static int abs_paths;
 
+/* The host path below the volume for the rest of a volume path, read as
+ * AmigaDOS reads it: a '/' that starts a component (a leading one, or the
+ * second of two) is the parent, and a '/' after a name only separates. "."
+ * and ".." are what they are on the host. Leaving the volume is
+ * AAR_E_ACCES. */
+static int amiga_rest(char *out, size_t size, const char *rest)
+{
+    const char *p = rest;
+    size_t len = 0;
+
+    out[0] = 0;
+    while (*p) {
+        size_t n = *p == '/' ? 0 : strcspn(p, "/");
+        int parent = n == 0 || (n == 2 && p[0] == '.' && p[1] == '.');
+
+        if (parent) {
+            if (len == 0)
+                return AAR_E_ACCES;
+            while (len && out[len - 1] != '/')
+                len--;
+            if (len)
+                len--;
+        } else if (!(n == 1 && p[0] == '.')) {
+            if (len + n + 2 > size)
+                return AAR_E_INVAL;
+            if (len)
+                out[len++] = '/';
+            memcpy(out + len, p, n);
+            len += n;
+        }
+        p += n;
+        if (*p == '/')
+            p++;
+        out[len] = 0;
+    }
+    return AAR_OK;
+}
+
 /* The host path for path, after the policy that aar-run applies (spec 7.1):
  * a leading '/' and a ".." that leaves the root are AAR_E_ACCES, and so is a
  * volume or assign prefix unless ABS_PATHS=1, which serves "VOL:rest" from
- * the directory VOL under the root. An empty component ("a//b", the parent in
- * AmigaDOS) is AAR_E_INVAL: the loader does not serve it. */
+ * the directory VOL under the root, with AmigaDOS parent markers. An empty
+ * component in a path under the root ("a//b", the parent in AmigaDOS) is
+ * AAR_E_INVAL: the loader does not serve it there. */
 static int host_path(char *out, size_t size, const char *path)
 {
     const char *root = getenv("AAR_ROOT");
     const char *colon = strchr(path, ':');
     const char *slash = strchr(path, '/');
-    const char *rest = path;
     const char *p;
     int depth = 0;
 
@@ -237,13 +280,20 @@ static int host_path(char *out, size_t size, const char *path)
     if (bad_path(path))
         return AAR_E_INVAL;
     if (colon && (!slash || colon < slash)) {
+        char below[300];
+        int rc;
+
         if (!abs_paths)
             return AAR_E_ACCES;
-        rest = colon + 1;
+        rc = amiga_rest(below, sizeof below, colon + 1);
+        if (rc != AAR_OK)
+            return rc;
+        snprintf(out, size, "%s/%.*s/%s", root ? root : ".", (int)(colon - path), path, below);
+        return AAR_OK;
     }
-    if (rest[0] == '/')
+    if (path[0] == '/')
         return AAR_E_ACCES;
-    for (p = rest; *p;) {
+    for (p = path; *p;) {
         size_t n = strcspn(p, "/");
 
         if (n == 0)
@@ -258,10 +308,7 @@ static int host_path(char *out, size_t size, const char *path)
         if (*p == '/')
             p++;
     }
-    if (rest != path)
-        snprintf(out, size, "%s/%.*s/%s", root ? root : ".", (int)(colon - path), path, rest);
-    else
-        snprintf(out, size, "%s/%s", root ? root : ".", path);
+    snprintf(out, size, "%s/%s", root ? root : ".", path);
     return AAR_OK;
 }
 
@@ -526,6 +573,11 @@ static int app_file_rename(const char *from, const char *to, uint32_t flags)
 
 /* Directory lists: a table of their own, ids from AAR_FD_BASE (spec 7.1). */
 static DIR *lists[MAX_FILES];
+/* The first close of a list of a directory whose name has MAGIC_BUSY_CLOSE
+ * in it answers AAR_E_BUSY and leaves the list open, as a runtime does while
+ * the request's storage is still borrowed. */
+#define MAGIC_BUSY_CLOSE "busy-close"
+static uint8_t list_busy[MAX_FILES];
 
 static int app_list_open(const char *path)
 {
@@ -538,10 +590,21 @@ static int app_list_open(const char *path)
     for (i = 0; i < MAX_FILES; i++) {
         if (!lists[i]) {
             lists[i] = opendir(full);
+            list_busy[i] = strstr(path, MAGIC_BUSY_CLOSE) != NULL;
             return lists[i] ? i + AAR_FD_BASE : aar_error();
         }
     }
     return AAR_E_NOMEM;
+}
+
+static unsigned open_lists(void)
+{
+    unsigned n = 0;
+    int i;
+
+    for (i = 0; i < MAX_FILES; i++)
+        n += lists[i] != NULL;
+    return n;
 }
 
 static DIR *host_list(int id)
@@ -577,10 +640,16 @@ static int app_list_close(int id)
 
     if (!dir)
         return AAR_E_BADF;
+    if (list_busy[id - AAR_FD_BASE]) {
+        list_busy[id - AAR_FD_BASE] = 0;
+        return AAR_E_BUSY;
+    }
     closedir(dir);
     lists[id - AAR_FD_BASE] = NULL;
     return AAR_OK;
 }
+
+#define AMIGA_EPOCH 252460800 /* 1978-01-01 in Unix seconds */
 
 static int app_dir_create(const char *path)
 {
@@ -602,6 +671,9 @@ static int app_file_set_date(const char *path, int64_t mtime)
 
     if (rc != AAR_OK)
         return rc;
+    /* AmigaDOS dates start in 1978. */
+    if (mtime < AMIGA_EPOCH)
+        return AAR_E_INVAL;
     ts[0].tv_sec = 0;
     ts[0].tv_nsec = UTIME_OMIT;
     ts[1].tv_sec = (time_t)mtime;
@@ -731,6 +803,9 @@ static int app_env_get(const char *name, char *buf, uint32_t bytes, uint32_t *ou
         value = count;
     } else if (strcmp(name, "AAR_LAST_PATH") == 0) {
         value = last_path;
+    } else if (strcmp(name, "AAR_OPEN_LISTS") == 0) {
+        snprintf(count, sizeof count, "%u", open_lists());
+        value = count;
     } else {
         env_calls++;
         value = strncmp(name, "AAR_", 4) == 0 ? getenv(name) : NULL;

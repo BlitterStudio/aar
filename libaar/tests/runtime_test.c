@@ -594,8 +594,134 @@ static int test_keep_date(void)
     /* Only a descriptor that open made has a path to date. */
     errno = 0;
     CHECK(futimes(1, NULL) == -1 && errno == EBADF);
+
+    /* A date the client refuses (the loader refuses one before 1978, as
+     * AmigaDOS has none) leaves the pending date of an open writer alone. */
+    fd = open("kd-path.txt", O_WRONLY | O_APPEND);
+    CHECK(fd >= 0 && write(fd, "+", 1) == 1);
+    ub.modtime = 1333333333;
+    CHECK(utime("kd-path.txt", &ub) == 0);
+    ub.modtime = 100;
+    errno = 0;
+    CHECK(utime("kd-path.txt", &ub) == -1 && errno == EINVAL);
+    CHECK(fstat(fd, &st) == 0 && st.st_mtime == 1333333333);
+    CHECK(close(fd) == 0);
+    CHECK(stat("kd-path.txt", &st) == 0 && st.st_mtime == 1333333333);
     CHECK(unlink("kd-src.txt") == 0 && unlink("kd-fd.txt") == 0 &&
           unlink("kd-path.txt") == 0);
+    return 0;
+}
+
+/* Two descriptors write one file. A date set through the first must survive
+ * the close of the second, which the loader dates again because it wrote. */
+static int test_shared_date(void)
+{
+    struct timeval tv[2];
+    struct stat st;
+    int a = open("sd.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int b = open("sd.txt", O_WRONLY);
+
+    CHECK(a >= 0 && b >= 0 && write(a, "a", 1) == 1 && write(b, "b", 1) == 1);
+    tv[0].tv_sec = 1444444444;
+    tv[0].tv_usec = 0;
+    tv[1] = tv[0];
+    CHECK(futimes(a, tv) == 0);
+    CHECK(fstat(b, &st) == 0 && st.st_mtime == 1444444444);
+    CHECK(close(a) == 0 && close(b) == 0);
+    CHECK(stat("sd.txt", &st) == 0 && st.st_mtime == 1444444444);
+    CHECK(unlink("sd.txt") == 0);
+    return 0;
+}
+
+/* Takes every byte of the heap, in blocks from 1 MiB down to the smallest,
+ * each holding the next one, so that the next malloc fails. */
+static void *take_heap(void)
+{
+    void *list = NULL;
+    size_t size;
+
+    for (size = 1u << 20; size >= sizeof(void *); size /= 2) {
+        void *p;
+
+        while ((p = malloc(size)) != NULL) {
+            *(void **)p = list;
+            list = p;
+        }
+    }
+    return list;
+}
+
+static void give_heap(void *list)
+{
+    while (list) {
+        void *next = *(void **)list;
+
+        free(list);
+        list = next;
+    }
+}
+
+/* open allocates what it keeps about the descriptor before the client opens
+ * the file: when the heap is full, it fails with ENOMEM and has not
+ * truncated or created anything. */
+static int test_open_nomem(void)
+{
+    char buf[16];
+    void *held;
+    int trunc_fd, creat_fd, trunc_errno, creat_errno;
+
+    CHECK(write_text("nomem.txt", "intact") == 0);
+    held = take_heap();
+    errno = 0;
+    trunc_fd = open("nomem.txt", O_WRONLY | O_TRUNC);
+    trunc_errno = errno;
+    errno = 0;
+    creat_fd = open("nomem-new.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    creat_errno = errno;
+    give_heap(held);
+    CHECK(trunc_fd == -1 && trunc_errno == ENOMEM);
+    CHECK(creat_fd == -1 && creat_errno == ENOMEM);
+    CHECK(slurp("nomem.txt", buf, sizeof buf) == 6 && strcmp(buf, "intact") == 0);
+    CHECK(!exists("nomem-new.txt"));
+    CHECK(unlink("nomem.txt") == 0);
+    return 0;
+}
+
+/* The number of directory lists the loader has open (AAR_OPEN_LISTS). */
+static unsigned open_lists(void)
+{
+    char buf[16];
+    uint32_t n = 0;
+
+    return aar_env_get("AAR_OPEN_LISTS", buf, sizeof buf, &n) == AAR_OK ?
+           (unsigned)strtoul(buf, NULL, 10) : ~0u;
+}
+
+/* The loader answers the first close of a list in a directory named
+ * busy-close with AAR_E_BUSY: the list stays open, and the stream must keep
+ * it until a close succeeds. */
+static int test_busy_list_close(void)
+{
+    struct dirent *e;
+    DIR *dir;
+
+    CHECK(mkdir("busy-close", 0755) == 0 && write_text("busy-close/f.txt", "f") == 0);
+    CHECK(open_lists() == 0);
+    dir = opendir("busy-close");
+    CHECK(dir && open_lists() == 1);
+    e = readdir(dir);
+    CHECK(e && strcmp(e->d_name, "f.txt") == 0 && readdir(dir) == NULL);
+    /* The rewind cannot close the old list yet: no second list opens, and
+     * the next readdir finishes the rewind. */
+    rewinddir(dir);
+    CHECK(open_lists() == 1);
+    e = readdir(dir);
+    CHECK(e && strcmp(e->d_name, "f.txt") == 0 && open_lists() == 1);
+    /* The reopened list answers its first close with AAR_E_BUSY too. */
+    errno = 0;
+    CHECK(closedir(dir) == -1 && errno == EBUSY && open_lists() == 1);
+    CHECK(closedir(dir) == 0 && open_lists() == 0);
+    CHECK(unlink("busy-close/f.txt") == 0 && rmdir("busy-close") == 0);
     return 0;
 }
 
@@ -738,8 +864,17 @@ static int test_cwd(void)
     CHECK(chdir("..") == 0 && cwd_is("VOL:"));
     CHECK(chdir("../..") == 0 && cwd_is("VOL:"));
     CHECK(exists("Games/g.txt") && last_path_is("VOL:Games/g.txt"));
-    CHECK(chdir("VOL:Games/../Games") == 0 && cwd_is("VOL:Games"));
-    CHECK(unlink("g.txt") == 0);
+    CHECK(chdir("VOL:Games") == 0 && unlink("g.txt") == 0);
+
+    /* chdir keeps a volume path as the client got it, and a relative path
+     * folds onto what AmigaDOS reads there: "VOL:a//b" is VOL:b. */
+    CHECK(mkdir("/VOL/a", 0755) == 0 && mkdir("/VOL/b", 0755) == 0);
+    CHECK(chdir("VOL:a//b") == 0 && cwd_is("VOL:a//b"));
+    CHECK(write_text("x.txt", "X") == 0 && last_path_is("VOL:b/x.txt"));
+    CHECK(exists("/VOL/b/x.txt") && exists("../a/../b/x.txt") &&
+          last_path_is("VOL:b/x.txt"));
+    CHECK(stat(".", &st) == 0 && last_path_is("VOL:b") && unlink("x.txt") == 0);
+    CHECK(chdir("/") == 0 && rmdir("VOL/a") == 0 && rmdir("VOL/b") == 0);
 
     CHECK(chdir("/") == 0 && cwd_is("/"));
     CHECK(rmdir("VOL/Games") == 0 && rmdir("VOL") == 0);
@@ -1287,7 +1422,8 @@ int aar_main(int argc, char **argv)
     if (test_init_arrays() || test_heap() || test_files() ||
         test_open_flags() || test_big_size() || test_wrappers() ||
         test_names() || test_truncate() || test_modes() || test_fstat_descriptor() ||
-        test_keep_date() || test_cwd() || test_utime() ||
+        test_keep_date() || test_shared_date() || test_open_nomem() ||
+        test_busy_list_close() || test_cwd() || test_utime() ||
         test_clock() || test_env() || test_net() || test_codegen_block())
         return 1;
     printf("printf %d %s %5.2f\n", 42, "ok", 3.14159);

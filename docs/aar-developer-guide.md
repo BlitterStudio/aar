@@ -1041,7 +1041,9 @@ program run:
   names another file or none: `fstat` then reports the other file's mode and
   date with the open file's size, or, when the stat fails, a regular file
   with the mode 0644 and the date 0. A descriptor that `aar_file_open` returned
-  directly has no path and always gets that answer.
+  directly has no path and always gets that answer. `open` allocates what it
+  keeps before it asks the client, so an `open` that fails with `ENOMEM` has
+  not created or truncated the file.
 - Paths and the working directory: the libc keeps a working directory for the
   process and resolves every path it is given against it before the
   `aar_file_*` call: `open` and `fopen`, `stat`, `lstat`, `unlink`, `remove`,
@@ -1056,18 +1058,31 @@ program run:
   volume it stops at the volume (`DH0:Games` and `..` give `DH0:`). The root
   itself reaches the client as `.`. A resolved path longer than 255 bytes is
   `ENAMETOOLONG`, and an empty path is `ENOENT`. The working directory starts
-  at the client's root. `chdir` changes it when `aar_file_stat` reports a
-  directory (`ENOTDIR` otherwise), and `getcwd` returns `/` at the root,
-  `/a/b` under it and the Amiga path, such as `DH0:Games`, after a `chdir` to
-  a volume, so a path built from it resolves to the same place. `getcwd` with
-  a NULL buffer allocates one with `malloc`. The `aar_file_*` calls do not
-  know the working directory: they still take paths from the client's root.
+  at the client's root. `chdir` resolves its path as the other calls do,
+  checks with `aar_file_stat` that the result is a directory (`ENOTDIR`
+  otherwise) and keeps exactly that string, so `chdir(p)` and `stat(p)` name
+  the same directory. A volume path is therefore kept as given. When a
+  relative path is resolved against a working directory on a volume, the
+  working directory is first read as AmigaDOS reads it: a `/` that starts a
+  component (one right after the `:`, or the second of two) is the parent,
+  and any name, `.` and `..` too, is a name. After `chdir("DH0:a//b")` a
+  relative `x` gives `DH0:b/x`. `getcwd` returns `/` at the root, `/a/b`
+  under it and, after a `chdir` to a volume, the volume path as `chdir` kept
+  it, such as `DH0:Games`, so a path built from it resolves to the same
+  place. `getcwd` with a NULL buffer allocates one with `malloc`. The
+  `aar_file_*` calls do not know the working directory: they still take
+  paths from the client's root.
   `fchdir` is not provided.
 - Directories: `opendir`, `readdir`, `rewinddir` and `closedir` work over
   `aar_file_list_*`. `<dirent.h>` gets its types from `libaar/posix`;
   `struct dirent` has `d_name`, `d_type` (`DT_DIR` or `DT_REG`) and `d_ino`,
   which is never 0 and is not a file identity. The listing has no `.` and `..`
   entries. `rewinddir` opens the list again, so it sees files added since.
+  When the runtime answers the close of a list with `AAR_E_BUSY`, the list is
+  still open: `closedir` then fails with `EBUSY` and keeps the stream, so a
+  later `closedir` can close it, and `rewinddir` keeps the old list until the
+  next `readdir`, which closes it before it opens the list again (or fails
+  with `EBUSY` while the close is still refused).
   The other functions that newlib's `<dirent.h>` declares
   (`readdir_r`, `scandir`, `alphasort`, `seekdir`, `telldir`, `dirfd`,
   `fdopendir`) are not provided and fail to link.
@@ -1088,19 +1103,23 @@ program run:
   prototype for `utime`; declare it yourself or use `utimes`. `link`, `fchmod`,
   `symlink`, `readlink` and `fsync` are not provided and fail to link.
 - Dates of open files: AmigaDOS dates a file that was written when it is
-  closed, so a date set while the file is open would be lost. `futimes` and
-  `futimens` therefore record the date on the descriptor: `fstat` reports it
-  while the descriptor is open, and `close` sets it with
-  `aar_file_set_date` on the descriptor's path after the client has closed
-  the file. `utime`, `utimes` and `utimensat` set the date at once and also
-  record it on every descriptor that `open` opened for writing with the same
-  resolved path, so that a copy can open the target, write it, set the
-  source's date and then close. While such a descriptor is open, a client that
-  refuses the date because the file is in use does not make the call fail.
+  closed, so a date set while the file is open would be lost. The libc keeps
+  such a date as the pending date of the resolved path, shared by every
+  descriptor that `open` has open on it. `futimes` and `futimens` set it.
+  `utime`, `utimes` and `utimensat` set the date at once and, while a
+  descriptor has the path open for writing, also make it the pending date, so
+  that a copy can open the target, write it, set the source's date and then
+  close. While such a descriptor is open, a client that refuses the date
+  because the file is in use does not make the call fail; a date the client
+  refuses for another reason fails the call and leaves the pending date as
+  it was. `fstat` reports the pending date. The `close` after which no
+  descriptor has the path open for writing sets it with `aar_file_set_date`
+  once the client has closed the file; an earlier close leaves it to the
+  descriptors still open.
   `UTIME_NOW` and `UTIME_OMIT` work in `futimens` and `utimensat`, which take
   only `AT_FDCWD` as the directory unless the path is absolute.
   `close` returns 0 when the client closed the file, even when setting the
-  recorded date then fails: the data is on disk, and the file keeps the date
+  pending date then fails: the data is on disk, and the file keeps the date
   of its close. Like `fstat`, the date goes to the path the file was opened
   with, which after a rename can name another file.
 - Time: `gettimeofday` and `time` read the wall clock through
@@ -1135,8 +1154,10 @@ program run:
   a block for each further 32 with `malloc`. Stock newlib allocates those
   blocks only in a build where the target supplies `malloc`
   (`MALLOC_PROVIDED`), so `build_pic_newlib.sh` patches it to allocate them in
-  the SDK's build too. The destructors of C++ objects with
-  static storage duration share the same list (`__cxa_atexit`).
+  the SDK's build too. The patch also keeps every block until the app ends,
+  so a handler that calls `__cxa_finalize` cannot free a block that `exit`
+  is still walking. The destructors of C++ objects with static storage
+  duration share the same list (`__cxa_atexit`).
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
 - POSIX threads, run cooperatively: see the next section.

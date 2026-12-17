@@ -16,10 +16,14 @@
 # __cxa_atexit, which registers the destructors of C++ objects with static
 # storage duration, would fail from the 33rd handler. The patch makes the
 # condition in __atexit.c and the matching one in __call_atexit.c test
-# _ATEXIT_DYNAMIC_ALLOC alone. malloc and free stay weak references there:
-# registering a 33rd handler in an app that does not link malloc returns -1,
-# and __call_exitprocs, which now walks every block and frees the blocks it
-# emptied, calls free only when it is linked. The script stops when a line it
+# _ATEXIT_DYNAMIC_ALLOC alone. malloc stays a weak reference: registering a
+# 33rd handler in an app that does not link malloc returns -1.
+# __call_exitprocs, which now walks every block, would also unlink and free
+# each block it emptied. A handler that runs __cxa_finalize, or exit's walk
+# again, can then free the block that the outer walk still reads, so the
+# patch keeps every block: an empty one stays in the list until the app
+# ends. An app has no shared objects to unload, so nothing is lost but a few
+# hundred bytes per block at exit. The script stops when a line it
 # patches is not there exactly once, so a newer newlib cannot skip the patch.
 #
 #   AAR_PROFILE=a32   arm-none-eabi, Cortex-A9, hard-float, NEON, -mtp=soft
@@ -116,8 +120,8 @@ patch_line __call_atexit.c \
     '#if !defined (_ATEXIT_DYNAMIC_ALLOC) || !defined (MALLOC_PROVIDED)' \
     '#if !defined (_ATEXIT_DYNAMIC_ALLOC)'
 patch_line __call_atexit.c \
-    "$TAB  free (p);" \
-    "$TAB  if (free) free (p);"
+    '      if (p->_ind == 0 && p->_next)' \
+    '      if (0) /* AAR: keep every block, see build_pic_newlib.sh */'
 
 cd "$BUILD_ROOT/build"
 

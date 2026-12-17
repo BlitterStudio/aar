@@ -8,6 +8,14 @@
  * and prints "atexit_test PASS"; a wrong sequence prints a failure and ends
  * with status 1.
  *
+ * Handler 70 sits in the third block. It calls __cxa_finalize(NULL), which
+ * runs the handlers still registered (69 down to 0) inside exit's own walk of
+ * the list; exit's walk then goes on and must find nothing left to run.
+ * newlib as shipped would free the emptied blocks in the inner walk while the
+ * outer one still reads the block of handler 70; build_pic_newlib.sh keeps
+ * every block, and this run checks that the nested walk still runs every
+ * handler once, in order.
+ *
  * SPDX-License-Identifier: MIT
  */
 #define _DEFAULT_SOURCE 1
@@ -51,6 +59,21 @@ static void handler0(void) { ran(0); }
 static void handler1(void) { ran(1); }
 static void handler2(void) { ran(2); }
 
+/* newlib's, with no prototype in its headers. */
+extern void __cxa_finalize(void *dso);
+
+#define NESTED 70
+
+static void handler_nested(void)
+{
+    ran(NESTED % 3);
+    __cxa_finalize(NULL);
+    if (left != 0) {
+        say("atexit_test FAIL: __cxa_finalize left handlers to run\n");
+        _exit(1);
+    }
+}
+
 int aar_main(int argc, char **argv)
 {
     static void (*const handlers[3])(void) = { handler0, handler1, handler2 };
@@ -59,7 +82,7 @@ int aar_main(int argc, char **argv)
     (void)argc;
     (void)argv;
     for (i = 0; i < HANDLERS; i++) {
-        if (atexit(handlers[i % 3]) != 0) {
+        if (atexit(i == NESTED ? handler_nested : handlers[i % 3]) != 0) {
             char line[96];
 
             /* _exit, so the handlers registered so far do not run. */
