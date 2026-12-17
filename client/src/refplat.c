@@ -605,6 +605,7 @@ static const aar_client_ext_zz9000 ext_table = {
     ext_surface_alloc,
     ext_surface_free,
     NULL,
+    NULL,
     NULL
 };
 

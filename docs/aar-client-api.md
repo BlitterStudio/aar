@@ -1086,6 +1086,7 @@ the C calling convention.
 | `surface_free` | `LONG surface_free(ULONG handle)`: releases one allocation by its handle; `AAR_E_STALE` when it is not live |
 | `surface_can_copy` | qualify an allocated source against the screen bitmap's `P96BMA_BOARDMEMBASE`; `AAR_E_NOSYS` if the board or firmware cannot copy |
 | `surface_copy` | copy rows from that source to a locked bitmap on the same board. The caller checks that the pixel formats match and holds both allocations through the return. `AAR_OK` means the copy completed |
+| `scanout_blank_in` | `LONG scanout_blank_in(const void *screen_board_mem_base, ULONG *us)`: when the card's output next starts a vertical blank, for a screen bitmap whose `P96BMA_BOARDMEMBASE` is `screen_board_mem_base`. `AAR_OK` with `*us` 0 during the blank, else the microseconds until the next one starts (less than one frame). `AAR_E_NOSYS` with `*us` 0 when the screen is on another board, the firmware cannot tell, or the output does not show the RTG screens |
 
 `AARZZ9000List` is 64 bytes: `size`, `handle`, `state`, `committed`, `index`
 (pass `index + 1` as the next cursor), `cpu_ms`, `service_ms`, `block_reason`,

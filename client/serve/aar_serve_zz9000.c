@@ -46,6 +46,17 @@ static LONG zz_surface_copy(void *ctx, const void *src, ULONG src_pitch, void *d
     return ext->surface_copy(src, src_pitch, dst, dst_pitch, row_bytes, rows);
 }
 
+static LONG zz_surface_blank_in(void *ctx, const void *board, ULONG *us)
+{
+    const aar_client_ext_zz9000 *ext = X_AAR_EXT();
+    (void)ctx;
+    *us = 0;
+    if (!AAR_CLIENT_EXT_ZZ9000_COVERS(ext, scanout_blank_in) || !ext->scanout_blank_in)
+        return AAR_E_NOSYS;
+    return ext->scanout_blank_in(board, us);
+}
+
 static const struct aar_serve_surface_ops zz_surface_ops = {
-    NULL, zz_surface_alloc, zz_surface_free, zz_surface_can_copy, zz_surface_copy, 1u
+    NULL, zz_surface_alloc, zz_surface_free, zz_surface_can_copy, zz_surface_copy, 1u,
+    zz_surface_blank_in
 };

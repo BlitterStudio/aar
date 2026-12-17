@@ -171,6 +171,61 @@ static void write_scaled(struct aar_serve *s, const struct RenderInfo *ri,
     }
 }
 
+/* Sleeps us microseconds on a request of its own: the loop's timer request may
+ * be pending. 0 when the request cannot be made. */
+static int sleep_us(struct aar_serve *s, ULONG us)
+{
+    struct timerequest *io = s->tm.sleep_io;
+
+    if (!io) {
+        if (s->tm.sleep_failed)
+            return 0;
+        if (!s->tm.sleep_port)
+            s->tm.sleep_port = X_CREATE_PORT();
+        if (s->tm.sleep_port)
+            io = (struct timerequest *)X_CREATE_IOREQ(s->tm.sleep_port,
+                                                      sizeof(struct timerequest));
+        if (!io || X_OPEN_DEVICE((CONST_STRPTR)TIMERNAME, UNIT_MICROHZ,
+                                 (struct IORequest *)io, 0)) {
+            if (io)
+                X_DELETE_IOREQ((struct IORequest *)io);
+            s->tm.sleep_failed = 1;
+            return 0;
+        }
+        s->tm.sleep_io = io;
+    }
+    io->tr_node.io_Command = TR_ADDREQUEST;
+    io->tr_time.tv_secs = us / 1000000UL;
+    io->tr_time.tv_micro = us % 1000000UL;
+    X_SEND_IO((struct IORequest *)io);
+    X_WAIT_IO((struct IORequest *)io);
+    return 1;
+}
+
+/* No frame is longer than this (20 Hz); a longer answer is not believed. */
+#define AAR_SERVE_BLANK_MAX_US 50000UL
+
+/* A display opened with AAR_DISPLAY_VSYNC draws a frame into its screen when
+ * that board's output starts a vertical blank, if the platform can say when
+ * that is: the beam is then below the window, and a copy that runs top down
+ * stays ahead of it. WaitTOF follows the chipset, not the board, so the flip
+ * then skips it (gfx.blank_waited). Called once per present, before the
+ * drawing that the beam can see. */
+static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
+{
+    const void *board;
+    ULONG us = 0;
+
+    if (!(s->core.display.flags & AAR_DISPLAY_VSYNC) || !s->surfaces->blank_in ||
+        !rp->BitMap)
+        return;
+    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, rp->BitMap, P96BMA_BOARDMEMBASE);
+    if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
+        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))
+        return;
+    s->gfx.blank_waited = 1;
+}
+
 static void drop_window_blit(struct aar_serve *s)
 {
     if (s->gfx.surf_stage) {
@@ -218,6 +273,7 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
         drop_window_blit(s);
         return 0;
     }
+    wait_board_blank(s, rp);
     /* P96 owns the bitmap and the window clip rectangles. It may move
      * the bitmap once unlocked; the app never sees its address. */
     X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
@@ -233,6 +289,7 @@ static void display_op_present(void *ctx)
     uint32_t ox, oy, iw, ih, x = 0, y = 0, w, h;
     struct RastPort *rp;
 
+    s->gfx.blank_waited = 0;
     if (!s->gfx.surf_mem)
         return;
     rp = inner_area(s, &ox, &oy, &iw, &ih);
@@ -256,10 +313,13 @@ static void display_op_present(void *ctx)
         h = s->gfx.surf_h < ih ? s->gfx.surf_h : ih;
     }
     /* The app's surface stays stable across presents, including the fallback. */
-    if (s->gfx.scaled)
+    if (s->gfx.scaled) {
+        wait_board_blank(s, rp);
         write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);
-    else if (!present_window_blit(s, rp, ox, oy, w, h))
+    } else if (!present_window_blit(s, rp, ox, oy, w, h)) {
+        wait_board_blank(s, rp);
         X_P96_WRITE_PIXEL_ARRAY(s, &s->gfx.surf_ri, 0, 0, rp, ox, oy, w, h);
+    }
 }
 
 /* The inner size of the window, for AAR_EV_RESIZE; a scaled surface follows it. */
@@ -1441,7 +1501,13 @@ static void display_op_pan(void *ctx, uint32_t page)
 
 static void display_op_wait_tof(void *ctx)
 {
-    (void)ctx;
+    struct aar_serve *s = ctx;
+
+    /* The present just before it waited for the board's own blank. */
+    if (s->gfx.blank_waited) {
+        s->gfx.blank_waited = 0;
+        return;
+    }
     X_WAIT_TOF();
 }
 

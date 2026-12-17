@@ -276,6 +276,14 @@ struct aar_serve_surface_ops {
     LONG (*copy)(void *ctx, const void *src, ULONG src_pitch, void *dst,
                  ULONG dst_pitch, ULONG row_bytes, ULONG rows);
     ULONG report_scanout;           /* name the owning screen's bitmap if possible */
+    /* Optional. When the output of the board whose memory starts at
+     * screen_board_mem_base (the screen bitmap's P96BMA_BOARDMEMBASE) next
+     * starts a vertical blank: AAR_OK with *us 0 in the blank, else the
+     * microseconds until it starts, less than one frame. Any other result
+     * leaves the display paced by WaitTOF. With it, a window or scaled display
+     * opened with AAR_DISPLAY_VSYNC sleeps until that blank before it draws
+     * each frame into the screen, and the flip does not wait for WaitTOF. */
+    LONG (*blank_in)(void *ctx, const void *screen_board_mem_base, ULONG *us);
 };
 
 typedef struct aar_serve_config {

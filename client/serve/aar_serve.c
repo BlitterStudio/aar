@@ -595,6 +595,13 @@ static void serve_free(struct aar_serve *s)
 {
     if (s->root)
         X_UNLOCK(s->root);
+    /* Held only while timer.device is open on it. */
+    if (s->tm.sleep_io) {
+        X_CLOSE_DEVICE((struct IORequest *)s->tm.sleep_io);
+        X_DELETE_IOREQ((struct IORequest *)s->tm.sleep_io);
+    }
+    if (s->tm.sleep_port)
+        X_DELETE_PORT(s->tm.sleep_port);
     if (s->tm.io) {
         if (s->tm.io->tr_node.io_Device)
             X_CLOSE_DEVICE((struct IORequest *)s->tm.io);

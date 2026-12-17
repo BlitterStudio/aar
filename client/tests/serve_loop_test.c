@@ -3671,6 +3671,69 @@ static void test_a_window_display_draws_through_p96_when_the_card_copy_is_unavai
     finish();
 }
 
+static void test_a_vsync_window_display_draws_at_the_boards_blank(void)
+{
+    struct comp c;
+    uint64_t t0;
+
+    setup("display_window_board_blank");
+    hx_enable_zz9000_window_blit();
+    hx_pub_rgb = RGBFB_B8G8R8A8;
+    hx_blank_rc = AAR_OK;
+    hx_blank_us = 7000;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
+          c.result == AAR_OK);
+    fill_surface(&c, 4);
+    t0 = hx_now;
+    flip_once(21);
+    /* the frame goes into the window when the card's blank starts, and the
+     * flip does not wait for the chipset's as well */
+    CHECK(canvas_px4(4 + 10, 11 + 5) == 0x0A050000u);
+    CHECK(hx_blank_calls == 1 && hx_tof_calls == 0 && hx_blit_at - t0 >= 7000u);
+    /* in the blank already: drawn at once */
+    hx_blank_us = 0;
+    t0 = hx_now;
+    flip_once(22);
+    CHECK(hx_blank_calls == 2 && hx_tof_calls == 0 && hx_blit_at - t0 < 7000u);
+    /* the card cannot tell, or answers more than a frame: WaitTOF paces it */
+    hx_blank_rc = AAR_E_NOSYS;
+    flip_once(23);
+    CHECK(hx_blank_calls == 3 && hx_tof_calls == 1);
+    hx_blank_rc = AAR_OK;
+    hx_blank_us = 60000;
+    t0 = hx_now;
+    flip_once(24);
+    CHECK(hx_blank_calls == 4 && hx_tof_calls == 2 && hx_blit_at - t0 < 7000u);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 25, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+
+    /* p96WritePixelArray, when the card refuses the copy, waits the same way */
+    hx_blank_us = 3000;
+    hx_zz9000_copy_fail = true;
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
+          c.result == AAR_OK);
+    fill_surface(&c, 4);
+    flip_once(26);
+    CHECK(hx_pwa_calls == 1 && hx_blank_calls == 5 && hx_tof_calls == 2);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 27, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    hx_zz9000_copy_fail = false;
+
+    /* a library that predates the call */
+    hx_surface_ext = 4;
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
+          c.result == AAR_OK);
+    flip_once(28);
+    CHECK(hx_blank_calls == 5 && hx_tof_calls == 3);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 29, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    hx_surface_ext = 0;
+
+    /* without AAR_DISPLAY_VSYNC the flip waits for neither */
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
+    flip_once(30);
+    CHECK(hx_blank_calls == 5 && hx_tof_calls == 3);
+    finish();
+}
+
 static LONG platform_window_alloc(void *ctx, ULONG bytes, ULONG *handle, void **mem)
 {
     ULONG *size = ctx;
@@ -3695,7 +3758,7 @@ static void test_a_window_display_uses_a_non_zz9000_surface_binding(void)
     ULONG size;
     volatile uint8_t *pixels;
     const struct aar_serve_surface_ops surface = {
-        &size, platform_window_alloc, platform_window_free, NULL, NULL, 0
+        &size, platform_window_alloc, platform_window_free, NULL, NULL, 0, NULL
     };
     const aar_serve_hooks hooks = {.size = sizeof(hooks), .surface = &surface};
 
@@ -5489,6 +5552,7 @@ static const struct {
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),
+    T(test_a_vsync_window_display_draws_at_the_boards_blank),
     T(test_a_window_display_uses_a_non_zz9000_surface_binding),
     T(test_a_window_that_the_public_screen_cannot_show_falls_back_to_a_screen),
     T(test_the_window_surface_is_the_platforms_allocation_in_the_apps_format),

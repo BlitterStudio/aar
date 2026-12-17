@@ -399,6 +399,7 @@ static void test_layouts(void)
     CHECK_EQ(offsetof(aar_client_ext_zz9000, surface_free), 8 + 5 * sizeof(void *));
     CHECK_EQ(offsetof(aar_client_ext_zz9000, surface_can_copy), 8 + 6 * sizeof(void *));
     CHECK_EQ(offsetof(aar_client_ext_zz9000, surface_copy), 8 + 7 * sizeof(void *));
+    CHECK_EQ(offsetof(aar_client_ext_zz9000, scanout_blank_in), 8 + 8 * sizeof(void *));
 }
 
 /* ---- Constants ------------------------------------------------------------- */

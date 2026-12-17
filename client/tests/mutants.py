@@ -1217,8 +1217,16 @@ mutant("surface-calls-of-an-older-table-are-used", "display_window_fallback", "c
        ("    if (!AAR_CLIENT_EXT_ZZ9000_COVERS(ext, surface_free) || !ext->surface_alloc ||",
         "    if (!ext || !ext->surface_alloc ||"))
 mutant("scaled-flip-draws-unscaled", "display_scale_window", SG,
-       ("    if (s->gfx.scaled)\n        write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);",
-        "    if (0)\n        write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);"))
+       ("    if (s->gfx.scaled) {\n        wait_board_blank(s, rp);\n        write_scaled(",
+        "    if (0) {\n        wait_board_blank(s, rp);\n        write_scaled("))
+mutant("board-blank-not-slept", "display_window_board_blank", SG,
+       ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
+        "        us >= AAR_SERVE_BLANK_MAX_US)"))
+mutant("board-blank-still-waits-for-tof", "display_window_board_blank", SG,
+       ("    if (s->gfx.blank_waited) {\n        s->gfx.blank_waited = 0;\n        return;\n    }\n    X_WAIT_TOF();",
+        "    s->gfx.blank_waited = 0;\n    X_WAIT_TOF();"))
+mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
+       ("        us >= AAR_SERVE_BLANK_MAX_US ||", "        0 ||"))
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
