@@ -10,7 +10,10 @@
  *               groups_required, groups_optional)
  *
  * stack_bytes     0 for the default (1 MiB); otherwise 64 KiB up to the
- *                 platform maximum, a multiple of 16.
+ *                 platform maximum (at least 1 MiB; ZZ9000: 64 MiB), a
+ *                 multiple of 16. aar-check and AARProbeFile check only what
+ *                 every platform agrees on: the minimum, the multiple of 16,
+ *                 and on A32 that image and stack fit 4 GiB together.
  * min_heap_mib    private heap committed at load, in MiB; 0 for none.
  * groups_*        AAR_GROUP_* bits. The runtime fails the load with
  *                 AAR_E_NOGROUP when a required group is absent.

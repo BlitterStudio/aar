@@ -429,7 +429,7 @@ little-endian `uint32_t`:
 | 2 | `profile` | `AAR_PROFILE_A32` or `AAR_PROFILE_A64` |
 | 3 | `api_major` | the major the app was built against |
 | 4 | `api_minor_required` | the lowest supported minor that provides the API contracts the app needs |
-| 5 | `stack_bytes` | 0 for the default (1 MiB); otherwise 64 KiB up to the platform maximum, a multiple of 16 |
+| 5 | `stack_bytes` | 0 for the default (1 MiB); otherwise 64 KiB up to the platform maximum (at least 1 MiB; ZZ9000: 64 MiB), a multiple of 16 |
 | 6 | `min_heap_mib` | private heap committed at load, in MiB |
 | 7 | `groups_required` | `AAR_GROUP_*` bits; the load fails with `AAR_E_NOGROUP` if one is missing |
 | 8 | `groups_optional` | a hint, for example for a launcher that opens a screen before start |

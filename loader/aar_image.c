@@ -57,8 +57,16 @@
 #define R_ARM_RELATIVE 23u
 #define R_AARCH64_RELATIVE 1027u
 
+/* The note's stack size (spec 2.3) is judged here only as far as every
+ * platform agrees: 0, or a multiple of 16 from STACK_MIN. The one ceiling all
+ * platforms share comes from the profile's address space. An A32 app's image
+ * and stack both lie in its 4 GiB space and do not overlap, so a stack above
+ * A32_SPACE less the image's span has no placement on any platform (the image
+ * at 0, the stack at the top, is the tightest layout there is). An A64 space
+ * holds any stack the 32-bit word can name. The platform's own maximum, at
+ * least 1 MiB, is the runtime's to enforce, with AAR_E_INVAL. */
 #define STACK_MIN (64u << 10)
-#define STACK_MAX (1u << 20)
+#define A32_SPACE (1ull << 32)
 
 #define WINDOW_BYTES 512u
 #define MAX_LOADS AAR_IMAGE_MAX_LOADS
@@ -738,6 +746,22 @@ static int check_note_section(struct image *p, const struct found_note *f)
     return AAR_OK;
 }
 
+/* The bytes from address 0 to the end of the highest segment with memory, as
+ * aar_load_plan's span. Each end is below 2^64 (check_segments). */
+static uint64_t image_span(const struct aar_image_info *info)
+{
+    uint64_t span = 0;
+    uint32_t i;
+
+    for (i = 0; i < info->nloads; i++) {
+        const struct aar_image_load *l = &info->load[i];
+
+        if (l->memsz != 0 && l->vaddr + l->memsz > span)
+            span = l->vaddr + l->memsz;
+    }
+    return span;
+}
+
 static int check_note(struct image *p)
 {
     struct aar_image_info *out = p->out;
@@ -781,8 +805,10 @@ static int check_note(struct image *p)
     if (w[2] != (p->a64 ? AAR_PROFILE_A64 : AAR_PROFILE_A32))
         return refuse_as(p, AAR_E_PROFILE,
                          "the note profile does not match the ELF class");
-    if (w[5] != 0 && (w[5] < STACK_MIN || w[5] > STACK_MAX || (w[5] & 15u)))
-        return refuse(p, "the note stack size is not 0 or 64 KiB to 1 MiB in steps of 16");
+    if (w[5] != 0 && (w[5] < STACK_MIN || (w[5] & 15u)))
+        return refuse(p, "the note stack size is not 0, or 64 KiB or more in steps of 16");
+    if (w[5] != 0 && !p->a64 && image_span(out) + w[5] > A32_SPACE)
+        return refuse(p, "the note stack does not fit the A32 address space beside the image");
     /* groups_required and groups_optional are reported, not judged (spec 8.1):
      * the platform answers AAR_E_NOGROUP for a required group it lacks, whether
      * the bit is defined, reserved or experimental, and ignores the optional

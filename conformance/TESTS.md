@@ -78,7 +78,7 @@ and `AARProbeMemory`.
 | C-ELF.31 | 2.3 | MUST | core | any | runner | yes | an image of a profile that `AARInfo.profiles` does not list is refused with `AAR_E_PROFILE` or `AAR_E_INVAL` (2.2 allows both for the class; passes with detail `all profiles supported` when the platform lists every defined profile) [spec question 61] |
 | C-ELF.32 | 2.3 | MUST | core | any | runner | yes | otherwise well-formed image with `api_major` other than the platform's refused with `AAR_E_VERSION` by both load and probe |
 | C-ELF.33 | 2.3 | MUST | core | any | runner | yes | otherwise well-formed image with `api_minor_required` above the platform's minor or below `AAR_API_MINOR_OLDEST` refused with `AAR_E_VERSION` by both load and probe |
-| C-ELF.34 | 2.3 | MUST | core | any | runner | yes | a nonzero `stack_bytes` below 64 KiB refused with `AAR_E_INVAL` by both load and probe, including when `api_major` is also wrong |
+| C-ELF.34 | 2.3 | MUST | core | any | runner | yes | a nonzero `stack_bytes` below 64 KiB, or on A32 one that the 4 GiB address space cannot hold beside the image (0xFFFFFFF0), refused with `AAR_E_INVAL` by both load and probe, including when `api_major` is also wrong |
 | C-ELF.35 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` that is not a multiple of 16 refused with `AAR_E_INVAL` by both load and probe |
 | C-ELF.36 | 2.3 | MUST | core | any | runner | yes | `stack_bytes` 0, 64 KiB and 1 MiB all load and run |
 | C-ELF.37 | 2.3 | MUST | core | any | runner | yes | `groups_required` with a bit that no platform sets (reserved bit 8 or 27, experimental bit 28 or 31) refused with `AAR_E_NOGROUP`; unknown bits of `groups_optional` are ignored: the image loads and runs [spec question 4] |

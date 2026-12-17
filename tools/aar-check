@@ -46,8 +46,15 @@ NOTE_OWNER = b"AAR\x00"
 NOTE_SECTION = ".note.aar"
 GROUPS_DEFINED = 0x000000FF
 GROUPS_EXPERIMENTAL = 0xF0000000
+# The note's stack size is judged only as far as every platform agrees: 0, or a
+# multiple of 16 from STACK_MIN. The one ceiling all platforms share comes from
+# the profile's address space. An A32 app's image and stack both lie in its
+# 4 GiB space and do not overlap, so a stack above A32_SPACE less the image's
+# span has no placement on any platform. An A64 space holds any stack the
+# 32-bit word can name. The platform's own maximum (at least 1 MiB, spec 2.3)
+# is the runtime's to check: this tool does not know the platform.
 STACK_MIN = 64 << 10
-STACK_MAX = 1 << 20
+A32_SPACE = 1 << 32
 
 ELFCLASS32 = 1
 ELFCLASS64 = 2
@@ -409,7 +416,12 @@ def find_aar_notes(img):
     return found
 
 
-def check_note(img):
+def image_span(loads):
+    """From address 0 to the end of the highest PT_LOAD with memory."""
+    return max((v + m for v, _, _, m, _ in loads if m), default=0)
+
+
+def check_note(img, loads):
     found = find_aar_notes(img)
     if not found:
         fail("no AAR note in a PT_NOTE segment")
@@ -439,9 +451,13 @@ def check_note(img):
     if profile != PROFILE_NUMBER[img.profile]:
         fail("note profile %d does not match the %s image"
              % (profile, img.profile))
-    if stack != 0 and (stack < STACK_MIN or stack > STACK_MAX or stack % 16):
-        fail("note stack %d is not 0 or 64 KiB..1 MiB, a multiple of 16"
+    if stack != 0 and (stack < STACK_MIN or stack % 16):
+        fail("note stack %d is not 0, or 64 KiB or more in steps of 16"
              % stack)
+    if stack != 0 and img.profile == "a32" and \
+            image_span(loads) + stack > A32_SPACE:
+        fail("note stack %d does not fit the A32 address space beside the "
+             "image (span %d)" % (stack, image_span(loads)))
     # The group words are not judged (spec 8.1): a platform that lacks a required
     # group refuses the load with AAR_E_NOGROUP, and unknown optional bits are a hint.
     del groups_req, groups_opt
@@ -474,7 +490,7 @@ def check(path, want_profile):
     check_dynamic(img, loads)
     check_section_relocs(img, loads)
     check_entry(img, loads)
-    check_note(img)
+    check_note(img, loads)
     check_sdk_policy(img)
     return "%s: %s ok: %s only, AAR note v%d ok\n" % (
         path, img.profile, img.lay["reloc_name"], NOTE_VERSION)

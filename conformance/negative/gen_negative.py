@@ -300,6 +300,11 @@ def corpus(p):
     add("stack-4", img(p, note=note(stack=4)), ["C-ELF.34"], "INVAL", "INVAL")
     add("stack-65520", img(p, note=note(stack=(64 << 10) - 16)), ["C-ELF.34"], "INVAL", "INVAL")
     add("stack-4-major-1", img(p, note=note(stack=4, major=1)), ["C-ELF.34"], "INVAL", "INVAL")
+    if not a64:
+        # The image and a stack of 4 GiB less 16 cannot share an A32 address
+        # space. A64 has no such case: its space holds any stack the word names.
+        add("stack-4294967280", img(p, note=note(stack=0xFFFFFFF0)), ["C-ELF.34"],
+            "INVAL", "INVAL")
     add("stack-65544", img(p, note=note(stack=(64 << 10) + 8)), ["C-ELF.35"], "INVAL", "INVAL")
     add("stack-131080", img(p, note=note(stack=(128 << 10) + 8)), ["C-ELF.35"],
         "INVAL", "INVAL")

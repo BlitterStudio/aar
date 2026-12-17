@@ -47,6 +47,20 @@ def note_bytes(profile, *, stack=0, heap=0, req=0, opt=0, magic=0x4E524141,
                        ntype) + name + b"\x00" * (align(len(name), 4) - len(name)) + desc
 
 
+def a32_span(blob):
+    """From address 0 to the end of the highest PT_LOAD with memory, read from
+    the program headers of an ELF32 image."""
+    phoff, = struct.unpack_from("<I", blob, 28)
+    phentsize, phnum = struct.unpack_from("<HH", blob, 42)
+    span = 0
+    for i in range(phnum):
+        typ, _off, vaddr, _paddr, _filesz, memsz, _flags, _align = \
+            struct.unpack_from("<IIIIIIII", blob, phoff + i * phentsize)
+        if typ == PT_LOAD and memsz:
+            span = max(span, vaddr + memsz)
+    return span
+
+
 def build(profile="a32", **o):
     """A minimal valid image for the profile, changed by keyword options."""
     a64 = profile == "a64"
@@ -276,6 +290,11 @@ def elf_rules():
            build(profile, note=note_bytes(profile, stack=64 << 10)))
         ok("stack 1 MiB [%s]" % profile,
            build(profile, note=note_bytes(profile, stack=1 << 20)))
+        # Above 1 MiB the platform's maximum decides, which aar-check does not
+        # know: 2, 32 and 64 MiB (the ZZ9000's maximum) pass the structural rule.
+        for mib in (2, 32, 64):
+            ok("stack %d MiB [%s]" % (mib, profile),
+               build(profile, note=note_bytes(profile, stack=mib << 20)))
         ok("every defined group [%s]" % profile,
            build(profile, note=note_bytes(profile, req=0xFF, opt=0xFF, heap=4)))
         ok("experimental group bits [%s]" % profile,
@@ -420,8 +439,20 @@ def note_rules():
         case("api minor 0", "below 6", minor=0)
         case("stack 4", "note stack 4", stack=4)
         case("stack below 64 KiB", "note stack", stack=(64 << 10) - 16)
-        case("stack above 1 MiB", "note stack", stack=(1 << 20) + 16)
         case("stack not a multiple of 16", "note stack", stack=(64 << 10) + 8)
+        if profile == "a32":
+            # The A32 image and stack share 4 GiB: the largest stack is 2^32
+            # less the image's span, rounded down to 16.
+            ceiling = ((1 << 32) - a32_span(build(profile))) & ~15
+            ok("stack at the A32 ceiling [a32]",
+               build(profile, note=note_bytes(profile, stack=ceiling)))
+            case("stack one step past the A32 ceiling",
+                 "does not fit the A32 address space", stack=ceiling + 16)
+            case("stack 0xfffffff0", "does not fit the A32 address space",
+                 stack=0xFFFFFFF0)
+        else:
+            ok("stack 0xfffffff0 [a64]",
+               build(profile, note=note_bytes(profile, stack=0xFFFFFFF0)))
         case("reserved word set", "reserved word", reserved=1)
         case("namesz 8 owner", "note owner", owner=b"AAR\x00",
              namesz=8, name_pad=b"\x00" * 4)

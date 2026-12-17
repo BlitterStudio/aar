@@ -324,9 +324,14 @@ and refuse an image at that point.
 The validator uses the API major and inclusive minor range of the headers
 it was built with. A bad magic, an unknown note layout version, an invalid
 stack size or a nonzero reserved word is still `AAR_E_INVAL`.
+The validator judges the stack size only as far as every platform agrees:
+0, or a multiple of 16 from 64 KiB, and on A32 no more than the 4 GiB
+address space holds beside the image (`span` plus the stack at most 2^32).
 It reports group bits without rejecting unknown ones. The platform decides
-whether all required groups are available (`AAR_E_NOGROUP`) and whether the
-stack and minimum heap fit (`AAR_E_NOMEM`).
+whether all required groups are available (`AAR_E_NOGROUP`), refuses a stack
+above its own maximum with `AAR_E_INVAL` (the maximum is at least 1 MiB; the
+ZZ9000 takes up to 64 MiB, see `docs/app-runtime.md` in zz9000-firmware),
+and decides whether the stack and minimum heap fit (`AAR_E_NOMEM`).
 
 **Placing.** The runtime reserves memory for `span` bytes, then calls
 `aar_load_place` with the plan of the same image:
@@ -420,8 +425,9 @@ its `ENTRY_CONTRACT=1` mode it enters the image as the contract says, and the
 code shows what that takes on each profile (search for `enter_contract`):
 
 - **A32** (`loader_enter_a32`, ARM state). It sets `sp` to the top of a fresh
-  1 MiB stack, clears `r3` to `r12`, sets `lr` to 0, clears the 16 quad
-  registers (`q0` to `q15`, which is `d0` to `d31`), writes 0 to `FPSCR`, and
+  stack of the size the note asks for (1 MiB for 0), clears `r3` to `r12`,
+  sets `lr` to 0, clears the 16 quad registers (`q0` to `q15`, which is `d0`
+  to `d31`), writes 0 to `FPSCR`, and
   jumps with `ldr pc`, reading the entry address from the stack so that no
   register holds it. `r0` to `r2` hold the table, `argc` and `argv` from the
   call.
