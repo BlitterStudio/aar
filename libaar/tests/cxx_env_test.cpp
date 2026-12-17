@@ -7,13 +7,21 @@
  * and newlib's reentrant _getenv_r, and throws first so the libstdc++ members
  * that use getenv are in the image.
  *
+ * It defines no feature macro: the SDK compiles C++ with -std=gnu++17, so
+ * newlib shows its POSIX declarations (setenv, fileno, futimens, AT_FDCWD,
+ * UTIME_OMIT) as it would to a port built on Linux. Under -std=c++17 newlib
+ * hides them and this file does not compile.
+ *
  * SPDX-License-Identifier: MIT
  */
-#define _POSIX_C_SOURCE 200809L
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #include "aar/app.h"
 #include "aar/note.h"
@@ -21,6 +29,9 @@
 #include <reent.h>
 
 extern "C" char *_getenv_r(struct _reent *, const char *);
+
+[[maybe_unused]] static int (*const futimens_call)(int, const struct timespec[2]) = futimens;
+static_assert(AT_FDCWD != 0 && UTIME_OMIT != UTIME_NOW, "POSIX file constants");
 
 AAR_NOTE(0, 0, 0, 0)
 
@@ -70,6 +81,8 @@ extern "C" int aar_main(int argc, char **argv)
                equals(std::getenv("AAR_TEST_VAR"), "changed") &&
                equals(_getenv_r(_REENT, "AAR_TEST_VAR"), "changed"),
            "setenv is seen by both");
+
+    expect(fileno(stdout) == 1, "fileno of stdout");
 
     say(fail_count == 0 ? "cxx_env PASS\n" : "cxx_env FAIL\n");
     return fail_count == 0 ? 0 : 1;

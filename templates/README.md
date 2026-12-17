@@ -122,12 +122,12 @@ a freestanding build is refused with an error.
 `cxx_hello.cpp` is the C++ template. `make check` builds it for both profiles,
 with exceptions and (as `cxx_hello_noexc`) with `AAR_CXX_EXCEPTIONS=0`, runs
 `aar-check` on both, and `make check-runtime` runs both under qemu. C++ builds
-use `g++` with the profile's flags, `-std=c++17` and exceptions on, link
+use `g++` with the profile's flags, `-std=gnu++17` and exceptions on, link
 `libstdc++` and `libgcc_eh` from the sysroot, and use `libaar/<profile>/aar-cxx.ld`
 (which keeps the unwind tables) in place of `aar.ld`. The
 [developer guide](../docs/aar-developer-guide.md#c-apps) lists what works and
-what does not: exceptions and RTTI work, threads and the `<chrono>` clocks do
-not.
+what does not: exceptions, RTTI, the `<chrono>` clocks and the thread support
+library work, the threads cooperatively on the app's one CPU thread.
 
 ## Host runner
 

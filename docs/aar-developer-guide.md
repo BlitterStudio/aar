@@ -1285,9 +1285,16 @@ What the build does:
 
 - C++ sources compile with `arm-none-eabi-g++` or `aarch64-none-elf-g++`, the
   profile flags and the code-generation flags of the C sources (`-fPIE -O2
-  -ffp-contract=off -Wall -Wextra -Werror`), and `-std=c++17`. Flags in
+  -ffp-contract=off -Wall -Wextra -Werror`), and `-std=gnu++17`. Flags in
   `CXXFLAGS` (make) or `CMAKE_CXX_FLAGS` (CMake) come after them, so
-  `-std=c++20` or `-fno-rtti` there takes effect.
+  `-std=gnu++20` or `-fno-rtti` there takes effect.
+- The GNU dialect matters for ports. With a strict `-std=c++17` or
+  `-std=c++20`, g++ defines `__STRICT_ANSI__` and newlib then hides its POSIX
+  declarations: `fileno`, `setenv`, `futimens`, `utimensat`, `AT_FDCWD`,
+  `UTIME_OMIT` and others. On Linux the same code builds, because g++ always
+  defines `_GNU_SOURCE` there. A project that sets a strict standard needs
+  `-D_DEFAULT_SOURCE` (or a `gnu++` standard) to see them; in CMake,
+  `CMAKE_CXX_EXTENSIONS` is on by default and gives the `gnu++` form.
 - The link adds `libstdc++` and `libgcc_eh` from the sysroot, and uses
   `libaar/<profile>/aar-cxx.ld` in place of `aar.ld`. `libaar/src/cxx.c` is
   linked in as an object. A C-only app keeps `aar.ld` and does not change.
