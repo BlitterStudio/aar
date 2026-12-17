@@ -25,8 +25,10 @@
 #                      the C++ runtime needs newlib.
 #                      A build with newlib also puts libaar/posix on the include
 #                      path: the POSIX socket headers (sys/socket.h, netinet/in.h,
-#                      arpa/inet.h, netdb.h, poll.h, sys/ioctl.h) and the thread
-#                      headers (pthread.h, semaphore.h) that newlib lacks, and
+#                      arpa/inet.h, netdb.h, poll.h, sys/ioctl.h), the thread
+#                      headers (pthread.h, semaphore.h, sys/_pthreadtypes.h,
+#                      sys/features.h) and the file headers (sys/dirent.h,
+#                      sys/stat.h) where newlib lacks or hides them, and
 #                      links libaar's cooperative threads (threads.o and
 #                      thread_switch.o) as objects.
 #   AAR_CXX_EXCEPTIONS 1 (default) compiles C++ with -fexceptions and keeps the
