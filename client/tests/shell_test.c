@@ -530,14 +530,14 @@ static void test_load_file(void)
     USE(0);
     CHECK(v_close(h) == AAR_OK);
 
-    /* Reads are 64 KiB at most, whatever chunk the platform would take. */
+    /* One read per chunk of the platform's size. */
     h = open_h(NULL);
     slot = refplat_slot(h->claim.handle);
     refplat.chunk_max = 0x20000;
     hx_file_reads = 0;
     CHECK(v_load_file(h, "Work:big.elf") == AAR_OK);
-    CHECK(hx_file_reads == 4); /* 3 x 64 KiB and the rest */
-    CHECK(refplat.claims[slot].chunks == 4 && refplat.claims[slot].image_sum == sum);
+    CHECK(hx_file_reads == 2); /* 128 KiB and the rest */
+    CHECK(refplat.claims[slot].chunks == 2 && refplat.claims[slot].image_sum == sum);
     CHECK(v_close(h) == AAR_OK);
     refplat.chunk_max = 0;
 

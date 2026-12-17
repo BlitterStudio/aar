@@ -630,7 +630,11 @@ HX_UNUSED static int hx_mem_live(const void *p)
 {
     uint32_t i;
     const uint8_t *b = (const uint8_t *)p;
+    const uint8_t *arena = (const uint8_t *)(uintptr_t)refplat_ptr(REFPLAT_TOKEN_BASE);
 
+    /* The platform's shared memory: the buffers it lends a request. */
+    if (b >= arena && b < arena + REFPLAT_ARENA_BYTES)
+        return 1;
     for (i = 0; i < HX_SMALLS; i++)
         if (b >= hx_small[i] && b < hx_small[i] + hx_small_size[i])
             return hx_small_used[i];

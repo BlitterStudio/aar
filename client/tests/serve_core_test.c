@@ -858,7 +858,7 @@ static const struct aar_serve_dos_ops fake_dos = {
     f_target_probe, f_target_open, f_target_end, f_fh_set_size, f_fh_read,
     f_fh_write, f_fh_seek, f_fh_end_or_close, f_fh_close, f_list_open,
     f_list_next, f_list_close, f_utc_offset, f_target_named, f_rename,
-    f_volume_info, f_same_volume, f_check_replace, f_lock_comment
+    f_volume_info, f_same_volume, f_check_replace, f_lock_comment, NULL
 };
 
 /* ---- Completions the sink collects -------------------------------------- */
@@ -1103,6 +1103,39 @@ static int32_t do_list_close(uint32_t id)
 
 /* ---- File tests --------------------------------------------------------- */
 
+/* A packet is sized by the rate of the descriptor's previous full packet:
+ * fast media get large packets quickly, slow ones small packets. */
+static void test_packet_sizes_follow_the_rate(void)
+{
+    static struct aar_serve_files f;
+    uint32_t big = 10u << 20;
+
+    memset(&f, 0, sizeof(f));
+    assert(aar_serve_packet_size(&f, 2, big) == AAR_SERVE_PACKET_FIRST);
+    assert(aar_serve_packet_size(&f, 2, 100u) == 100u);
+    /* 16 KiB in 3 ms: four times larger at most */
+    aar_serve_packet_note(&f, 2, 0x4000u, 0x4000, 3000u);
+    assert(aar_serve_packet_size(&f, 2, big) == 0x10000u);
+    /* 64 KiB in 100 ms: what about 250 ms takes at that rate */
+    aar_serve_packet_note(&f, 2, 0x10000u, 0x10000, 100000u);
+    assert(aar_serve_packet_size(&f, 2, big) == (0x10000u / 100u) * 250u);
+    /* a short packet (the end of the file) or an error teaches nothing */
+    aar_serve_packet_note(&f, 2, 0x10000u, 5, 1u);
+    aar_serve_packet_note(&f, 2, 0x10000u, -1, 1u);
+    assert(aar_serve_packet_size(&f, 2, big) == (0x10000u / 100u) * 250u);
+    /* fast: capped at the largest packet */
+    aar_serve_packet_note(&f, 2, 0x10000u, 0x10000, 3000u);
+    assert(aar_serve_packet_size(&f, 2, big) == AAR_SERVE_PACKET_MAX);
+    /* about 11 KB/s, a floppy: the smallest packet */
+    aar_serve_packet_note(&f, 3, 0x10000u, 0x10000, 5958000u);
+    assert(aar_serve_packet_size(&f, 3, big) == AAR_SERVE_PACKET_MIN);
+    /* the largest packet stays the largest */
+    aar_serve_packet_note(&f, 4, AAR_SERVE_PACKET_MAX, (int32_t)AAR_SERVE_PACKET_MAX, 0u);
+    assert(aar_serve_packet_size(&f, 4, 0xffffffffu) == AAR_SERVE_PACKET_MAX);
+    /* the other descriptors kept the first size */
+    assert(aar_serve_packet_size(&f, 5, big) == AAR_SERVE_PACKET_FIRST);
+}
+
 static void test_read_in_chunks_and_past_the_end(void)
 {
     uint8_t out[32];
@@ -1123,8 +1156,8 @@ static void test_read_in_chunks_and_past_the_end(void)
     assert(count == 20000u);
     for (i = 0; i < 20000u; i++)
         assert(big[i] == (uint8_t)(i * 7u));
-    /* one DOS read per 8 KiB chunk, none larger */
-    assert(fk.reads == 3 && fk.max_read == (int)AAR_SERVE_IO_CHUNK);
+    /* one DOS read straight into the request buffer */
+    assert(fk.reads == 1 && fk.max_read == 20000);
     /* at the end: a short read, then nothing */
     assert(do_read(3, 100u, out, sizeof(out), &count) == AAR_E_INVAL);
     assert(do_read(3, 16u, out, sizeof(out), &count) == AAR_OK && count == 0u);
@@ -4793,6 +4826,7 @@ static void test_host_ftxt_parsing_keeps_to_the_form(void)
 int main(void)
 {
     test_dos_errors_map_to_aar_errors();
+    test_packet_sizes_follow_the_rate();
     test_read_in_chunks_and_past_the_end();
     test_read_stops_at_a_break_with_the_bytes_so_far();
     test_write_seek_and_stat();

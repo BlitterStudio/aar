@@ -96,6 +96,51 @@ void aar_serve_files_init(struct aar_serve_files *files, const struct aar_serve_
     files->abs_paths = abs_paths;
 }
 
+uint32_t aar_serve_packet_size(const struct aar_serve_files *f, int index,
+                               uint32_t left)
+{
+    uint32_t n = f->packet[index] ? f->packet[index] : AAR_SERVE_PACKET_FIRST;
+
+    return n < left ? n : left;
+}
+
+void aar_serve_packet_note(struct aar_serve_files *f, int index, uint32_t asked,
+                           int32_t got, uint32_t elapsed_us)
+{
+    uint32_t ms = elapsed_us / 1000u, next, most;
+
+    if (got < 0 || (uint32_t)got != asked)
+        return;
+    most = asked <= AAR_SERVE_PACKET_MAX / AAR_SERVE_PACKET_GROWTH ?
+           asked * AAR_SERVE_PACKET_GROWTH : AAR_SERVE_PACKET_MAX;
+    /* Bytes per millisecond times the target, without 64-bit arithmetic. */
+    if (ms == 0u || asked / ms > most / (AAR_SERVE_PACKET_US / 1000u))
+        next = most;
+    else
+        next = asked / ms * (AAR_SERVE_PACKET_US / 1000u);
+    if (next > most)
+        next = most;
+    if (next < AAR_SERVE_PACKET_MIN)
+        next = AAR_SERVE_PACKET_MIN;
+    f->packet[index] = next;
+}
+
+/* One read or write packet of the descriptor, timed for the next one's size. */
+static int32_t file_packet(struct aar_serve_files *f, int index, int writing,
+                           uint8_t *at, uint32_t bytes, int *transport_ok,
+                           int32_t *io)
+{
+    const struct aar_serve_dos_ops *d = f->dos;
+    uint32_t started = d->now_us ? d->now_us(d->ctx) : 0u;
+    int32_t n = writing ?
+                d->fh_write(d->ctx, f->fh[index], at, bytes, transport_ok, io) :
+                d->fh_read(d->ctx, f->fh[index], at, bytes, transport_ok, io);
+
+    if (d->now_us && *transport_ok)
+        aar_serve_packet_note(f, index, bytes, n, d->now_us(d->ctx) - started);
+    return n;
+}
+
 void aar_serve_files_close_all(struct aar_serve_files *f)
 {
     unsigned i;
@@ -603,6 +648,7 @@ static int32_t serve_open(struct aar_serve_files *f, const struct aar_serve_req 
     }
     f->fh[index] = fh;
     f->fh_write[index] = (req->arg[AAR_A_FILE_OPEN_FLAGS] & AAR_FILE_WRITE) != 0;
+    f->packet[index] = 0;
     fh = 0;
 done:
     if (fh)
@@ -643,8 +689,11 @@ static int32_t serve_read(struct aar_serve_files *f, const struct aar_serve_req 
         return AAR_E_BADF;
     if (left > req->buf_len || (left && !req->buf))
         return AAR_E_INVAL;
+    /* DOS reads into the request buffer: the platform keeps it borrowed until
+     * the completion (spec 9.6), and the packet's reply always comes before
+     * that. */
     while (left) {
-        uint32_t chunk = left > AAR_SERVE_IO_CHUNK ? AAR_SERVE_IO_CHUNK : left;
+        uint32_t chunk = aar_serve_packet_size(f, index, left);
         int transport_ok = 0;
         int32_t io = 0;
         int32_t n;
@@ -655,8 +704,8 @@ static int32_t serve_read(struct aar_serve_files *f, const struct aar_serve_req 
         }
         if (d->user_break(d->ctx))
             break;
-        n = d->fh_read(d->ctx, f->fh[index], f->io, chunk, &transport_ok, &io);
-        if (!transport_ok) {
+        n = file_packet(f, index, 0, req->buf + got, chunk, &transport_ok, &io);
+        if (!transport_ok || (n > 0 && (uint32_t)n > chunk)) {
             err = AAR_E_IO;
             break;
         }
@@ -666,7 +715,6 @@ static int32_t serve_read(struct aar_serve_files *f, const struct aar_serve_req 
         }
         if (n == 0)
             break;
-        memcpy(req->buf + got, f->io, (uint32_t)n);
         got += (uint32_t)n;
         left -= (uint32_t)n;
         if ((uint32_t)n < chunk)
@@ -690,7 +738,7 @@ static int32_t serve_write(struct aar_serve_files *f, const struct aar_serve_req
     if (left > req->buf_len || (left && !req->buf))
         return AAR_E_INVAL;
     while (left) {
-        uint32_t chunk = left > AAR_SERVE_IO_CHUNK ? AAR_SERVE_IO_CHUNK : left;
+        uint32_t chunk = aar_serve_packet_size(f, index, left);
         int transport_ok = 0;
         int32_t io = 0;
         int32_t n;
@@ -699,10 +747,8 @@ static int32_t serve_write(struct aar_serve_files *f, const struct aar_serve_req
             err = AAR_E_IO;
             break;
         }
-        memcpy(f->io, req->buf + put, chunk);
-        n = d->fh_write(d->ctx, f->fh[index], f->io, chunk, &transport_ok,
-                        &io);
-        if (!transport_ok) {
+        n = file_packet(f, index, 1, req->buf + put, chunk, &transport_ok, &io);
+        if (!transport_ok || (n > 0 && (uint32_t)n > chunk)) {
             err = AAR_E_IO;
             break;
         }

@@ -1195,11 +1195,20 @@ static void test_async_file_read_keeps_serving_and_reports_a_short_chunk(void)
     CHECK(!next_comp(&c) && hx_open_files_now == 1);
 
     CHECK(wait_comp(&c, 8) && c.id == 41 && c.result == AAR_OK);
-    /* Both replies themselves woke the loop, not the 20 ms input timer. */
-    CHECK(hx_now == started + 2u * hx_vol_delay_us && hx_packets_by[5] == reads + 2u);
+    /* One packet straight into the request buffer, and its reply itself woke
+     * the loop, not the 20 ms input timer. */
+    CHECK(hx_now == started + hx_vol_delay_us && hx_packets_by[5] == reads + 1u);
     CHECK(c.out[AAR_R_FILE_COUNT] == sizeof(data) && memcmp(dst, data, sizeof(data)) == 0);
     CHECK(dst[sizeof(data)] == 0xEE && !next_comp(&c));
     finish();
+}
+
+/* A volume whose packets take AAR_SERVE_PACKET_US each: the descriptor in
+ * slot `fd` keeps packets of AAR_SERVE_PACKET_MIN bytes. */
+static void slow_volume(uint32_t fd)
+{
+    S->core.files.packet[fd - AAR_FD_BASE] = AAR_SERVE_PACKET_MIN;
+    hx_vol_delay_us = AAR_SERVE_PACKET_US;
 }
 
 static void test_async_file_write_keeps_serving_and_reports_a_partial_error(void)
@@ -1224,7 +1233,7 @@ static void test_async_file_write_keeps_serving_and_reports_a_partial_error(void
     src = (uint8_t *)(uintptr_t)buf(0x2000);
     memset(src, 'w', AAR_SERVE_IO_CHUNK);
     memset(src + AAR_SERVE_IO_CHUNK, 'x', len - AAR_SERVE_IO_CHUNK);
-    hx_vol_delay_us = 5000;
+    slow_volume(3);
     writes = hx_packets_by[6];
     waits = hx_waits;
     started = hx_now;
@@ -1242,7 +1251,7 @@ static void test_async_file_write_keeps_serving_and_reports_a_partial_error(void
         CHECK(!next_comp(&c));
     }
     hx_vol_full = 1;
-    CHECK(wait_comp(&c, 8) && c.id == 41 && c.result == AAR_E_NOSPC);
+    CHECK(wait_comp(&c, 40) && c.id == 41 && c.result == AAR_E_NOSPC);
     CHECK(c.out[AAR_R_FILE_COUNT] == 2u * AAR_SERVE_IO_CHUNK);
     CHECK(hx_nodes[node].size == 2u * AAR_SERVE_IO_CHUNK &&
           memcmp(hx_nodes[node].data, src, 2u * AAR_SERVE_IO_CHUNK) == 0);
@@ -1264,6 +1273,7 @@ static void test_async_file_write_stops_after_the_packet_already_sent(void)
           c.result == AAR_OK);
     node = hx_node_find(1, "out");
     memset((uint8_t *)(uintptr_t)buf(0x2000), 'w', len);
+    S->core.files.packet[0] = AAR_SERVE_PACKET_MIN; /* the first packet is 8 KiB */
     hx_vol_delay_us = 5000;
     writes = hx_packets_by[6];
     CHECK(post_async_file(AAR_OP_FILE_WRITE, 41, 3, 0x2000, len) == AAR_OK);
@@ -1273,8 +1283,7 @@ static void test_async_file_write_stops_after_the_packet_already_sent(void)
     CHECK(tick() == AAR_SERVE_CONTINUE);
     CHECK(!next_comp(&c) && event_seen(AAR_EV_STOP, 0));
     CHECK(hx_nodes[node].size == 0 && hx_open_files_now == 1);
-    /* The app is now terminal; the in-flight write owns the staged bytes. */
-    buf(0x2000)[0] = 'x';
+    /* The write already sent completes; no packet follows it. */
     CHECK(wait_comp(&c, 12) && c.id == 41 && c.result == AAR_E_IO);
     CHECK(c.out[AAR_R_FILE_COUNT] == AAR_SERVE_IO_CHUNK);
     CHECK(hx_nodes[node].size == AAR_SERVE_IO_CHUNK && hx_packets_by[6] == writes + 1u);
@@ -1283,12 +1292,14 @@ static void test_async_file_write_stops_after_the_packet_already_sent(void)
     finish();
 }
 
-static void test_async_file_read_never_copies_after_claim_loss(void)
+/* The read packet already sent may fill the borrowed request buffer, but a
+ * lost claim gets no completion and no further packet, and the handle is
+ * ended only after the packet's reply. */
+static void test_async_file_read_completes_nothing_after_claim_loss(void)
 {
     struct comp c;
     unsigned long reads;
     uint64_t ready;
-    unsigned i;
 
     setup("async_file_read_lost");
     make_serve();
@@ -1302,16 +1313,12 @@ static void test_async_file_read_never_copies_after_claim_loss(void)
     CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
     CHECK(hx_now < ready && hx_packets_by[5] == reads + 1u);
     revoke_notice_cb(NULL);
-    for (i = 0; i < 5; i++)
-        buf(0x2000)[i] = 0xEE;
     CHECK(aar_serve_step(S, 0) == AAR_SERVE_LOST);
     CHECK(hx_now < ready && hx_open_files_now == 1);
     hx_vol_delay_us = 200; /* ACTION_END cannot overtake the delayed read. */
     aar_serve_destroy(S);
     S = NULL;
     CHECK(hx_now >= ready + hx_vol_delay_us && hx_open_files_now == 0);
-    for (i = 0; i < 5; i++)
-        CHECK(buf(0x2000)[i] == 0xEE);
     CHECK(!next_comp(&c) && hx_packets_by[5] == reads + 1u);
     finish();
 }
@@ -2817,7 +2824,7 @@ static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
 {
     struct comp c;
     static char big[24576];
-    unsigned long before;
+    unsigned long before, packets;
 
     setup("timer_ops");
     data_dir();
@@ -2827,9 +2834,12 @@ static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
     put_str(0x100, "big");
     CHECK(call(AAR_OP_FILE_OPEN, 3, 3, AAR_FILE_READ, 0, 0, 0x100, 4, &c));
     CHECK(c.result == AAR_OK);
+    slow_volume(3); /* three 8 KiB packets */
     before = hx_timer_aborts;
+    packets = hx_packets_by[5];
     CHECK(call(AAR_OP_FILE_READ, 4, 3, sizeof(big), 0, 0, 0x2000, sizeof(big), &c));
     CHECK(c.result == AAR_OK && c.out[AAR_R_FILE_COUNT] == sizeof(big));
+    CHECK(hx_packets_by[5] - packets == 3u);
     printf("  timer aborts for 3 packets: %lu\n", hx_timer_aborts - before);
     CHECK(hx_timer_aborts - before <= 3);
     finish();
@@ -5348,7 +5358,7 @@ static const struct {
     T(test_async_file_read_keeps_serving_and_reports_a_short_chunk),
     T(test_async_file_write_keeps_serving_and_reports_a_partial_error),
     T(test_async_file_write_stops_after_the_packet_already_sent),
-    T(test_async_file_read_never_copies_after_claim_loss),
+    T(test_async_file_read_completes_nothing_after_claim_loss),
     T(test_files_stay_under_the_root),
     T(test_files_absolute_paths_with_abs_through_two_directories),
     T(test_files_list_a_directory),
