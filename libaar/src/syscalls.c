@@ -13,6 +13,22 @@
  * and fclose work over aar_file_*. _isatty reports 0 everywhere, so stdio
  * buffers fully and exit flushes it.
  *
+ * Paths and the working directory. Every function here that takes a path
+ * resolves it first (resolve): a path with a volume or assign prefix (a ':'
+ * in its first component) goes to the client unchanged, a leading '/' starts
+ * at the client's root, and any other path starts at the working directory.
+ * "." and ".." are folded as text; a ".." above the root stays in the path,
+ * so the client refuses it, and one above a volume prefix stops there. A
+ * working directory on a volume is first read as AmigaDOS reads it, with an
+ * empty component as the parent. The root itself is passed as ".". A result
+ * longer than AAR_PATH_MAX is ENAMETOOLONG. `chdir` checks with
+ * aar_file_stat that the resolved path is a directory and keeps that exact
+ * path, and `getcwd` gives "/", "/a/b" or the volume path as chdir kept it.
+ * The aar_file_* calls themselves do not know the working directory.
+ * `opendir`, `readdir`, `rewinddir` and `closedir` are aar_file_list_*;
+ * <sys/dirent.h> comes from libaar/posix. A list close that answers
+ * AAR_E_BUSY keeps the stream and its list id.
+ *
  * Files and directories. `_unlink` is aar_file_delete and removes a file or an
  * empty directory, which is what `remove` needs. `rename` and `_rename` are
  * aar_file_rename with AAR_RENAME_REPLACE, so an existing target is replaced
@@ -22,13 +38,30 @@
  * are aar_dir_create, aar_file_delete, aar_file_truncate, aar_file_set_protect
  * and aar_file_set_date. `chmod` maps the owner bits of the mode onto the
  * AmigaDOS bits (see mode_to_protect) and keeps the archive, pure, script and
- * hold bits; `_stat` maps them back. `_fstat` knows only the descriptor: it
- * gives the size from the descriptor, a regular-file mode with the default
- * permission bits and the date 0, whatever the path names by then.
+ * hold bits; `_stat` and `lstat` map them back. `_open` keeps the resolved
+ * path of each descriptor (struct fd_file). `_fstat` gives the size from the
+ * descriptor and the mode, permission bits and date from aar_file_stat of
+ * that path, which names another file after a rename; when that stat fails,
+ * a regular file, 0644 and the date 0. AmigaDOS dates a written file when it
+ * is closed, so a date set while the file is open is kept as the pending
+ * date of every descriptor open on that path: `futimes` and `futimens` set
+ * it, and so do `utime`, `utimes` and `utimensat` once the client accepted
+ * the date while a descriptor has the path open for writing. `_fstat`
+ * reports a pending date, and the `_close` that leaves no descriptor open
+ * for writing on the path sets it with aar_file_set_date after the file is
+ * closed.
  *
  * Time. `_gettimeofday` (and so `time`) is aar_time_unix_us. `_times` (and so
  * `clock`) counts aar_time_us from the start of the program, in
- * CLOCKS_PER_SEC ticks, all of it as user time.
+ * CLOCKS_PER_SEC ticks, all of it as user time. `clock_gettime` reads
+ * CLOCK_REALTIME from aar_time_unix_us and CLOCK_MONOTONIC from aar_time_us;
+ * both have a resolution of 1 microsecond. The sleeps (nanosleep and the
+ * rest) are in threads.c, because they run the app's other threads.
+ *
+ * sysconf. This file defines `__wrap_sysconf`, and the link passes
+ * -Wl,--wrap=sysconf: newlib's malloc asks sysconf for the page size, which
+ * would pull newlib's A32 sysconf.o, which knows nothing else. The wrapper
+ * answers the page size, the clock tick and the number of processors, 1.
  *
  * Environment. `getenv`, `_getenv_r`, `setenv`, `unsetenv` and `putenv` use a
  * private table. A name is read from the host with aar_env_get the first time
@@ -43,7 +76,7 @@
  * reference to the wrappers and keeps newlib's members out.
  *
  * Not provided, and so a link error when used: _link (so `link`), fchmod,
- * futimes, symlink, readlink, fsync. The table has no such calls.
+ * symlink, readlink, fsync, fchdir. The table has no such calls.
  *
  * Sockets. With AAR_GROUP_NET the runtime picks socket ids from the id space
  * of its open files, so a socket is a descriptor: `_read`, `_write`, `_close`,
@@ -59,6 +92,7 @@
 #define _DEFAULT_SOURCE 1
 #include "aar_internal.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -131,6 +165,200 @@ static int fail_net(int rc)
 {
     errno = aar_net_errno(rc);
     return -1;
+}
+
+/* ---- The working directory ---------------------------------------------- */
+
+/* The working directory: "" is the client's root, "a/b" a folded directory
+ * under it, and a path with a volume or assign prefix ("VOL:", "VOL:a/b") is
+ * kept exactly as chdir sent it to the client. It belongs to the process, as
+ * in POSIX, and nothing in this section switches threads. */
+static char cwd[AAR_PATH_MAX + 1];
+
+/* The length of the volume or assign prefix of path: up to and including a
+ * ':' in its first component. 0 for a path without one. */
+static size_t volume_prefix(const char *path)
+{
+    size_t i;
+
+    for (i = 0; path[i] && path[i] != '/'; i++)
+        if (path[i] == ':')
+            return i + 1;
+    return 0;
+}
+
+/* Folds the components of rel onto the len bytes of out, whose first keep
+ * bytes are a volume prefix. Empty components and "." are dropped, and ".."
+ * removes the last component. ".." with no component left stops at a volume
+ * prefix and otherwise stays in the result, where the client refuses it.
+ * Returns the new length, or (size_t)-1 when the result would not fit in
+ * AAR_PATH_MAX bytes. */
+static size_t fold(char *out, size_t len, size_t keep, const char *rel)
+{
+    while (*rel) {
+        size_t n = 0;
+        int add;
+
+        while (rel[n] && rel[n] != '/')
+            n++;
+        add = n != 0 && !(n == 1 && rel[0] == '.');
+        if (n == 2 && rel[0] == '.' && rel[1] == '.') {
+            size_t start = len;
+
+            while (start > keep && out[start - 1] != '/')
+                start--;
+            if (start < len && (keep || !(len - start == 2 && out[start] == '.' &&
+                                          out[start + 1] == '.'))) {
+                len = start > keep ? start - 1 : start;
+                add = 0;
+            } else if (keep) {
+                add = 0;
+            }
+        }
+        if (add) {
+            if (len + (len > keep) + n > AAR_PATH_MAX)
+                return (size_t)-1;
+            if (len > keep)
+                out[len++] = '/';
+            memcpy(out + len, rel, n);
+            len += n;
+        }
+        rel += n;
+        if (*rel == '/')
+            rel++;
+    }
+    out[len] = 0;
+    return len;
+}
+
+/* Copies a volume path to out as AmigaDOS reads it, with the parent markers
+ * resolved: after the keep bytes of the prefix, a '/' that starts a
+ * component (a leading one, or the second of two) is the parent, which stops
+ * at the volume, and a '/' after a name only separates. Any name, "." and
+ * ".." too, is a name. Returns the length, never more than strlen(path). */
+static size_t amiga_fold(char *out, const char *path, size_t keep)
+{
+    const char *p = path + keep;
+    size_t len = keep;
+
+    memcpy(out, path, keep);
+    while (*p) {
+        if (*p == '/') {
+            while (len > keep && out[len - 1] != '/')
+                len--;
+            if (len > keep)
+                len--;
+            p++;
+            continue;
+        }
+        if (len > keep)
+            out[len++] = '/';
+        while (*p && *p != '/')
+            out[len++] = *p++;
+        if (*p == '/')
+            p++;
+    }
+    out[len] = 0;
+    return len;
+}
+
+/* The path that the aar_file_* calls get for path: a path with a volume or
+ * assign prefix unchanged, a path with a leading '/' from the client's root,
+ * any other from the working directory, folded. A working directory on a
+ * volume is read as AmigaDOS reads it (amiga_fold) before the relative path
+ * folds onto it. The root itself is ".". Returns 0, or -1 with errno set. */
+static int resolve(const char *path, char out[AAR_PATH_MAX + 1])
+{
+    size_t len = 0;
+    size_t keep = 0;
+
+    if (!path) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (!path[0]) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (volume_prefix(path)) {
+        len = strlen(path);
+        if (len > AAR_PATH_MAX) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(out, path, len + 1);
+        return 0;
+    }
+    if (path[0] != '/') {
+        keep = volume_prefix(cwd);
+        if (keep) {
+            len = amiga_fold(out, cwd, keep);
+        } else {
+            len = strlen(cwd);
+            memcpy(out, cwd, len);
+        }
+    }
+    len = fold(out, len, keep, path);
+    if (len == (size_t)-1) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (len == 0)
+        memcpy(out, ".", 2);
+    return 0;
+}
+
+/* The new working directory is checked and kept as the exact path that the
+ * other calls would send for path, so chdir and stat agree on what it
+ * names. */
+int chdir(const char *path)
+{
+    char full[AAR_PATH_MAX + 1];
+    aar_stat as;
+    int rc;
+
+    if (resolve(path, full) != 0)
+        return -1;
+    rc = aar_file_stat(full, &as);
+    if (rc != AAR_OK)
+        return fail(rc);
+    if (as.mode != AAR_MODE_DIR) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    if (strcmp(full, ".") == 0)
+        cwd[0] = 0;
+    else
+        memcpy(cwd, full, strlen(full) + 1);
+    return 0;
+}
+
+/* "/" for the root, "/a/b" under it, "VOL:a/b" on a volume: chdir and the
+ * other calls resolve each of them back to the same directory. A NULL buf
+ * asks for a malloc'd copy, of size bytes or, with size 0, as long as
+ * needed. */
+char *getcwd(char *buf, size_t size)
+{
+    const char *lead = volume_prefix(cwd) ? "" : "/";
+    size_t need = strlen(lead) + strlen(cwd) + 1;
+
+    if (buf && size == 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (!buf && size == 0)
+        size = need;
+    if (size < need) {
+        errno = ERANGE;
+        return NULL;
+    }
+    if (!buf && !(buf = malloc(size))) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    memcpy(buf, lead, strlen(lead));
+    memcpy(buf + strlen(lead), cwd, strlen(cwd) + 1);
+    return buf;
 }
 
 /* ---- Sockets among the descriptors -------------------------------------- */
@@ -316,39 +544,89 @@ static int is_console(int fd)
     return fd >= 0 && fd < AAR_FD_BASE;
 }
 
-/* Descriptors opened with O_APPEND. Every write on them seeks to the end
- * first, so another writer extending the file, or an lseek, cannot make a
- * write land before the end. File ids are small integers; an append open
- * that returns an id this map cannot hold fails with EMFILE. */
-#define APPEND_FD_LIMIT 256
-static uint32_t append_fds[APPEND_FD_LIMIT / 32];
+/* What _open remembers about a file descriptor. The table has no fstat and
+ * no call that dates an open file, so the path the file was opened with
+ * stands in for the file: fstat asks the client about it, and the close
+ * applies a pending date to it. The records of the open files form a list,
+ * and _open allocates its record before the file is opened, so that no
+ * allocation can fail after the client has created or truncated a file. */
+struct fd_file {
+    struct fd_file *next;
+    int fd;
+    int64_t mtime;   /* the pending date, Unix seconds */
+    uint8_t pending; /* a close sets mtime on path */
+    uint8_t writes;  /* opened for writing */
+    uint8_t append;  /* O_APPEND: every write seeks to the end first, so
+                      * another writer extending the file, or an lseek,
+                      * cannot make a write land before the end */
+    char path[];     /* the resolved path */
+};
 
-static int fd_appends(int fd)
+static struct fd_file *fd_files;
+
+static struct fd_file *fd_file(int fd)
 {
-    return fd >= 0 && fd < APPEND_FD_LIMIT &&
-           (append_fds[fd / 32] & (1u << (fd % 32))) != 0;
+    struct fd_file *file;
+
+    for (file = fd_files; file; file = file->next)
+        if (file->fd == fd)
+            return file;
+    return NULL;
 }
 
-static void fd_set_append(int fd, int on)
+/* Takes the record of fd out of the list and returns it, or NULL. */
+static struct fd_file *fd_file_unlink(int fd)
 {
-    if (fd < 0 || fd >= APPEND_FD_LIMIT)
-        return;
-    if (on)
-        append_fds[fd / 32] |= 1u << (fd % 32);
-    else
-        append_fds[fd / 32] &= ~(1u << (fd % 32));
+    struct fd_file **link;
+
+    for (link = &fd_files; *link; link = &(*link)->next) {
+        if ((*link)->fd == fd) {
+            struct fd_file *file = *link;
+
+            *link = file->next;
+            return file;
+        }
+    }
+    return NULL;
+}
+
+/* The pending date is one per path: every open record of the path carries
+ * the latest one, so whichever descriptor closes last applies it. */
+static void path_set_pending(const char *path, int64_t mtime)
+{
+    struct fd_file *file;
+
+    for (file = fd_files; file; file = file->next) {
+        if (strcmp(file->path, path) == 0) {
+            file->mtime = mtime;
+            file->pending = 1;
+        }
+    }
+}
+
+/* An open record of path, one opened for writing if writes. */
+static struct fd_file *path_open(const char *path, int writes)
+{
+    struct fd_file *file;
+
+    for (file = fd_files; file; file = file->next)
+        if ((!writes || file->writes) && strcmp(file->path, path) == 0)
+            return file;
+    return NULL;
 }
 
 int _open(const char *path, int flags, ...)
 {
+    char full[AAR_PATH_MAX + 1];
     int access = flags & O_ACCMODE;
+    struct fd_file *file;
+    struct fd_file *other;
     uint32_t aflags;
+    size_t n;
     int fd;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     if (access == O_RDONLY)
         aflags = AAR_FILE_READ;
     else if (access == O_WRONLY)
@@ -373,26 +651,42 @@ int _open(const char *path, int flags, ...)
     if ((flags & O_TRUNC) != 0)
         aflags |= AAR_FILE_TRUNCATE;
 
-    fd = aar_file_open(path, aflags);
-    if (fd < 0)
-        return fail(fd);
-    fd_set_append(fd, 0);
-    if ((flags & O_APPEND) != 0) {
-        int64_t pos = 0;
-        int rc;
+    n = strlen(full) + 1;
+    file = malloc(sizeof *file + n);
+    if (!file) {
+        errno = ENOMEM;
+        return -1;
+    }
+    memset(file, 0, sizeof *file);
+    memcpy(file->path, full, n);
+    file->writes = (aflags & AAR_FILE_WRITE) != 0;
+    file->append = (flags & O_APPEND) != 0;
 
-        if (fd >= APPEND_FD_LIMIT) {
-            (void)aar_file_close(fd);
-            errno = EMFILE;
-            return -1;
-        }
-        rc = aar_file_seek(fd, 0, AAR_SEEK_END, &pos);
+    fd = aar_file_open(full, aflags);
+    if (fd < 0) {
+        free(file);
+        return fail(fd);
+    }
+    if (file->append) {
+        int64_t pos = 0;
+        int rc = aar_file_seek(fd, 0, AAR_SEEK_END, &pos);
+
         if (rc != AAR_OK) {
             (void)aar_file_close(fd);
+            free(file);
             return fail(rc);
         }
-        fd_set_append(fd, 1);
     }
+    /* A record left by an id whose close failed is stale now. */
+    free(fd_file_unlink(fd));
+    file->fd = fd;
+    other = path_open(full, 0);
+    if (other && other->pending) {
+        file->mtime = other->mtime;
+        file->pending = 1;
+    }
+    file->next = fd_files;
+    fd_files = file;
     return fd;
 }
 
@@ -411,14 +705,32 @@ int _close(int fd)
         return rc == AAR_OK ? 0 : fail_net(rc);
     }
     rc = aar_file_close(fd);
-    if (rc == AAR_OK)
-        fd_set_append(fd, 0);
+    if (rc != AAR_E_BUSY) {
+        struct fd_file *file = fd_file_unlink(fd);
+
+        /* The client dates a written file when it closes it, so a date set
+         * while the file was open is set again now, unless another
+         * descriptor still has the file open for writing: that one carries
+         * the same date and sets it at its own close. The data is on disk
+         * whatever the date answers, so its failure is not the close's. */
+        if (rc == AAR_OK && file && file->pending &&
+            !path_open(file->path, 1)) {
+            struct fd_file *other;
+
+            (void)aar_file_set_date(file->path, file->mtime);
+            for (other = fd_files; other; other = other->next)
+                if (strcmp(other->path, file->path) == 0)
+                    other->pending = 0;
+        }
+        free(file);
+    }
     return rc == AAR_OK ? 0 : fail(rc);
 }
 
 ssize_t _write(int fd, const void *buf, size_t count)
 {
     const uint8_t *bytes = (const uint8_t *)buf;
+    struct fd_file *file;
     size_t done = 0;
 
     if (fd < 0 || (fd < AAR_FD_BASE && fd != 1 && fd != 2)) {
@@ -444,7 +756,8 @@ ssize_t _write(int fd, const void *buf, size_t count)
         }
         return (ssize_t)sent;
     }
-    if (count != 0 && fd_appends(fd)) {
+    file = count != 0 ? fd_file(fd) : NULL;
+    if (file && file->append) {
         int64_t pos = 0;
         int rc = aar_file_seek(fd, 0, AAR_SEEK_END, &pos);
 
@@ -585,11 +898,15 @@ static void fill_stat(struct stat *st, const aar_stat *as)
 }
 
 /* The table has no fstat: the size is found by seeking, then the position is
- * put back. The descriptor carries no other data, so the mode is always a
- * regular file with default permission bits and the date is 0; the real
- * permission bits and the date are those of a stat of the path. */
+ * put back. The mode, the permission bits and the date come from a stat of
+ * the path the descriptor was opened with, which may name another file by
+ * now; when that stat fails, or the file was not opened by _open, they are a
+ * regular file, 0644 and 0. A date that futimes, futimens or utime set while
+ * the file is open is reported in place of the client's. */
 int _fstat(int fd, struct stat *st)
 {
+    struct fd_file *file;
+    aar_stat as;
     int64_t pos = 0;
     int64_t end = 0;
     int rc;
@@ -617,20 +934,24 @@ int _fstat(int fd, struct stat *st)
     }
     st->st_mode = S_IFREG | 0644;
     st->st_blksize = 4096;
+    file = fd_file(fd);
+    if (file && aar_file_stat(file->path, &as) == AAR_OK)
+        fill_stat(st, &as);
+    if (file && file->pending)
+        st->st_mtime = (time_t)file->mtime;
     st->st_size = (off_t)end;
     return 0;
 }
 
 int _stat(const char *path, struct stat *st)
 {
+    char full[AAR_PATH_MAX + 1];
     aar_stat as;
     int rc;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
-    rc = aar_file_stat(path, &as);
+    rc = aar_file_stat(full, &as);
     if (rc != AAR_OK)
         return fail(rc);
     /* off_t is 32 bits on A32: a size it cannot hold is an error, not a
@@ -643,6 +964,12 @@ int _stat(const char *path, struct stat *st)
     fill_stat(st, &as);
     st->st_size = (off_t)as.size;
     return 0;
+}
+
+/* The table has no links, so every path names the object itself. */
+int lstat(const char *path, struct stat *st)
+{
+    return _stat(path, st);
 }
 
 /* ---- Changing files and directories ------------------------------------- */
@@ -660,34 +987,32 @@ static int fail_delete(int rc)
 
 int _unlink(const char *path)
 {
+    char full[AAR_PATH_MAX + 1];
     int rc;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
-    rc = aar_file_delete(path);
+    rc = aar_file_delete(full);
     return rc == AAR_OK ? 0 : fail_delete(rc);
 }
 
 int rmdir(const char *path)
 {
+    char full[AAR_PATH_MAX + 1];
     aar_stat as;
     int rc;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     /* file_delete removes a file as well, and rmdir on a file must not. */
-    rc = aar_file_stat(path, &as);
+    rc = aar_file_stat(full, &as);
     if (rc != AAR_OK)
         return fail(rc);
     if (as.mode != AAR_MODE_DIR) {
         errno = ENOTDIR;
         return -1;
     }
-    rc = aar_file_delete(path);
+    rc = aar_file_delete(full);
     return rc == AAR_OK ? 0 : fail_delete(rc);
 }
 
@@ -695,21 +1020,21 @@ int rmdir(const char *path)
  * directly, because its link and unlink fallback cannot replace a target. */
 int _rename(const char *from, const char *to)
 {
+    char full_from[AAR_PATH_MAX + 1];
+    char full_to[AAR_PATH_MAX + 1];
     int rc;
 
-    if (!from || !to) {
-        errno = EFAULT;
+    if (resolve(from, full_from) != 0 || resolve(to, full_to) != 0)
         return -1;
-    }
-    if (strcmp(from, to) == 0) {
+    if (strcmp(full_from, full_to) == 0) {
         /* A rename onto itself does nothing. The client does that for any two names of one
-         * object (spec 7.1); this shortcut for equal strings saves the call and the delete. */
+         * object (spec 7.1); this shortcut for equal paths saves the call and the delete. */
         aar_stat as;
 
-        rc = aar_file_stat(from, &as);
+        rc = aar_file_stat(full_from, &as);
         return rc == AAR_OK ? 0 : fail(rc);
     }
-    rc = aar_file_rename(from, to, AAR_RENAME_REPLACE);
+    rc = aar_file_rename(full_from, full_to, AAR_RENAME_REPLACE);
     return rc == AAR_OK ? 0 : fail_delete(rc);
 }
 
@@ -720,14 +1045,13 @@ int rename(const char *from, const char *to)
 
 int _mkdir(const char *path, mode_t mode)
 {
+    char full[AAR_PATH_MAX + 1];
     int rc;
 
     (void)mode;
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
-    rc = aar_dir_create(path);
+    rc = aar_dir_create(full);
     return rc == AAR_OK ? 0 : fail(rc);
 }
 
@@ -750,18 +1074,17 @@ int ftruncate(int fd, off_t length)
 
 int truncate(const char *path, off_t length)
 {
+    char full[AAR_PATH_MAX + 1];
     int fd;
     int rc;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     if (length < 0) {
         errno = EINVAL;
         return -1;
     }
-    fd = aar_file_open(path, AAR_FILE_WRITE);
+    fd = aar_file_open(full, AAR_FILE_WRITE);
     if (fd < 0)
         return fail(fd);
     rc = aar_file_truncate(fd, (uint64_t)length);
@@ -772,19 +1095,18 @@ int truncate(const char *path, off_t length)
 
 int chmod(const char *path, mode_t mode)
 {
+    char full[AAR_PATH_MAX + 1];
     aar_stat as;
     int rc;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     /* The permission bits are replaced; the archive, pure, script and hold
      * bits stay as they are, so the current ones are read first. */
-    rc = aar_file_stat(path, &as);
+    rc = aar_file_stat(full, &as);
     if (rc != AAR_OK)
         return fail(rc);
-    rc = aar_file_set_protect(path, (as.protect & ~(uint32_t)PROT_PERM_MASK & 0xffu) |
+    rc = aar_file_set_protect(full, (as.protect & ~(uint32_t)PROT_PERM_MASK & 0xffu) |
                                     mode_to_protect(mode));
     return rc == AAR_OK ? 0 : fail(rc);
 }
@@ -803,40 +1125,281 @@ static int unix_now(int64_t *seconds)
     return AAR_OK;
 }
 
+/* Sets the date of a resolved path. The client dates a written file again
+ * when it closes it, so while _open has the path open for writing the date
+ * also becomes the pending date of the path's descriptors, and the last
+ * close sets it once more. While such a descriptor is open, a client that
+ * refuses the date because the file is in use (AAR_E_BUSY) does not make
+ * this fail. A date the client refuses otherwise changes nothing. */
+static int set_path_date(const char *full, int64_t mtime)
+{
+    int writer = path_open(full, 1) != NULL;
+    int rc = aar_file_set_date(full, mtime);
+
+    if (rc != AAR_OK && !(rc == AAR_E_BUSY && writer))
+        return fail(rc);
+    if (writer)
+        path_set_pending(full, mtime);
+    return 0;
+}
+
+/* The modification time that a timespec pair asks for, as futimens and
+ * utimensat take it: 1 with *mtime set, 0 for UTIME_OMIT, or -1 with errno.
+ * NULL and UTIME_NOW are now. The access time is checked and then ignored. */
+static int timespec_mtime(const struct timespec ts[2], int64_t *mtime)
+{
+    int i;
+    int rc;
+
+    for (i = 0; ts && i < 2; i++) {
+        if (ts[i].tv_nsec != UTIME_NOW && ts[i].tv_nsec != UTIME_OMIT &&
+            (ts[i].tv_nsec < 0 || ts[i].tv_nsec >= 1000000000L)) {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+    if (ts && ts[1].tv_nsec == UTIME_OMIT)
+        return 0;
+    if (ts && ts[1].tv_nsec != UTIME_NOW) {
+        *mtime = (int64_t)ts[1].tv_sec;
+        return 1;
+    }
+    rc = unix_now(mtime);
+    return rc == AAR_OK ? 1 : fail(rc);
+}
+
 int utime(const char *path, const struct utimbuf *times)
 {
+    char full[AAR_PATH_MAX + 1];
     int64_t mtime = 0;
     int rc = AAR_OK;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     if (times)
         mtime = (int64_t)times->modtime;
     else
         rc = unix_now(&mtime);
-    if (rc == AAR_OK)
-        rc = aar_file_set_date(path, mtime);
-    return rc == AAR_OK ? 0 : fail(rc);
+    return rc == AAR_OK ? set_path_date(full, mtime) : fail(rc);
 }
 
 /* Only the modification time (tv[1]) is kept: the table has no access time. */
 int utimes(const char *path, const struct timeval tv[2])
 {
+    char full[AAR_PATH_MAX + 1];
     int64_t mtime = 0;
     int rc = AAR_OK;
 
-    if (!path) {
-        errno = EFAULT;
+    if (resolve(path, full) != 0)
         return -1;
-    }
     if (tv)
         mtime = (int64_t)tv[1].tv_sec;
     else
         rc = unix_now(&mtime);
+    return rc == AAR_OK ? set_path_date(full, mtime) : fail(rc);
+}
+
+/* There are no directory descriptors: dirfd must be AT_FDCWD unless the path
+ * is absolute. There are no links either, so AT_SYMLINK_NOFOLLOW changes
+ * nothing. */
+int utimensat(int dirfd, const char *path, const struct timespec ts[2], int flags)
+{
+    char full[AAR_PATH_MAX + 1];
+    int64_t mtime = 0;
+    aar_stat as;
+    int want;
+    int rc;
+
+    if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (path && dirfd != AT_FDCWD && path[0] != '/' && !volume_prefix(path)) {
+        errno = EBADF;
+        return -1;
+    }
+    if (resolve(path, full) != 0)
+        return -1;
+    want = timespec_mtime(ts, &mtime);
+    if (want < 0)
+        return -1;
+    if (want)
+        return set_path_date(full, mtime);
+    /* Nothing to set; the path must still exist. */
+    rc = aar_file_stat(full, &as);
+    return rc == AAR_OK ? 0 : fail(rc);
+}
+
+/* futimes and futimens record the date as the pending date of every
+ * descriptor open on the path: fstat reports it while one is open, and the
+ * last close of a descriptor open for writing (or, with none, the close of
+ * the descriptor) sets it on the path once the client has closed the file,
+ * after the client's own date of the close. Only descriptors that _open
+ * opened have a path. */
+int futimes(int fd, const struct timeval tv[2])
+{
+    struct fd_file *file = fd_file(fd);
+    int64_t mtime = 0;
+    int rc;
+
+    if (!file) {
+        errno = EBADF;
+        return -1;
+    }
+    if (tv && (tv[1].tv_usec < 0 || tv[1].tv_usec >= 1000000)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (tv) {
+        mtime = (int64_t)tv[1].tv_sec;
+    } else {
+        rc = unix_now(&mtime);
+        if (rc != AAR_OK)
+            return fail(rc);
+    }
+    path_set_pending(file->path, mtime);
+    return 0;
+}
+
+int futimens(int fd, const struct timespec ts[2])
+{
+    struct fd_file *file = fd_file(fd);
+    int64_t mtime = 0;
+    int want;
+
+    if (!file) {
+        errno = EBADF;
+        return -1;
+    }
+    want = timespec_mtime(ts, &mtime);
+    if (want <= 0)
+        return want;
+    path_set_pending(file->path, mtime);
+    return 0;
+}
+
+/* ---- Directories -------------------------------------------------------- */
+
+/* A directory stream is a list id of aar_file_list_open and the path it was
+ * opened with, so rewinddir can open the list again. A close that the
+ * runtime answers with AAR_E_BUSY did not happen: the list id stays valid and
+ * borrowed, so the stream keeps it and tries again later. */
+struct aar_dir {
+    int list;                  /* negative: rewinddir could not reopen */
+    int rewind;                /* a rewind waits for the old list to close */
+    ino_t ino;
+    char path[AAR_PATH_MAX + 1];
+    struct dirent entry;
+};
+
+DIR *opendir(const char *path)
+{
+    DIR *dir;
+    aar_stat as;
+    int rc;
+
+    dir = malloc(sizeof *dir);
+    if (!dir) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (resolve(path, dir->path) != 0) {
+        free(dir);
+        return NULL;
+    }
+    rc = aar_file_stat(dir->path, &as);
+    if (rc == AAR_OK && as.mode != AAR_MODE_DIR) {
+        free(dir);
+        errno = ENOTDIR;
+        return NULL;
+    }
     if (rc == AAR_OK)
-        rc = aar_file_set_date(path, mtime);
+        rc = aar_file_list_open(dir->path);
+    if (rc < 0) {
+        free(dir);
+        (void)fail(rc);
+        return NULL;
+    }
+    dir->list = rc;
+    dir->rewind = 0;
+    dir->ino = 0;
+    return dir;
+}
+
+/* Closes the list of the stream and opens it again from the start. While the
+ * runtime answers the close with AAR_E_BUSY, the stream keeps its old list,
+ * notes the rewind and fails with EBUSY. */
+static int dir_reopen(DIR *dir)
+{
+    int rc;
+
+    if (dir->list >= 0) {
+        rc = aar_file_list_close(dir->list);
+        if (rc == AAR_E_BUSY) {
+            dir->rewind = 1;
+            errno = EBUSY;
+            return -1;
+        }
+    }
+    dir->rewind = 0;
+    dir->ino = 0;
+    rc = aar_file_list_open(dir->path);
+    dir->list = rc >= 0 ? rc : -1;
+    return rc >= 0 ? 0 : fail(rc);
+}
+
+/* The client lists the entries of the directory itself, with no "." and
+ * "..". The end of the list leaves errno as it was. A rewind that is still
+ * waiting for its close is finished first. */
+struct dirent *readdir(DIR *dir)
+{
+    aar_dirent de;
+    int rc;
+
+    if (dir && dir->rewind && dir_reopen(dir) != 0)
+        return NULL;
+    if (!dir || dir->list < 0) {
+        errno = EBADF;
+        return NULL;
+    }
+    rc = aar_file_list_next(dir->list, &de);
+    if (rc == AAR_E_NOENT)
+        return NULL;
+    if (rc != AAR_OK) {
+        (void)fail(rc);
+        return NULL;
+    }
+    de.name[sizeof de.name - 1] = 0;
+    memcpy(dir->entry.d_name, de.name, strlen(de.name) + 1);
+    dir->entry.d_type = de.mode == AAR_MODE_DIR ? DT_DIR : DT_REG;
+    if (++dir->ino == 0)
+        dir->ino = 1;
+    dir->entry.d_ino = dir->ino;
+    return &dir->entry;
+}
+
+void rewinddir(DIR *dir)
+{
+    if (dir)
+        (void)dir_reopen(dir);
+}
+
+/* A busy close keeps the stream, so closedir can be called again. */
+int closedir(DIR *dir)
+{
+    int rc = AAR_OK;
+
+    if (!dir) {
+        errno = EBADF;
+        return -1;
+    }
+    if (dir->list >= 0)
+        rc = aar_file_list_close(dir->list);
+    if (rc == AAR_E_BUSY) {
+        errno = EBUSY;
+        return -1;
+    }
+    free(dir);
     return rc == AAR_OK ? 0 : fail(rc);
 }
 
@@ -885,6 +1448,63 @@ clock_t _times(struct tms *buf)
         buf->tms_cstime = 0;
     }
     return ticks;
+}
+
+int clock_gettime(clockid_t clock, struct timespec *ts)
+{
+    if (!ts) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (clock == CLOCK_MONOTONIC) {
+        uint64_t us = aar_time_us();
+
+        ts->tv_sec = (time_t)(us / 1000000u);
+        ts->tv_nsec = (long)(us % 1000000u) * 1000L;
+        return 0;
+    }
+    if (clock == CLOCK_REALTIME) {
+        struct timeval tv;
+
+        if (_gettimeofday(&tv, NULL) != 0)
+            return -1;
+        ts->tv_sec = tv.tv_sec;
+        ts->tv_nsec = (long)tv.tv_usec * 1000L;
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+int clock_getres(clockid_t clock, struct timespec *res)
+{
+    if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (res) {
+        res->tv_sec = 0;
+        res->tv_nsec = 1000;
+    }
+    return 0;
+}
+
+/* ---- sysconf ------------------------------------------------------------ */
+
+long __wrap_sysconf(int name)
+{
+    switch (name) {
+    case _SC_PAGESIZE:
+        return 4096;
+    case _SC_CLK_TCK:
+        return CLOCKS_PER_SEC;
+    case _SC_NPROCESSORS_CONF:
+    case _SC_NPROCESSORS_ONLN:
+        return 1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
 }
 
 /* ---- Environment -------------------------------------------------------- */

@@ -61,12 +61,12 @@ networking.
 | --- | --- |
 | `include/aar/` | App headers (`app.h`, `note.h`, `gl.h`, `ext_zz9000.h`) and platform headers (`transport.h`, `debug.h`) |
 | `client/` | `aar.library`, the Amiga client library: `include/` (the public headers and the generated call headers), `fd/aar_lib.fd`, `src/` (the platform interface and the image probe), `tools/fdgen.py`, `tests/` |
-| `libaar/` | `src/` (the `aar_*` and `gl*` wrappers, the libc glue, the freestanding `mem*` routines, the C++ start-up support), `posix/` (the socket headers of the libc flavor), and per profile `a32/` and `a64/` with `crt0.S`, `aar.ld` and `aar-cxx.ld` (the script for an app that has C++) |
+| `libaar/` | `src/` (the `aar_*` and `gl*` wrappers, the libc glue, the cooperative threads, the freestanding `mem*` routines, the C++ start-up support), `posix/` (the socket and thread headers of the libc flavor), and per profile `a32/` and `a64/` with `crt0.S`, the thread switch, `aar.ld` and `aar-cxx.ld` (the script for an app that has C++) |
 | `loader/` | Portable reference ELF validator and loader; [`aar_load.h`](loader/aar_load.h) is its interface |
 | `mk/aar.mk` | Makefile include for building one app |
 | `cmake/` | `aar.cmake` (`aar_add_executable`), `aar-toolchain-a32.cmake`, `aar-toolchain-a64.cmake`, and an example project |
 | `build_pic_newlib.sh` | Builds the position-independent newlib that apps link against (`AAR_PROFILE=a32` or `a64`) |
-| `build_pic_libstdcxx.sh` | Builds the position-independent C++ runtime (`libstdc++`, `libsupc++`, `libgcc_eh`) into the same sysroot, from the GCC source of the toolchain release |
+| `build_pic_libstdcxx.sh` | Builds the position-independent C++ runtime (`libstdc++`, `libsupc++`, `libgcc_eh`) and its headers into the same sysroot, from the GCC source of the toolchain release, with the posix thread model on libaar's threads |
 | `docker/Dockerfile` | SDK image: Arm GNU Toolchain 15.3.rel2 for both profiles, PIC newlib and PIC C++ runtime for both, make, CMake, Python |
 | `tools/aar-check` | Checks a finished ELF against the load contract |
 | `tools/aar-symbolize`, `tools/aar-profile` | Name the code in an `aar-run` crash report, and print a flat profile from its sample file; see the developer guide, Debugging |
@@ -116,7 +116,7 @@ Other root Makefile targets are separate from `check`:
 | Target | What it runs or builds | Extra requirements |
 |---|---|---|
 | `all` (default) | Templates, examples and conformance payloads | Profile toolchains and PIC sysroots |
-| `check-runtime` | libaar tests, the C++ template, marked conformance payloads and the negative-image corpus under qemu | qemu-user and Linux cross GCC per profile; missing tools skip that profile |
+| `check-runtime` | libaar tests (the libc glue, the threads, the freestanding flavor), the C++ template and thread tests, marked conformance payloads and the negative-image corpus under qemu | qemu-user and Linux cross GCC per profile; missing tools skip that profile |
 | `check-abi-host` | Host header layouts and transport model, including 32-bit and C++ | GCC, G++, multilib |
 | `check-loader-host` | Reference loader placement, corpora and mutation tests, including 32-bit and sanitizers | Host GCC and Python 3; optional compiler features are probed |
 | `check-conf-payloads` | Build and check only the conformance payloads | Profile toolchains and PIC sysroots |
@@ -140,6 +140,12 @@ include $(AAR_SDK)/mk/aar.mk
 A C++ app lists `.cpp`, `.cc` or `.cxx` files in `SRCS` the same way. Exceptions
 and RTTI work; `AAR_CXX_EXCEPTIONS=0` compiles without exceptions. See
 [C++ apps](docs/aar-developer-guide.md#c-apps).
+
+The libc flavor has POSIX threads, and C++ has `std::thread`, `std::mutex`,
+`std::condition_variable` and the rest of the thread support library on them.
+The threads are cooperative: they share the app's one CPU thread and switch
+when a thread blocks, sleeps or yields. `thread_local` works on A32. See
+[Threads](docs/aar-developer-guide.md#threads).
 
 With CMake, pass a toolchain file and call `aar_add_executable` from
 `cmake/aar.cmake`; `cmake/example` shows it, with a C++ target:

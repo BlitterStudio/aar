@@ -17,6 +17,15 @@ aar-check is a lint for build output and is stricter than a runtime: it also
 requires the section headers and compares the relocation and note sections with
 the segments (spec 2.4). A runtime and the image probe of aar.library apply the
 rules of spec 2.2 and 2.3 only and do not refuse an image for these.
+
+After the rules of the standard, aar-check applies one rule of SDK build
+policy, which the standard does not have and a runtime does not apply
+(check_sdk_policy): an A64 image has no thread-local storage. Its thread
+pointer would be TPIDR_EL0, which no rule of the standard gives the app yet.
+An A32 image may carry PT_TLS: libaar's threads give each thread a block, and
+the link resolves every access to a constant offset (-mtp=soft
+-ftls-model=local-exec), so the loader sees no TLS relocation and ignores the
+segment.
 """
 import re
 import struct
@@ -55,6 +64,8 @@ PT_LOAD = 1
 PT_DYNAMIC = 2
 PT_INTERP = 3
 PT_NOTE = 4
+PT_TLS = 7
+SHF_TLS = 0x400
 PF_X = 1
 PF_W = 2
 SHT_RELA = 4
@@ -239,6 +250,21 @@ def check_segments(img):
         if v0 + m0 > v1:
             fail("PT_LOAD segments overlap")
     return loads
+
+
+def check_sdk_policy(img):
+    """The SDK's build policy, beyond the standard: an A64 image has no
+    thread-local storage. The SDK's A64 linker script has no PT_TLS, so a link
+    with TLS sections has none either, and the sections are checked too."""
+    if img.profile != "a64":
+        return
+    if any(p[0] == PT_TLS for p in img.phdrs) or \
+            any(sh[2] & SHF_TLS for sh in img.shdrs):
+        fail("SDK build policy: thread-local storage (PT_TLS or a TLS "
+             "section) in an A64 image. The SDK gives A64 apps no thread "
+             "pointer yet, so thread_local, _Thread_local and __thread are "
+             "not supported on A64; use pthread_key_create and "
+             "pthread_getspecific")
 
 
 def vaddr_to_off(loads, vaddr, size):
@@ -449,6 +475,7 @@ def check(path, want_profile):
     check_section_relocs(img, loads)
     check_entry(img, loads)
     check_note(img)
+    check_sdk_policy(img)
     return "%s: %s ok: %s only, AAR note v%d ok\n" % (
         path, img.profile, img.lay["reloc_name"], NOTE_VERSION)
 

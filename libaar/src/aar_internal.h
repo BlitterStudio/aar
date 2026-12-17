@@ -17,6 +17,17 @@ void aar_crt0_bind(const aar_api *api);
 const aar_gl *aar_gl_bound(void);
 
 #ifndef AAR_FREESTANDING
+/* Cooperative threads (threads.c). Until the app creates its first thread
+ * the hooks are NULL, and aar_yield and aar_sleep_us call the runtime
+ * directly. Once set, aar_yield first runs the app's other ready threads,
+ * and aar_sleep_us blocks only the calling thread while the others run.
+ * aar_runtime_sleep_us is the runtime's sleep_us, which the scheduler calls
+ * when no thread is ready. aar.c defines these without referring to
+ * threads.c, so a build of aar.c alone (the host runner) links nothing more. */
+extern void (*aar_thread_yield_hook)(void);
+extern void (*aar_thread_sleep_hook)(uint32_t us);
+void aar_runtime_sleep_us(uint32_t us);
+
 /* The descriptor's socket type, or zero. Setting a nonzero type may fail
  * if recording an id needs more memory. Clearing a type cannot fail. */
 int aar_sock_kind(int fd);

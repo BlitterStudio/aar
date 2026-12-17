@@ -43,10 +43,20 @@ void aar_exit(int code)
         ;
 }
 
+#ifndef AAR_FREESTANDING
+/* threads.c sets these when the app creates its first thread. */
+void (*aar_thread_yield_hook)(void);
+void (*aar_thread_sleep_hook)(uint32_t us);
+#endif
+
 void aar_yield(void)
 {
     const aar_api *api = aar_api_ptr;
 
+#ifndef AAR_FREESTANDING
+    if (aar_thread_yield_hook)
+        aar_thread_yield_hook();
+#endif
     if (AAR_API_COVERS(api, yield) && api->yield)
         api->yield();
 }
@@ -69,6 +79,23 @@ uint64_t aar_time_us(void)
     return 0;
 }
 
+#ifndef AAR_FREESTANDING
+void aar_runtime_sleep_us(uint32_t us)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, sleep_us) && api->sleep_us)
+        api->sleep_us(us);
+}
+
+void aar_sleep_us(uint32_t us)
+{
+    if (aar_thread_sleep_hook)
+        aar_thread_sleep_hook(us);
+    else
+        aar_runtime_sleep_us(us);
+}
+#else
 void aar_sleep_us(uint32_t us)
 {
     const aar_api *api = aar_api_ptr;
@@ -76,6 +103,7 @@ void aar_sleep_us(uint32_t us)
     if (AAR_API_COVERS(api, sleep_us) && api->sleep_us)
         api->sleep_us(us);
 }
+#endif
 
 int aar_get_info(aar_info *out)
 {

@@ -25,12 +25,20 @@
 #                      the C++ runtime needs newlib.
 #                      A build with newlib also puts libaar/posix on the include
 #                      path: the POSIX socket headers (sys/socket.h, netinet/in.h,
-#                      arpa/inet.h, netdb.h, poll.h, sys/ioctl.h) that newlib lacks.
+#                      arpa/inet.h, netdb.h, poll.h, sys/ioctl.h), the thread
+#                      headers (pthread.h, semaphore.h, sys/_pthreadtypes.h,
+#                      sys/features.h) and the file headers (sys/dirent.h,
+#                      sys/stat.h) where newlib lacks or hides them, and
+#                      links libaar's cooperative threads (threads.o and
+#                      thread_switch.o) as objects.
 #   AAR_CXX_EXCEPTIONS 1 (default) compiles C++ with -fexceptions and keeps the
 #                      unwind tables in the image, so throw and catch work. 0
 #                      compiles with -fno-exceptions and no unwind tables.
 #                      Either way the link takes libstdc++, libgcc_eh and
 #                      libc, and a C++ image uses libaar/<profile>/aar-cxx.ld.
+#                      C++ compiles against the headers that
+#                      build_pic_libstdcxx.sh installed in the sysroot, not the
+#                      toolchain's (-nostdinc++).
 #   CROSS              toolchain prefix; arm-none-eabi- for a32,
 #                      aarch64-none-elf- for a64
 #   BUILD              output directory, default build/<profile>
@@ -63,15 +71,20 @@ endif
 
 ifeq ($(AAR_PROFILE),a32)
 CROSS ?= arm-none-eabi-
-AAR_PROFILE_FLAGS := -mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard
+# A thread-local access calls __aeabi_read_tp (libaar) instead of reading
+# TPIDRURO, and resolves to a constant offset at link time.
+AAR_PROFILE_FLAGS := -mcpu=cortex-a9 -marm -mfpu=neon -mfloat-abi=hard \
+	-mtp=soft -ftls-model=local-exec
 AAR_SYSROOT := $(AAR_SYSROOT_A32)
-AAR_SYSROOT_LIBDIR := $(AAR_SYSROOT)/arm-none-eabi/lib
+AAR_SYSROOT_TARGET := $(AAR_SYSROOT)/arm-none-eabi
+AAR_SYSROOT_LIBDIR := $(AAR_SYSROOT_TARGET)/lib
 AAR_SYSROOT_VAR := AAR_SYSROOT_A32
 else
 CROSS ?= aarch64-none-elf-
 AAR_PROFILE_FLAGS := -march=armv8-a
 AAR_SYSROOT := $(AAR_SYSROOT_A64)
-AAR_SYSROOT_LIBDIR := $(AAR_SYSROOT)/aarch64-none-elf/lib
+AAR_SYSROOT_TARGET := $(AAR_SYSROOT)/aarch64-none-elf
+AAR_SYSROOT_LIBDIR := $(AAR_SYSROOT_TARGET)/lib
 AAR_SYSROOT_VAR := AAR_SYSROOT_A64
 endif
 
@@ -102,6 +115,15 @@ endif
 ifeq ($(wildcard $(AAR_SYSROOT_LIBDIR)/libgcc_eh.a),)
 $(error C++ sources need the PIC C++ runtime: run build_pic_libstdcxx.sh for profile $(AAR_PROFILE) into $(AAR_SYSROOT_VAR) ($(AAR_SYSROOT_LIBDIR) has no libgcc_eh.a))
 endif
+AAR_CXX_INC := $(AAR_SYSROOT_TARGET)/include/c++/$(shell $(CXX) -dumpfullversion)
+ifeq ($(wildcard $(AAR_CXX_INC)/$(notdir $(AAR_SYSROOT_TARGET))/bits/c++config.h),)
+$(error C++ sources need the C++ headers of the PIC C++ runtime: run build_pic_libstdcxx.sh for profile $(AAR_PROFILE) into $(AAR_SYSROOT_VAR) ($(AAR_CXX_INC) has none))
+endif
+# The runtime's own headers: its bits/c++config.h and bits/gthr-default.h
+# enable the thread support library, which the toolchain's do not.
+AAR_CXX_INC_FLAGS := -nostdinc++ -isystem $(AAR_CXX_INC) \
+	-isystem $(AAR_CXX_INC)/$(notdir $(AAR_SYSROOT_TARGET)) \
+	-isystem $(AAR_CXX_INC)/backward
 endif
 else
 ifneq ($(strip $(AAR_CXX_SRCS)),)
@@ -117,8 +139,8 @@ AAR_EXTRA_LDLIBS := $(LDLIBS)
 ifeq ($(AAR_FREESTANDING),1)
 AAR_MODE_DEFS := -DAAR_FREESTANDING=1
 else
-# The POSIX socket headers that newlib lacks; a freestanding build has no libc
-# and no sockets, and does not see them.
+# The POSIX socket and thread headers that newlib lacks; a freestanding build
+# has no libc, no sockets and no threads, and does not see them.
 AAR_POSIX_INC := -I$(AAR_SDK)/libaar/posix
 endif
 # -ffp-contract=off keeps a multiply and an add separate, so results do not
@@ -140,7 +162,7 @@ AAR_CXX_EH_FLAGS := -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-
 endif
 AAR_APP_CXXFLAGS := $(AAR_PROFILE_FLAGS) -fPIE -O2 -fno-strict-aliasing \
 	-ffunction-sections -fdata-sections $(AAR_CXX_EH_FLAGS) \
-	-ffp-contract=off -Wall -Wextra -Werror -std=c++17 \
+	-ffp-contract=off -Wall -Wextra -Werror -std=c++17 $(AAR_CXX_INC_FLAGS) \
 	-I$(AAR_SDK)/include $(AAR_POSIX_INC) $(AAR_MODE_DEFS) $(AAR_EXTRA_CXXFLAGS)
 AAR_DEPFLAGS := -MMD -MP
 AAR_ELF := $(BUILD)/$(APP).elf
@@ -164,13 +186,20 @@ else
 # The object directory also records the exception mode, so switching it
 # recompiles the C++ sources.
 OBJ := $(BUILD)/obj/$(APP)/libc$(if $(filter 0,$(AAR_CXX_EXCEPTIONS)),-noexc)
-# libaar's syscalls.c owns the environment (getenv, _getenv_r) and defines them
-# as __wrap_getenv and __wrap__getenv_r. The wrap sends every reference, from
-# the app, libstdc++ and newlib, to them, so newlib's getenv.o and getenv_r.o
-# are never extracted and archive order cannot pick the definition.
-AAR_LDFLAGS += -L$(AAR_SYSROOT_LIBDIR) -Wl,--wrap=getenv -Wl,--wrap=_getenv_r
+# libaar's syscalls.c owns the environment (getenv, _getenv_r) and sysconf and
+# defines them as __wrap_getenv, __wrap__getenv_r and __wrap_sysconf. The wrap
+# sends every reference, from the app, libstdc++ and newlib, to them, so
+# newlib's getenv.o, getenv_r.o and sysconf.o are never extracted and archive
+# order cannot pick the definition.
+AAR_LDFLAGS += -L$(AAR_SYSROOT_LIBDIR) -Wl,--wrap=getenv -Wl,--wrap=_getenv_r \
+	-Wl,--wrap=sysconf
 LIB_OBJS := $(OBJ)/libaar/aar.o $(OBJ)/libaar/gl.o $(OBJ)/libaar/syscalls.o \
 	$(OBJ)/libaar/sockets.o
+# The threads are linked as objects, ahead of every archive: they define
+# newlib's lock functions, which libc.a also defines (as no-ops), and the
+# pthread functions that libstdc++ refers to through weak references, which
+# do not extract an archive member.
+AAR_THREAD_OBJS := $(OBJ)/libaar/threads.o $(OBJ)/libaar/thread_switch.o
 ifneq ($(strip $(AAR_CXX_SRCS)),)
 # The C++ runtime comes before libc and libgcc, and libgcc_eh before libgcc. The
 # libaar support object is linked as an object so its constructor is always in.
@@ -184,7 +213,8 @@ endif
 # The source extension stays in the object name, so main.c and main.cpp do not
 # share main.o.
 APP_OBJS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SRCS)))
-DEPS := $(APP_OBJS:.o=.d) $(LIB_OBJS:.o=.d) $(AAR_CXX_OBJ:.o=.d) $(OBJ)/crt0.d
+DEPS := $(APP_OBJS:.o=.d) $(LIB_OBJS:.o=.d) $(AAR_CXX_OBJ:.o=.d) \
+	$(AAR_THREAD_OBJS:.o=.d) $(OBJ)/crt0.d
 
 .PHONY: all check clean FORCE
 .DELETE_ON_ERROR:
@@ -208,7 +238,7 @@ $(AAR_MODE_STAMP): FORCE
 
 FORCE:
 
-$(AAR_ELF): $(OBJ)/crt0.o $(APP_OBJS) $(AAR_CXX_OBJ) $(OBJ)/libaar.a \
+$(AAR_ELF): $(OBJ)/crt0.o $(APP_OBJS) $(AAR_CXX_OBJ) $(AAR_THREAD_OBJS) $(OBJ)/libaar.a \
 		$(AAR_MODE_STAMP) $(AAR_LD)
 	@mkdir -p $(dir $@)
 	$(CC) $(AAR_LDFLAGS) -o $@ -Wl,--start-group \
@@ -224,6 +254,10 @@ $(OBJ)/libaar.a: $(LIB_OBJS)
 $(OBJ)/crt0.o: $(AAR_SDK)/libaar/$(AAR_PROFILE)/crt0.S
 	@mkdir -p $(dir $@)
 	$(CC) $(AAR_PROFILE_FLAGS) $(AAR_MODE_DEFS) -MMD -MP -MF $(OBJ)/crt0.d -c -o $@ $<
+
+$(OBJ)/libaar/thread_switch.o: $(AAR_SDK)/libaar/$(AAR_PROFILE)/thread_switch.S
+	@mkdir -p $(dir $@)
+	$(CC) $(AAR_PROFILE_FLAGS) $(AAR_DEPFLAGS) -c -o $@ $<
 
 # The mem* routines must not be rewritten into calls to themselves.
 $(OBJ)/libaar/freestanding.o: $(AAR_SDK)/libaar/src/freestanding.c

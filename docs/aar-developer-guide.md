@@ -484,6 +484,13 @@ recommended default, which aar-run follows, is:
 
 The root constrains path resolution. It does not sandbox the app.
 
+These rules are the client's, for the paths that reach the `aar_file_*`
+calls. In the libc flavor, `open`, `stat` and the other POSIX calls first
+resolve a path against a working directory that the app sets with `chdir`, and
+a leading `/` there means the client's root (see
+[The libc layer](#the-libc-layer)). The `aar_file_*` calls take paths as they
+are.
+
 At least 16 files and, in a separate table, 16 directory lists can be open.
 Ids are small integers from `AAR_FD_BASE` (3), chosen by the runtime, and a bad
 id is `AAR_E_BADF`. A call waits up to 30 seconds for the client
@@ -950,6 +957,9 @@ error. `aar-check` applies the rules the runtime applies at load:
   `R_AARCH64_RELATIVE` (A64) only, with no symbol.
 - The entry point is inside an executable segment.
 - Exactly one AAR note is present and valid.
+- An A64 image has no thread-local storage: no `PT_TLS` and no TLS section.
+  This rule is the SDK's, not the standard's ([Threads](#threads)); an A32
+  image may have `PT_TLS`.
 
 `--no-libc` checks the link map of a freestanding build.
 
@@ -972,6 +982,10 @@ What differs:
 - There is no C++ runtime. The make include and `aar_add_executable` refuse C++
   sources in this mode, because `libstdc++` sits on newlib. Use the libc flavor
   for C++.
+- There are no threads and no thread-local storage: `libaar/posix` is not on
+  the include path. On A32 an access to a thread-local variable fails to link
+  for want of `__aeabi_read_tp`, and `aar-check` refuses an A64 image that has
+  one.
 - The link has no `-lc` and no `-lm`, and `--no-undefined` stays. A call to
   `malloc`, `printf`, `strlen` or `sinf` fails at link time. Integer division
   comes from `libgcc` where the CPU has no divide instruction.
@@ -1013,19 +1027,65 @@ program run:
   `O_EXCL` is depends on the client; see `aar_file_open` in the API reference.
   `stat` and `fstat` return -1 with `errno` set to `EOVERFLOW` when the size
   does not fit `off_t`, which is 32 bits on A32 (a file of 2 GiB or more);
-  `lseek` does the same for a position. A64 has a 64-bit `off_t`.
-  The path rules of the client apply. For a directory use `aar_file_list_open`,
-  `aar_file_list_next` and `aar_file_list_close`, and for a path use
-  `aar_file_stat`, which reports a 64-bit size.
-  `stat` also gives permission bits and the date: the owner's read, write and
-  execute bits are set when `AAR_PROT_READ`, `AAR_PROT_WRITE` and
-  `AAR_PROT_EXECUTE` are clear in `aar_stat.protect`, and group and other get
-  the owner's read and execute bits. A file made with default AmigaDOS bits
-  therefore shows 0755.
-  `fstat` does not have them: the descriptor carries only its size, so `fstat`
-  reports a regular file with the mode 0644 and the date 0, and this does not
-  change when the path is renamed, replaced or deleted meanwhile. Call `stat`
-  on the path for the real bits.
+  `lseek` does the same for a position. A64 has a 64-bit `off_t`. For a
+  64-bit size on A32 use `aar_file_stat`.
+  `stat` and `lstat`, which is the same call because there are no links, also
+  give permission bits and the date: the owner's read, write and execute bits
+  are set when `AAR_PROT_READ`, `AAR_PROT_WRITE` and `AAR_PROT_EXECUTE` are
+  clear in `aar_stat.protect`, and group and other get the owner's read and
+  execute bits. A file made with default AmigaDOS bits therefore shows 0755.
+  The table has no call that stats an open file, so `open` keeps the path it
+  opened, after the resolution below, and `fstat` takes the size from the
+  descriptor and the mode, permission bits and date from `aar_file_stat` on
+  that path. After the file is renamed, or the path is replaced, that path
+  names another file or none: `fstat` then reports the other file's mode and
+  date with the open file's size, or, when the stat fails, a regular file
+  with the mode 0644 and the date 0. A descriptor that `aar_file_open` returned
+  directly has no path and always gets that answer. `open` allocates what it
+  keeps before it asks the client, so an `open` that fails with `ENOMEM` has
+  not created or truncated the file.
+- Paths and the working directory: the libc keeps a working directory for the
+  process and resolves every path it is given against it before the
+  `aar_file_*` call: `open` and `fopen`, `stat`, `lstat`, `unlink`, `remove`,
+  `rename`, `mkdir`, `rmdir`, `truncate`, `chmod`, `utime`, `utimes`,
+  `utimensat`, `opendir` and `chdir`. A path with a volume or assign prefix (a
+  `:` in its first component) goes to the client unchanged, and the client
+  decides whether it allows it (`aar-run ABS`). A path that starts with `/`
+  starts at the client's root; before this resolution such a path reached the
+  client, which refused it. Any other path starts at the working directory.
+  `.` and `..` are folded as text. A `..` that climbs above the root stays at
+  the front of the path, so the client refuses it with `EACCES`, and above a
+  volume it stops at the volume (`DH0:Games` and `..` give `DH0:`). The root
+  itself reaches the client as `.`. A resolved path longer than 255 bytes is
+  `ENAMETOOLONG`, and an empty path is `ENOENT`. The working directory starts
+  at the client's root. `chdir` resolves its path as the other calls do,
+  checks with `aar_file_stat` that the result is a directory (`ENOTDIR`
+  otherwise) and keeps exactly that string, so `chdir(p)` and `stat(p)` name
+  the same directory. A volume path is therefore kept as given. When a
+  relative path is resolved against a working directory on a volume, the
+  working directory is first read as AmigaDOS reads it: a `/` that starts a
+  component (one right after the `:`, or the second of two) is the parent,
+  and any name, `.` and `..` too, is a name. After `chdir("DH0:a//b")` a
+  relative `x` gives `DH0:b/x`. `getcwd` returns `/` at the root, `/a/b`
+  under it and, after a `chdir` to a volume, the volume path as `chdir` kept
+  it, such as `DH0:Games`, so a path built from it resolves to the same
+  place. `getcwd` with a NULL buffer allocates one with `malloc`. The
+  `aar_file_*` calls do not know the working directory: they still take
+  paths from the client's root.
+  `fchdir` is not provided.
+- Directories: `opendir`, `readdir`, `rewinddir` and `closedir` work over
+  `aar_file_list_*`. `<dirent.h>` gets its types from `libaar/posix`;
+  `struct dirent` has `d_name`, `d_type` (`DT_DIR` or `DT_REG`) and `d_ino`,
+  which is never 0 and is not a file identity. The listing has no `.` and `..`
+  entries. `rewinddir` opens the list again, so it sees files added since.
+  When the runtime answers the close of a list with `AAR_E_BUSY`, the list is
+  still open: `closedir` then fails with `EBUSY` and keeps the stream, so a
+  later `closedir` can close it, and `rewinddir` keeps the old list until the
+  next `readdir`, which closes it before it opens the list again (or fails
+  with `EBUSY` while the close is still refused).
+  The other functions that newlib's `<dirent.h>` declares
+  (`readdir_r`, `scandir`, `alphasort`, `seekdir`, `telldir`, `dirfd`,
+  `fdopendir`) are not provided and fail to link.
 - Changing files and directories uses the calls of API 0.6 and needs a client
   that serves them (`errno` is `ENOSYS` when it does not). `unlink` and `remove`
   delete a file or an empty directory; a directory that is not empty is
@@ -1034,17 +1094,41 @@ program run:
   the target and then renames, and a failure in between loses the target; a
   rename across volumes is `EINVAL`. `mkdir` ignores its mode, `rmdir` refuses
   a file with `ENOTDIR`, `ftruncate` and `truncate` shorten a file or extend it
-  with zero bytes, and `utime` and `utimes` set the modification time. `chmod`
-  maps the owner's read, write and execute bits to the AmigaDOS bits, which
-  deny when set: a mode without write also denies delete, and the archive,
-  pure, script and hold bits stay as they were. Group, other, set-id and
+  with zero bytes, and `utime`, `utimes` and `utimensat` set the modification
+  time; the access time is ignored. `chmod` maps the owner's read, write and
+  execute bits to the AmigaDOS bits, which deny when set: a mode without
+  write also denies delete, and the archive, pure, script and hold bits stay
+  as they were. Group, other, set-id and
   sticky bits have no meaning and are ignored. Newlib's `<utime.h>` has no
   prototype for `utime`; declare it yourself or use `utimes`. `link`, `fchmod`,
-  `futimes`, `symlink`, `readlink` and `fsync` are not provided and fail to
-  link.
+  `symlink`, `readlink` and `fsync` are not provided and fail to link.
+- Dates of open files: AmigaDOS dates a file that was written when it is
+  closed, so a date set while the file is open would be lost. The libc keeps
+  such a date as the pending date of the resolved path, shared by every
+  descriptor that `open` has open on it. `futimes` and `futimens` set it.
+  `utime`, `utimes` and `utimensat` set the date at once and, while a
+  descriptor has the path open for writing, also make it the pending date, so
+  that a copy can open the target, write it, set the source's date and then
+  close. While such a descriptor is open, a client that refuses the date
+  because the file is in use does not make the call fail; a date the client
+  refuses for another reason fails the call and leaves the pending date as
+  it was. `fstat` reports the pending date. The `close` after which no
+  descriptor has the path open for writing sets it with `aar_file_set_date`
+  once the client has closed the file; an earlier close leaves it to the
+  descriptors still open.
+  `UTIME_NOW` and `UTIME_OMIT` work in `futimens` and `utimensat`, which take
+  only `AT_FDCWD` as the directory unless the path is absolute.
+  `close` returns 0 when the client closed the file, even when setting the
+  pending date then fails: the data is on disk, and the file keeps the date
+  of its close. Like `fstat`, the date goes to the path the file was opened
+  with, which after a rename can name another file.
 - Time: `gettimeofday` and `time` read the wall clock through
   `aar_time_unix_us`, in UTC (set `TZ` for `localtime`). `clock` and `times`
   count `aar_time_us` from the start of the program, all of it as user time.
+  `clock_gettime` reads `CLOCK_REALTIME` from `aar_time_unix_us` and
+  `CLOCK_MONOTONIC` from `aar_time_us`, both with a resolution of 1
+  microsecond. `nanosleep`, `clock_nanosleep`, `usleep` and `sleep` sleep the
+  calling thread ([Threads](#threads)).
 - The environment: `getenv`, `setenv`, `unsetenv` and `putenv` use a table
   inside the app. `getenv` asks the client (`aar_env_get`, the `ENV:`
   variables) the first time it sees a name and keeps the answer, so the
@@ -1058,13 +1142,124 @@ program run:
   every reference lands on `libaar` and newlib's `getenv.o` and `getenv_r.o`
   are never taken from `libc`, whatever the order of the archives. A link
   that does not use those two includes must pass the same two options, or
-  `getenv` comes from newlib and reads an empty `environ`.
+  `getenv` comes from newlib and reads an empty `environ`. `sysconf` is
+  wrapped the same way (`-Wl,--wrap=sysconf`, `__wrap_sysconf`): it answers
+  the page size (4096), the clock tick and the number of processors (1).
 - With `AAR_GROUP_NET`, the BSD socket functions: `socket` and the rest, over
   `aar_net_*`. A socket is a descriptor, so `read`, `write` and `close` work
   on it. See [Networking](#networking).
 - `exit` flushes stdio, runs the `atexit` handlers, and ends in `aar_exit`.
+  The handlers run in reverse order of registration. Their number is limited
+  only by the heap: newlib keeps the first 32 in a static block and allocates
+  a block for each further 32 with `malloc`. Stock newlib allocates those
+  blocks only in a build where the target supplies `malloc`
+  (`MALLOC_PROVIDED`), so `build_pic_newlib.sh` patches it to allocate them in
+  the SDK's build too. The patch also keeps every block until the app ends,
+  so a handler that calls `__cxa_finalize` cannot free a block that `exit`
+  is still walking. The destructors of C++ objects with static storage
+  duration share the same list (`__cxa_atexit`).
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
+- POSIX threads, run cooperatively: see the next section.
+
+### Threads
+
+The libc flavor runs POSIX threads on the app's one CPU thread
+(`libaar/src/threads.c`, linked into every libc-flavor app). `pthread.h` and
+`semaphore.h` come from `libaar/posix`, and C++ builds `std::thread` and the
+rest of the thread support library on them ([C++ apps](#c-apps)). The runtime
+is not involved: threads work on every runtime, and the specification still
+gives an app one thread.
+
+Cooperative means:
+
+- A thread runs until it blocks, sleeps, yields or ends. These calls switch
+  threads: the waits on a mutex, condition variable, read-write lock or
+  semaphore, `pthread_once` while another thread runs the function,
+  `pthread_join`, `pthread_exit`, `sched_yield`, the sleeps (`nanosleep`,
+  `clock_nanosleep`, `usleep`, `sleep`), and `aar_yield` and `aar_sleep_us`.
+  Once the app has created a thread, `aar_yield` runs the other ready threads
+  before it yields to the runtime, and `aar_sleep_us` sleeps only the calling
+  thread. Nothing else switches. No timer preempts a thread and no two threads
+  run at the same time, so threads give an app structure, not speed.
+- A loop that waits for another thread without one of these calls never
+  ends, because the other thread never runs. Wait on a condition variable or a
+  semaphore, or call `sched_yield` in the loop.
+- A runtime call that parks blocks every thread: file and console I/O,
+  `aar_msg_wait`, a display flip, `aar_gl_swap`, a block transfer, a network
+  call that waits. Keep these calls short, or give one thread the device.
+- When no thread is ready, the scheduler sleeps in the runtime until the
+  earliest timed wait or sleep is due. When every thread is blocked and none
+  waits with a timeout, nothing can wake them: the app prints
+  `aar threads: deadlock: every thread is blocked and none waits with a timeout`
+  on the console and ends through `abort`, with status 1.
+- A stop belongs to the app. Any thread may poll `aar_should_stop` or see
+  `AAR_EV_STOP`, and the app ends its threads by returning from `aar_main` or
+  calling `exit`. A stop ends every sleep early, as it ends `aar_sleep_us`:
+  `nanosleep`, `usleep` and `clock_nanosleep` fail with `EINTR` while time is
+  left, `sleep` returns the seconds left, and a sleep that starts while the
+  stop is pending only lets the other threads run once. A loop that sleeps
+  again for the time left, as `std::this_thread::sleep_for` does, keeps
+  letting the other threads run until its time is up. Timed waits still run
+  to their deadline. Poll `aar_should_stop` in the loop of every thread that runs long,
+  so the app ends within the stop grace time.
+- `exit` from any thread ends the app, and so does a return from `aar_main`.
+  The other threads do not run again; the `atexit` handlers and the global
+  destructors run on the thread that called `exit`. `pthread_exit` in the main
+  thread lets the other threads run to their end, and the app then exits with
+  status 0.
+
+Stacks. A thread created without an attribute gets 1 MiB of stack from the
+heap; `pthread_attr_setstacksize` sets another size, at least
+`PTHREAD_STACK_MIN` (16 KiB). Runtime calls run on the calling thread's stack,
+so leave room for them. A 64-byte canary sits at the low end of each thread
+stack, and the scheduler checks the canary of every thread that gives up the
+CPU. When the canary is damaged the app prints
+`aar threads: thread N overflowed its stack of B bytes` and ends through
+`abort`, with status 1. The check finds an overflow only at the thread's next
+switch, and an overflow that skips past the canary goes unseen, so size the
+stacks with room to spare. The main thread runs on the stack the note asks
+for.
+
+Per-thread state. `errno` and newlib's other per-thread state follow the
+thread: newlib's `_impure_ptr` points to the running thread's
+`struct _reent`. The floating-point status and control registers (FPSCR on
+A32, FPCR and FPSR on A64) belong to the thread too: a new thread starts with
+the values of the thread that created it. newlib's locks (`malloc`, stdio,
+`atexit`, the time zone) are the scheduler's mutexes, so a thread that holds a
+stream with `flockfile` across a sleep makes the other threads that use it
+wait. The working directory belongs to the process, as in POSIX: a `chdir` in
+one thread changes it for all of them, and no thread switch happens while a
+path is resolved against it. `pthread_key_create`, `pthread_getspecific` and
+`pthread_setspecific` work on both profiles, and a key's destructor runs when
+a thread ends.
+
+Thread-local variables (`thread_local`, `_Thread_local`, `__thread`) work on
+A32. The SDK compiles A32 code with `-mtp=soft -ftls-model=local-exec`: a
+thread-local access calls `__aeabi_read_tp` in `libaar`, and the link turns
+the variable into a constant offset from the thread pointer, so the loader
+sees no TLS relocation. `libaar` gives every thread its own copy of `.tdata`
+and a zeroed `.tbss`, the main thread before the first constructor runs, and
+frees it when the thread ends. The image has a `PT_TLS` segment, which a loader
+does not act on. An object compiled without `-mtp=soft` reads the thread
+pointer from TPIDRURO, which is not the app's; one compiled with another TLS
+model leaves a dynamic relocation that `aar-check` refuses, or needs
+`__tls_get_addr`, which `libaar` does not have. A64 apps have no thread-local
+storage yet: the A64 thread pointer is the TPIDR_EL0 register, which the
+standard does not give the app, and `aar-check` refuses an A64 image with a
+`PT_TLS` segment or a TLS section. Use pthread keys there.
+
+**ZZ9000 note.** On core 1, TPIDRURO points to the firmware's per-core data.
+`-mtp=soft` keeps compiled code from reading it as a thread pointer.
+
+Not provided: cancellation (`pthread_cancel` fails with `ENOSYS`), scheduling
+policies and priorities, process-shared objects, named semaphores
+(`sem_open`), the barriers and spin locks of `pthread.h` (C++ has
+`std::barrier`), `pthread_kill` and per-thread signal masks.
+`sysconf(_SC_NPROCESSORS_ONLN)` is 1. `time.h` declares the per-process timers
+(`timer_create` and the rest) because it sees `_POSIX_TIMERS`; they are not
+provided and fail to link. The freestanding flavor has no threads and no
+thread-local storage.
 
 ## C++ apps
 
@@ -1091,11 +1286,17 @@ What the build does:
   absolute relocations, and on A64 `ld -z text` stops with `read-only segment
   has dynamic relocations`. `build_pic_libstdcxx.sh` builds `libstdc++`,
   `libsupc++` and `libgcc_eh` with `-fPIC` from the GCC source of the toolchain
-  release (GCC 15.3.1), in ARM state on A32, with the toolchain's own library
-  configuration, and installs them next to the PIC newlib. The headers stay the
-  toolchain's, and the script stops unless the `bits/c++config.h` it generates
-  is the one the toolchain ships for the profile. Without the PIC runtime in the
-  sysroot, a build with C++ sources stops with a message that names the script.
+  release (GCC 15.3.1), in ARM state on A32, and installs them next to the PIC
+  newlib, with the C++ headers of that build in
+  `<sysroot>/<target>/include/c++/15.3.1`. C++ sources compile against those
+  headers (`-nostdinc++` and `-isystem`), not the toolchain's. The library
+  configuration is the toolchain's with the posix thread model on
+  [libaar's threads](#threads): the script stops unless the generated
+  `bits/c++config.h` differs from the toolchain's only in the macros of the
+  thread support library and its clocks and sleeps, `bits/gthr-default.h` is
+  the toolchain's `bits/gthr-posix.h`, and every other header is the
+  toolchain's. Without the PIC runtime or its headers in the sysroot, a build
+  with C++ sources stops with a message that names the script.
 
 What works:
 
@@ -1114,8 +1315,21 @@ What works:
   Both pull in the locale code and add 600 to 700 KiB to the image, so a small
   app prefers `aar_log` or `printf`.
 - `std::chrono::system_clock::now()` uses the platform wall clock through
-  newlib's `_gettimeofday`. For monotonic intervals and frame timing, use
-  `aar_time_us()` rather than relying on the bare-metal `steady_clock`.
+  `clock_gettime(CLOCK_REALTIME)`, and `std::chrono::steady_clock` is
+  monotonic, on `aar_time_us` through `clock_gettime(CLOCK_MONOTONIC)`.
+- Threads, on [libaar's cooperative threads](#threads): `std::thread`,
+  `std::jthread` with `std::stop_token`, `std::mutex`, `std::recursive_mutex`,
+  `std::timed_mutex`, `std::shared_mutex`, `std::condition_variable` and
+  `std::condition_variable_any`, `std::call_once`,
+  `std::this_thread::sleep_for` and `yield`, `std::async` with
+  `std::launch::async` and the futures, `<semaphore>`, `<latch>` and
+  `<barrier>`. An exception thrown and caught on one thread does not disturb
+  another thread's. `thread_local` works on A32; on A64 use pthread keys.
+  `std::thread::hardware_concurrency()` is 1. The cooperative rules apply: a
+  thread runs until it blocks, sleeps or yields, so a spin on a
+  `std::atomic` without `std::this_thread::yield` never ends. The function
+  passed to `std::call_once` must not throw, because `pthread_once` is C code
+  without unwind tables and the exception ends in `std::terminate`.
 - Exceptions and RTTI, on by default. See the next paragraphs.
 
 Exceptions. With `AAR_CXX_EXCEPTIONS=1` (the make default) or
@@ -1145,9 +1359,6 @@ RTTI stays on in both modes. `-fno-rtti` in `CXXFLAGS` turns it off.
 What does not work:
 
 - The freestanding flavor. See [Freestanding apps](#freestanding-apps).
-- Threads. The runtime has no thread model. `std::mutex` and
-  `std::condition_variable` are not declared, and `std::thread` has no
-  constructor that starts a thread.
 - `std::random_device` returns a fixed sequence, because there is no entropy
   source. Seed a generator from `aar_time_us()`.
 
@@ -1323,7 +1534,9 @@ See [Live GDB](../client/run/README.md#live-gdb) for ZZ9000 requirements.
 ## Performance
 
 **A32.** Compile with the profile's flags, `-mcpu=cortex-a9 -marm -mfpu=neon
--mfloat-abi=hard`; the make include and the CMake toolchain file set them. NEON
+-mfloat-abi=hard`, and for thread-local variables `-mtp=soft
+-ftls-model=local-exec`; the make include and the CMake toolchain file set
+them. NEON
 and the hard-float ABI are the app ABI. Use NEON for bulk pixel and sample
 work. Do not ship a soft-float object: it will not link against `libaar`.
 
@@ -1452,9 +1665,14 @@ default (`-ffp-contract=off`).
 1. Rename `main` to `aar_main`. Return the exit code. `exit` works in the libc
    flavor and ends in `aar_exit`.
 2. Keep `printf` and `fprintf(stderr, ...)`. They reach the console. `fopen`,
-   `fread`, `fwrite`, `fseek` and `fclose` work over the client's files. For a
-   directory use `aar_file_list_*`, and for one read-only input that fits in the
-   shared limit consider `aar_map_file` where the platform has it.
+   `fread`, `fwrite`, `fseek` and `fclose` work over the client's files, and
+   `opendir` and `readdir` list a directory. For one read-only input that fits
+   in the shared limit consider `aar_map_file` where the platform has it.
+   `chdir` and `getcwd` work on a working directory inside the app, which
+   starts at the client's root; a path that starts with `/` means that root.
+   `fstat` gives the date and mode of the path the file was opened with, and a
+   tool that copies dates can set them with `futimes` or `utime` before it
+   closes the copy.
 3. Treat stdin end of input as a zero-length read. Do not wait for Ctrl-\ on OS
    3.2. Document that the user redirects input, or stop on Ctrl-C through
    `aar_should_stop`.
