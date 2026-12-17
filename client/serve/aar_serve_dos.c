@@ -355,6 +355,15 @@ static int32_t be_fh_seek(void *ctx, uintptr_t fh, int32_t offset, int whence,
     return (int32_t)result;
 }
 
+static uint32_t be_now_us(void *ctx)
+{
+    struct aar_serve *s = ctx;
+    struct timeval tv;
+
+    X_GET_SYS_TIME(s, &tv);
+    return (uint32_t)tv.tv_secs * 1000000u + (uint32_t)tv.tv_micro;
+}
+
 static void be_fh_end_or_close(void *ctx, uintptr_t fh)
 {
     struct aar_serve *s = ctx;
@@ -466,6 +475,7 @@ static const struct aar_serve_dos_ops aar_serve_dos_backend = {
     .same_volume = be_same_volume,
     .check_replace = be_check_replace,
     .lock_comment = be_lock_comment,
+    .now_us = be_now_us,
 };
 
 /* ---- File requester paths --------------------------------------------------- */
@@ -866,8 +876,9 @@ static LONG file_packet_async(struct aar_serve *s, BPTR fh, LONG action,
     return result;
 }
 
-/* The flagged transfer has its own reply port and staging: neither DOS nor
- * other file requests may use the mapped request buffer as their scratch. */
+/* The flagged transfer has its own reply port and packet. DOS moves the bytes
+ * straight between the file and the request buffer, which the platform keeps
+ * borrowed until the completion; no other request uses it meanwhile. */
 static int file_transfer_flagged(const struct aar_serve_req *req)
 {
     return (req->op == AAR_OP_FILE_READ || req->op == AAR_OP_FILE_WRITE) &&
@@ -911,24 +922,23 @@ static int file_transfer_allowed(struct aar_serve *s)
            state == AAR_STATE_RUNNING && end == AAR_END_NONE;
 }
 
-static void file_transfer_send(struct aar_serve_file_transfer *t)
+static void file_transfer_send(struct aar_serve *s, struct aar_serve_file_transfer *t)
 {
-    struct StandardPacket *packet = &t->storage->packet;
+    struct StandardPacket *packet = t->storage;
     struct FileHandle *handle = (struct FileHandle *)BADDR(t->fh);
     uint32_t left = t->req.arg[AAR_A_FILE_LEN] - t->count;
     int writing = t->req.op == AAR_OP_FILE_WRITE;
 
-    t->chunk = left > AAR_SERVE_IO_CHUNK ? AAR_SERVE_IO_CHUNK : left;
-    if (writing)
-        memcpy(t->storage->buffer, t->req.buf + t->count, t->chunk);
+    t->chunk = aar_serve_packet_size(&s->core.files, (int)t->slot, left);
     memset(packet, 0, sizeof(*packet)); /* DOS may change dp_Port and the message links. */
     packet->sp_Msg.mn_Node.ln_Name = (char *)&packet->sp_Pkt;
     packet->sp_Pkt.dp_Link = &packet->sp_Msg;
     packet->sp_Pkt.dp_Port = t->port;
     packet->sp_Pkt.dp_Type = writing ? ACTION_WRITE : ACTION_READ;
     packet->sp_Pkt.dp_Arg1 = handle->fh_Arg1;
-    packet->sp_Pkt.dp_Arg2 = (LONG)t->storage->buffer;
+    packet->sp_Pkt.dp_Arg2 = (LONG)(t->req.buf + t->count);
     packet->sp_Pkt.dp_Arg3 = (LONG)t->chunk;
+    t->sent_us = be_now_us(s);
     X_PUT_MSG(handle->fh_Type, &packet->sp_Msg);
 }
 
@@ -961,8 +971,9 @@ static int file_transfer_begin(struct aar_serve *s, const struct aar_serve_req *
         else {
             t->req = *req;
             t->fh = fh;
+            t->slot = req->arg[AAR_A_FILE_FD] - AAR_FD_BASE;
             t->count = 0;
-            file_transfer_send(t);
+            file_transfer_send(s, t);
             return AAR_SERVE_REQ_DEFERRED;
         }
     }
@@ -976,27 +987,28 @@ static void service_file_transfer(struct aar_serve *s)
     LONG n;
     int allowed, writing;
 
-    if (!t->fh || X_GET_MSG(t->port) != &t->storage->packet.sp_Msg)
+    if (!t->fh || X_GET_MSG(t->port) != &t->storage->sp_Msg)
         return;
     allowed = file_transfer_allowed(s);
     writing = t->req.op == AAR_OP_FILE_WRITE;
-    n = t->storage->packet.sp_Pkt.dp_Res1;
-    if (n > 0 && (uint32_t)n <= t->chunk && (writing || allowed)) {
-        if (!writing)
-            memcpy(t->req.buf + t->count, t->storage->buffer, (uint32_t)n);
+    n = t->storage->sp_Pkt.dp_Res1;
+    aar_serve_packet_note(&s->core.files, (int)t->slot, t->chunk, n,
+                          be_now_us(s) - t->sent_us);
+    /* Bytes a read packet put in the buffer after a stop or a lost claim
+     * are not reported: the completion does not count them. */
+    if (n > 0 && (uint32_t)n <= t->chunk && (writing || allowed))
         t->count += (uint32_t)n;
-    }
     if (!allowed || (n > 0 && (uint32_t)n > t->chunk))
         done.result = AAR_E_IO;
     else if (n < 0) {
-        done.result = aar_serve_errno_from_io(t->storage->packet.sp_Pkt.dp_Res2);
+        done.result = aar_serve_errno_from_io(t->storage->sp_Pkt.dp_Res2);
         if (done.result == AAR_OK)
             done.result = AAR_E_NOENT; /* As in the synchronous file handlers. */
     } else if (writing && n == 0)
         done.result = AAR_E_NOSPC;
     else if ((uint32_t)n == t->chunk &&
              t->count < t->req.arg[AAR_A_FILE_LEN]) {
-        file_transfer_send(t);
+        file_transfer_send(s, t);
         return;
     }
     done.out[AAR_R_FILE_COUNT] = t->count;

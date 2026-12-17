@@ -185,7 +185,10 @@ static LONG aar_x_file_size(BPTR f)
 
 #define AAR_DISPATCH_PRIORITY 5
 #define AAR_REAP_PERIOD_TICKS 50u
-#define AAR_LOAD_CHUNK_BYTES 65536u
+/* The largest single Read of an image. The A4000's CyberStorm SCSI driver
+ * holds interrupts off for much of a large transfer (a 4 MiB Read lost about
+ * 80% of the system clock) and is no faster on the wall clock above this. */
+#define AAR_LOAD_READ_BYTES 0x40000u
 
 /* ---- Structures ---------------------------------------------------------------------- */
 
@@ -924,20 +927,25 @@ static LONG v_load_file(AARHandle *h, const char *path)
     }
     rc = aar_core_load_begin(c, h, (uint32_t)size, &staging, &chunk_max);
     while (rc == AAR_OK && off < (uint32_t)size) {
+        uint32_t got, r;
+
+        /* A chunk of the platform's size, read straight into its staging
+         * area in reads of at most AAR_LOAD_READ_BYTES. */
         n = (uint32_t)size - off;
         if (n > chunk_max)
             n = chunk_max;
-        if (n > AAR_LOAD_CHUNK_BYTES)
-            n = AAR_LOAD_CHUNK_BYTES;
-        /* Ctrl-C is honoured between chunks and left set for the caller. */
-        if (X_CTRL_C()) {
-            rc = AAR_E_IO;
-            break;
+        for (got = 0u; rc == AAR_OK && got < n; got += r) {
+            r = n - got;
+            if (r > AAR_LOAD_READ_BYTES)
+                r = AAR_LOAD_READ_BYTES;
+            /* Ctrl-C is honoured between reads and left set for the caller. */
+            if (X_CTRL_C())
+                rc = AAR_E_IO;
+            else if (X_FILE_READ(f, staging + got, r) != (LONG)r)
+                rc = AAR_E_IO;
         }
-        if (X_FILE_READ(f, staging, n) != (LONG)n) {
-            rc = AAR_E_IO;
+        if (rc != AAR_OK)
             break;
-        }
         rc = aar_core_load_chunk(c, h, off, n);
         off += n;
     }

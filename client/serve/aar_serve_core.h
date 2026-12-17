@@ -624,7 +624,27 @@ int aar_serve_amiga_from_utc(int64_t utc, int32_t east_min, uint32_t *days,
 /* ---- Files -------------------------------------------------------------- */
 
 #define AAR_SERVE_FD_COUNT (AAR_MIN_FILES + AAR_MIN_SOCKETS)
+/* The zero buffer of a truncate that extends a file. */
 #define AAR_SERVE_IO_CHUNK 8192u
+
+/*
+ * File reads and writes go between AmigaDOS and the request buffer itself,
+ * one packet at a time. A descriptor's first packet is AAR_SERVE_PACKET_FIRST
+ * bytes (or what the request has left). Each full packet that follows is sized
+ * to take about AAR_SERVE_PACKET_US at the rate the previous one ran, at most
+ * AAR_SERVE_PACKET_GROWTH times its size and never below AAR_SERVE_PACKET_MIN.
+ * Fast media get packets of AAR_SERVE_PACKET_MAX, while a stop on slow media
+ * waits for about one packet time. Without dos->now_us every packet is the
+ * first size. The maximum is 256 KiB because the A4000's CyberStorm SCSI
+ * driver holds interrupts off for much of a large transfer (a 4 MiB Read lost
+ * about 80% of the system clock, and with it the packet timing) and is no
+ * faster on the wall clock above that.
+ */
+#define AAR_SERVE_PACKET_FIRST  0x10000u
+#define AAR_SERVE_PACKET_MIN    AAR_SERVE_IO_CHUNK
+#define AAR_SERVE_PACKET_MAX    0x40000u
+#define AAR_SERVE_PACKET_US     250000u
+#define AAR_SERVE_PACKET_GROWTH 4u
 #define AAR_SERVE_PATH_BYTES (AAR_PATH_MAX + 1u)
 
 enum aar_serve_mode {
@@ -769,6 +789,9 @@ struct aar_serve_dos_ops {
      * *len receives the complete length. NULL means comments are unavailable. */
     int (*lock_comment)(void *ctx, uintptr_t lock, uint8_t *dst, uint32_t cap,
                         uint32_t *len, int *transport_ok, int32_t *io);
+    /* A free-running microsecond clock that sizes file packets (32 bits,
+     * wrapping). NULL: every packet is AAR_SERVE_PACKET_FIRST bytes. */
+    uint32_t (*now_us)(void *ctx);
 };
 
 struct aar_serve_files {
@@ -777,9 +800,19 @@ struct aar_serve_files {
     int abs_paths;
     uintptr_t fh[AAR_SERVE_FD_COUNT];
     uint8_t fh_write[AAR_SERVE_FD_COUNT]; /* the id was opened with AAR_FILE_WRITE */
+    uint32_t packet[AAR_SERVE_FD_COUNT];  /* next packet size, 0 before the first */
     uintptr_t list[AAR_MIN_FILES];
     uint8_t io[AAR_SERVE_IO_CHUNK];
 };
+
+/* The bytes of the next packet of the descriptor in slot `index` (see
+ * AAR_SERVE_PACKET_FIRST), at most `left`. */
+uint32_t aar_serve_packet_size(const struct aar_serve_files *files, int index,
+                               uint32_t left);
+/* Learn from a packet of `asked` bytes that moved `got` in `elapsed_us`. Only
+ * a full packet says anything about the rate. */
+void aar_serve_packet_note(struct aar_serve_files *files, int index,
+                           uint32_t asked, int32_t got, uint32_t elapsed_us);
 
 void aar_serve_files_init(struct aar_serve_files *files, const struct aar_serve_dos_ops *dos,
                           uintptr_t root, int abs_paths);

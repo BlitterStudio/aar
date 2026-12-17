@@ -433,15 +433,20 @@ pending, another flagged transfer or a read, write, seek, close or truncate on
 the same descriptor answers `AAR_E_BUSY`. Input, display, audio, console and
 completion delivery continue between packets.
 
-A flagged transfer moves up to 8 KiB per DOS packet through client-owned
-staging, never directly between AmigaDOS and the app's buffer. A short packet
-ends the transfer, and the usual completion count includes bytes copied to the
-app on reads or taken by DOS on writes, including bytes transferred before an
-error. A stop ends the transfer with `AAR_E_IO`, without sending another
-packet. A write already sent can still take effect; a read reply that arrives
-after stop is not copied to the app. No bytes are copied after a claim is lost.
-The app keeps the request buffer reserved until the matching completion or
-until the app ends.
+`FILE_READ` and `FILE_WRITE`, with or without the flag, move bytes straight
+between AmigaDOS and the request buffer, which the runtime keeps borrowed
+until the completion (spec 9.6). A descriptor's first packet is 64 KiB
+(`AAR_SERVE_PACKET_FIRST`). Each packet that comes back full sizes the next one
+to take about 250 ms at the rate it ran, at most four times larger, never
+below 8 KiB and never above 256 KiB (`AAR_SERVE_PACKET_MAX`), so a stop on a
+slow volume waits for about one packet. Larger reads are no faster on the
+A4000's SCSI controller, whose driver holds interrupts off for much of a
+large transfer. A short packet ends the transfer, and
+the usual completion count includes bytes read or taken by DOS on writes,
+including bytes transferred before an error. A stop ends the transfer with
+`AAR_E_IO`, without sending another packet. A write already sent can still
+take effect; bytes a read packet delivers after a stop or after the claim is
+lost are not counted.
 
 | Request | AmigaDOS | Notes |
 |---|---|---|

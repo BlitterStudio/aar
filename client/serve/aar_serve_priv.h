@@ -305,18 +305,15 @@ struct aar_serve_pending_reply {
     struct aar_serve_done done;
 };
 
-struct aar_serve_file_packet {
-    struct StandardPacket packet;
-    uint8_t buffer[AAR_SERVE_IO_CHUNK];
-};
-
 struct aar_serve_file_transfer {
     struct MsgPort *port;
-    struct aar_serve_file_packet *storage;
+    struct StandardPacket *storage;
     struct aar_serve_req req;
     BPTR fh;                     /* nonzero while a DOS packet owns storage */
+    uint32_t slot;               /* the descriptor's slot, for the packet size */
     uint32_t count;              /* bytes already transferred */
     uint32_t chunk;              /* bytes requested in the packet now out */
+    uint32_t sent_us;            /* when the packet went out */
 };
 
 /* ---- Network (aar_serve_net.c) ---------------------------------------------------------- */

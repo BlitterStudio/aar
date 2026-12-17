@@ -572,9 +572,9 @@ mutant("no-pass", "lease_gate", SHELL,
 mutant("isr-does-nothing", "lease_gate", SHELL,
        ("    aar_core_vblank(&b->core);\n}", "    (void)b;\n}"))
 mutant("ctrl-c-ignored", "load_file", SHELL,
-       ("        if (X_CTRL_C()) {", "        if (0) {"))
+       ("            if (X_CTRL_C())\n", "            if (0)\n"))
 mutant("read-chunk-uncapped", "load_file", SHELL,
-       ("        if (n > AAR_LOAD_CHUNK_BYTES)\n            n = AAR_LOAD_CHUNK_BYTES;\n", ""))
+       ("        if (n > chunk_max)\n            n = chunk_max;\n", ""))
 mutant("file-left-open", "load_file", SHELL,
        ("    X_FILE_CLOSE(f);\n    if (rc == AAR_OK)\n        rc = aar_core_load_end(c, h);",
         "    if (rc == AAR_OK)\n        rc = aar_core_load_end(c, h);"))
@@ -634,8 +634,8 @@ mutant("transfer-length-unchecked", "serve_core", SC,
        ("    if (left > req->buf_len || (left && !req->buf))\n        return AAR_E_INVAL;",
         "    if (0)\n        return AAR_E_INVAL;", 2))
 mutant("write-after-loss", "serve_core", SC,
-       ("        if (!open_step_allowed(d)) {\n            err = AAR_E_IO;\n            break;\n        }\n        memcpy(f->io, req->buf + put, chunk);",
-        "        memcpy(f->io, req->buf + put, chunk);"))
+       ("        if (!open_step_allowed(d)) {\n            err = AAR_E_IO;\n            break;\n        }\n        n = file_packet(f, index, 1, req->buf + put, chunk, &transport_ok, &io);",
+        "        n = file_packet(f, index, 1, req->buf + put, chunk, &transport_ok, &io);"))
 mutant("write-of-nothing-is-ok", "serve_core", SC,
        ("        if (n == 0) {\n            err = AAR_E_NOSPC;\n            break;\n        }\n", ""))
 mutant("short-read-goes-on", "serve_core", SC,
@@ -1078,8 +1078,8 @@ mutant("mutation-ignores-every-stop-but-a-break", "serve_core", SC,
        ("    return aar_serve_mutation_allowed(d->live(d->ctx), d->stopping(d->ctx));",
         "    return aar_serve_mutation_allowed(d->live(d->ctx), d->user_break(d->ctx));"))
 mutant("write-runs-while-stopping", "serve_core", SC,
-       ("        if (!open_step_allowed(d)) {\n            err = AAR_E_IO;\n            break;\n        }\n        memcpy(f->io, req->buf + put, chunk);",
-        "        if (!d->live(d->ctx)) {\n            err = AAR_E_IO;\n            break;\n        }\n        memcpy(f->io, req->buf + put, chunk);"))
+       ("        if (!open_step_allowed(d)) {\n            err = AAR_E_IO;\n            break;\n        }\n        n = file_packet(f, index, 1, req->buf + put, chunk, &transport_ok, &io);",
+        "        if (!d->live(d->ctx)) {\n            err = AAR_E_IO;\n            break;\n        }\n        n = file_packet(f, index, 1, req->buf + put, chunk, &transport_ok, &io);"))
 mutant("stopping-ignores-an-asked-stop", "serve_policy", SH,
        ("aar_serve_user_break(ctrl_c_pending, user_stop) || stop_asked != 0 ||", "aar_serve_user_break(ctrl_c_pending, user_stop) ||"))
 mutant("stopping-ignores-the-platform-stopping", "serve_policy", SH,

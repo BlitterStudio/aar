@@ -486,6 +486,9 @@ decides at the claim). `STATUS` and `RELEASE` are available through the
 library's ZZ9000 extension (`libraries/aar_zz9000.h`). Without the board or the
 firmware the library has no platform and aar-run says so and returns 20. The
 firmware SDK package ships `C/aar-run`, its icon and `Docs/aar-run.guide`.
+A firmware that offers the large load buffer takes the image in 4 MiB chunks,
+an older one in 64 KiB chunks, and file reads and writes reach aar-run in
+requests of up to 4 MiB on a fast volume.
 
 ## How aar-run talks to the platform
 
@@ -516,7 +519,7 @@ each buffer it wants aar-run to use in the request that needs it.
    turns the lock into a full path with `NameFromLock`. `AARLoadFile` opens and
    reads that path in chunks and has the platform validate and relocate the
    image. A stalled device holds up the load (the lease does not depend on it),
-   and Ctrl-C is honoured between 64 KiB chunks. A refusal prints `load
+   and Ctrl-C is honoured between reads of at most 256 KiB. A refusal prints `load
    refused:` with the reason, as the library reports it in the status (a
    platform limit means `HOSTMEM` or `MAXMEM` is too large). If the loader
    rejects the app API, aar-run prints `load failed (incompatible AAR API
@@ -773,8 +776,9 @@ are rejected, and so is a link whose target lies outside it. Paths containing
 `ABS`, file open, stat, and directory-list requests use `GetDeviceProc` and try
 later multi-directory assign candidates after `ERROR_OBJECT_NOT_FOUND`. This is
 path hygiene for an app that is already trusted; it is not an isolation
-boundary. File reads and writes are chunked at 8 KiB so one request does not
-hold the serving loop for long. A stalled AmigaDOS volume can still block its
+boundary. File reads and writes go straight between AmigaDOS and the request
+buffer, in packets sized to take about 250 ms at the rate the descriptor's
+last packet ran, up to 256 KiB (see the serving loop's Files section). A stalled AmigaDOS volume can still block its
 DOS call. The claim stays alive meanwhile, because the library renews the
 lease.
 
