@@ -465,6 +465,7 @@ struct aar_serve {
         uint8_t *strip;                 /* scaled rows on their way to p96WritePixelArray */
         uint32_t strip_bytes;
         uint32_t scr_w, scr_h;          /* size of the screen the surface is on */
+        int blank_waited;               /* the last present slept until the board's blank */
         ULONG mode_id;                  /* the DisplayID shown (0 unknown) */
         char title_buf[256];            /* the title of the window or screen, ISO-8859-1 */
         APTR pointer_obj;               /* the custom pointer set, or NULL */
@@ -518,6 +519,11 @@ struct aar_serve {
         struct timerequest *io;
         struct Device *base;            /* timer.device's base for GetSysTime */
         int pending;
+        /* A second request for a sleep inside a pass, when io may be pending:
+         * the wait for the board's vertical blank. Made at the first use. */
+        struct MsgPort *sleep_port;
+        struct timerequest *sleep_io;
+        int sleep_failed;               /* it could not be made: do not try again */
     } tm;
 
     /* ---- aar_serve_host.c: locale, environment and clipboard ---------------------------- */

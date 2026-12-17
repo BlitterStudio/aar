@@ -134,6 +134,13 @@ typedef struct aar_client_ext_zz9000 {
      * through the return. AAR_OK after the copy; a negative AAR_E_* on refusal. */
     LONG (*surface_copy)(const void *src, ULONG src_pitch, void *dst,
                          ULONG dst_pitch, ULONG row_bytes, ULONG rows);
+    /* When the card's output next starts a vertical blank, for a Picasso96
+     * screen whose bitmap has screen_board_mem_base as P96BMA_BOARDMEMBASE.
+     * AAR_OK with *us 0 while the output is in its vertical blank, else the
+     * microseconds until the next blank starts (less than one frame).
+     * AAR_E_NOSYS, with *us 0, when the screen is on another board, the
+     * firmware cannot tell, or the output does not show the RTG screens. */
+    LONG (*scanout_blank_in)(const void *screen_board_mem_base, ULONG *us);
 } aar_client_ext_zz9000;
 
 #define AAR_CLIENT_EXT_ZZ9000_COVERS(ext, field) \

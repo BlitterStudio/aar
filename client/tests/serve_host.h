@@ -2607,8 +2607,11 @@ HX_UNUSED static void hx_load_rgb32(struct ViewPort *vp, const ULONG *table)
     hx_palette_changes = hx_changes;
 }
 
+HX_UNUSED static unsigned long hx_tof_calls;
+
 HX_UNUSED static void hx_wait_tof(void)
 {
+    hx_tof_calls++;
     hx_run_for(hx_vblank_us);
 }
 
@@ -2632,8 +2635,14 @@ HX_UNUSED static void hx_enable_zz9000_window_blit(void)
     hx_pub_board_mem_base = 0x40100000u;
     hx_zz9000_blitter = true;
 }
-/* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free. */
+/* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free,
+ * 4 through surface_copy. */
 HX_UNUSED static int hx_surface_ext;
+/* What the card answers to scanout_blank_in for the public screen's board. */
+HX_UNUSED static LONG hx_blank_rc;
+HX_UNUSED static ULONG hx_blank_us;
+HX_UNUSED static unsigned long hx_blank_calls;
+HX_UNUSED static uint64_t hx_blit_at;   /* hx_now at the last BltBitMapRastPort */
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
 HX_UNUSED static int hx_exec_mem_in_arena;
@@ -3221,11 +3230,25 @@ static void hx_canvas_draw(const struct RenderInfo *ri, UWORD sx, UWORD sy,
                (uint32_t)w * bpp);
 }
 
+HX_UNUSED static LONG hx_scanout_blank_in(const void *board, ULONG *us)
+{
+    hx_blank_calls++;
+    *us = 0;
+    if (hx_blank_rc != AAR_OK)
+        return hx_blank_rc;
+    if ((uintptr_t)board != hx_pub_board_mem_base)
+        return AAR_E_NOSYS;
+    *us = hx_blank_us;
+    return AAR_OK;
+}
+
 HX_UNUSED static void hx_blt_bitmap_rastport(struct BitMap *bm, UWORD sx, UWORD sy,
                                              struct RastPort *rp, UWORD dx, UWORD dy,
                                              UWORD w, UWORD h, ULONG minterm)
 {
     struct RenderInfo ri = { bm->Planes[0], (WORD)bm->BytesPerRow, 0, (RGBFTYPE)bm->hx_rgb };
+
+    hx_blit_at = hx_now;
 
     if (hx_p96_locked || hx_blit_pending || minterm != 0xc0u || rp->BitMap != &hx_pub_screen.bm ||
         bm->hx_rgb != rp->BitMap->hx_rgb || (ULONG)sx + w > bm->hx_width || (ULONG)sy + h > bm->Rows)
@@ -3599,10 +3622,13 @@ HX_UNUSED static const aar_client_ext_zz9000 *hx_aar_ext(void)
     table = *ext;
     table.surface_can_copy = hx_surface_can_copy;
     table.surface_copy = hx_surface_copy;
+    table.scanout_blank_in = hx_scanout_blank_in;
     if (hx_surface_ext == 1)
         table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
     else if (hx_surface_ext == 3)
         table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_can_copy);
+    else if (hx_surface_ext == 4)
+        table.size = (ULONG)offsetof(aar_client_ext_zz9000, scanout_blank_in);
     return &table;
 }
 
@@ -3768,6 +3794,10 @@ HX_UNUSED static void hx_reset(void)
     hx_pub_mode_id = 0x50002UL;
     memset(&hx_pub_screen, 0, sizeof(hx_pub_screen));
     hx_surface_ext = 0;
+    hx_blank_rc = AAR_E_NOSYS;
+    hx_blank_us = 0;
+    hx_blank_calls = hx_tof_calls = 0;
+    hx_blit_at = 0;
     hx_exec_mem_in_arena = 0;
     hx_arena_mem_live = 0;
     hx_pub_scanout = 0;

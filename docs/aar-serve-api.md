@@ -129,8 +129,10 @@ until `free`. It must be nameable with `AARSharedToken`. It returns `AAR_OK`
 with a nonzero allocation handle and its address, or `AAR_E_NOSYS` to let the
 loop try public memory. The optional `can_copy` and `copy` callbacks must be
 supplied together. They qualify the source against the screen's board and copy
-into a locked staging bitmap, respectively. All four calls receive the table's
-`ctx`. Set `report_scanout` if the runtime can use the owning screen's token.
+into a locked staging bitmap, respectively. The optional `blank_in` callback
+says when the output of the screen's board next starts a vertical blank (see
+`AAR_DISPLAY_VSYNC` below). All calls receive the table's `ctx`. Set
+`report_scanout` if the runtime can use the owning screen's token.
 
 Reasons: `AAR_SERVE_WHY_BREAK` (Ctrl-C, also the raw key in the display window),
 `AAR_SERVE_WHY_WINDOW` (the input window was closed), `AAR_SERVE_WHY_CONSOLE`,
@@ -231,6 +233,16 @@ window. Picasso96 handles clipping and refresh. The app still maps the same
 stable surface. If the callback is missing or declines, or staging fails, the
 loop draws with `p96WritePixelArray`.
 
+A window or scaled display opened with `AAR_DISPLAY_VSYNC` is paced by
+`WaitTOF` after each frame is drawn. That is the chipset's vertical blank, which
+has no fixed relation to an RTG board's scanout, so the frame can be drawn while
+the board shows the window and the picture tears. When the `surface` table has
+`blank_in` and it answers `AAR_OK` with less than 50 ms, the loop instead sleeps
+on `timer.device` until the board's output starts its vertical blank, draws the
+frame then, and does not call `WaitTOF`. A copy that starts at the blank and runs
+from the top row down stays ahead of the beam if it is fast enough. Any other
+answer keeps `WaitTOF`.
+
 A platform that requests scanout reporting can get the owning screen's bitmap
 token in the spare word of `DISPLAY_OPEN`, with `AAR_DISP_REPLY_SCANOUT`. The
 loop names the bitmap with `AARSharedToken` without locking it. This token is
@@ -239,6 +251,7 @@ not an app buffer, and a resize does not replace it.
 **ZZ9000 note.** With no `surface` hook, the reference binding uses the library's
 [ZZ9000 extension](aar-client-api.md#zz9000-extension) if available. It requests
 scanout reporting and uses on-card staging on compatible Zorro III firmware.
+Its `blank_in` uses the extension's `scanout_blank_in` where the library has it.
 
 `AAR_DISPLAY_RESIZABLE` needs `AAR_DISPLAY_WINDOW`: the window gets a size gadget
 in its border and the input window's `IDCMP_NEWSIZE` becomes `AAR_EV_RESIZE` with
