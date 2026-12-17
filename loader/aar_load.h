@@ -112,8 +112,10 @@ struct aar_load_plan {
     struct aar_load_reloc reloc[AAR_LOAD_MAX_RELOCS];
 
     /* The AAR note (spec 2.3). The validator checks magic, version, profile,
-     * API major/minor and stack size. Group bits are reported unchanged;
-     * the platform checks required groups and admits the heap and stack. */
+     * API major/minor and the structural stack size (see aar_image.h). Group
+     * bits are reported unchanged; the platform checks required groups,
+     * refuses a stack above its own maximum with AAR_E_INVAL and admits the
+     * heap and stack. */
     uint32_t note_version;
     uint32_t api_major;
     uint32_t api_minor_required;

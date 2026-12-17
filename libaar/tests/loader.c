@@ -998,9 +998,10 @@ static int file_read(void *user, uint64_t offset, void *dst, uint32_t count)
 /* Plans and places the image. Returns the base the app runs at (the memory
  * mapped, `*mapped` bytes of the span rounded to pages, then one spare page for
  * the A64 entry stub of ENTRY_CONTRACT), or NULL. *entry is the address of the
- * entry point. */
+ * entry point, *stack_bytes the stack the note asks for (1 MiB for 0). */
 static uint8_t *load_image(const uint8_t *img, size_t size, const char *path,
-                           size_t *mapped, int *relocs, uint64_t *entry)
+                           size_t *mapped, int *relocs, uint64_t *entry,
+                           uint32_t *stack_bytes)
 {
     struct file_source src;
     struct aar_load_plan plan;
@@ -1042,6 +1043,7 @@ static uint8_t *load_image(const uint8_t *img, size_t size, const char *path,
         fprintf(stderr, "%s: could not be placed (code %d): %s\n", path, rc, why ? why : "?");
         return NULL;
     }
+    *stack_bytes = plan.stack_bytes ? plan.stack_bytes : AAR_NOTE_DEFAULT_STACK_BYTES;
     *relocs = 0;
     for (i = 0; i < plan.nrelocs; i++)
         *relocs += (int)plan.reloc[i].count;
@@ -1054,8 +1056,9 @@ static uint8_t *load_image(const uint8_t *img, size_t size, const char *path,
  *
  * The plain entry above is a C call: link register, scratch registers and
  * floating-point state are whatever the loader had. With ENTRY_CONTRACT set the
- * image is entered with r0/x0 the table, r1/w1 argc, r2/x2 argv, a fresh 1 MiB
- * stack (8-byte aligned on A32, 16 on A64), every other general and vector
+ * image is entered with r0/x0 the table, r1/w1 argc, r2/x2 argv, a fresh stack
+ * of the size the note asks for (1 MiB for 0; 8-byte aligned on A32, 16 on
+ * A64; a stack the loader cannot map ends the run), every other general and vector
  * register 0, lr 0 (and x29 0), FPSCR 0 (FPCR and FPSR 0). argv is the file name
  * of the image (last path component), "alpha" and "beta gamma", the first
  * words of the runner's arguments (conformance/payloads/conf.h), then the words
@@ -1066,8 +1069,6 @@ static uint8_t *load_image(const uint8_t *img, size_t size, const char *path,
  * next to the image whose last instruction is a branch patched to the entry, so
  * that no register carries the entry address.
  */
-#define APP_STACK_BYTES (1u << 20)
-
 #if defined(__aarch64__)
 __asm__(
     ".text\n"
@@ -1321,13 +1322,13 @@ static void contract_table(aar_api *api)
 #define CONTRACT_ARGV_MAX 32
 
 static void run_contract(uintptr_t entry, uint8_t *base, size_t mapped,
-                         aar_api *api, const char *elf)
+                         uint32_t stack_bytes, aar_api *api, const char *elf)
 {
     static char *contract_argv[CONTRACT_ARGV_MAX + 1] = { NULL, "alpha", "beta gamma" };
     static char words[512];
     const char *extra = getenv("ENTRY_ARGS");
     const char *slash = strrchr(elf, '/');
-    uint8_t *stack = mmap(NULL, APP_STACK_BYTES, PROT_READ | PROT_WRITE,
+    uint8_t *stack = mmap(NULL, stack_bytes, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     int n = 3;
 
@@ -1345,7 +1346,7 @@ static void run_contract(uintptr_t entry, uint8_t *base, size_t mapped,
     }
     contract_table(api);
     enter_contract(entry, base, mapped, api, n, contract_argv,
-                   stack + APP_STACK_BYTES);
+                   stack + stack_bytes);
 }
 
 int main(int argc, char **argv)
@@ -1359,6 +1360,7 @@ int main(int argc, char **argv)
     uint8_t *img;
     uint8_t *base;
     uint64_t entry_addr = 0;
+    uint32_t stack_bytes = 0;
     int (*entry)(const aar_api *, int, char **);
     int rc;
 
@@ -1374,7 +1376,8 @@ int main(int argc, char **argv)
     img = read_file(argv[1], &size);
     if (!img)
         return 2;
-    base = load_image(img, (size_t)size, argv[1], &mapped, &relocs, &entry_addr);
+    base = load_image(img, (size_t)size, argv[1], &mapped, &relocs, &entry_addr,
+                      &stack_bytes);
     if (!base)
         return 2;
     heap_base = mmap(NULL, HEAP_LIMIT, PROT_READ | PROT_WRITE,
@@ -1387,7 +1390,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "[loader] %d relocations applied, entry offset %#lx\n",
             relocs, (unsigned long)(entry_addr - (uint64_t)(uintptr_t)base));
     if (getenv("ENTRY_CONTRACT"))
-        run_contract((uintptr_t)entry, base, mapped, &api, argv[1]);
+        run_contract((uintptr_t)entry, base, mapped, stack_bytes, &api, argv[1]);
     rc = entry(&api, 2, app_argv);
     fprintf(stderr, "[loader] entry returned %d\n", rc);
     return 99;

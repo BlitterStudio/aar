@@ -546,9 +546,9 @@ Reads the AAR note of an image without loading it. It needs no handle. The
 probe applies the structural image rules of the specification (2.2 and 2.3),
 with or without section headers. `tools/aar-check` also requires the section
 headers and compares them with the segments, which is a check of build output.
-The probe does not judge the image against the platform's profiles, groups
-or memory limits. After structural validation it checks the note's app API
-version against the library's major and supported minor range.
+The probe does not judge the image against the platform's profiles, groups,
+stack maximum or memory limits. After structural validation it checks the
+note's app API version against the library's major and supported minor range.
 
 | Error | Cause |
 |---|---|

@@ -155,7 +155,8 @@ extern "C" {
  *   2 profile            AAR_PROFILE_*
  *   3 api_major          major the app was built against
  *   4 api_minor_required lowest minor that has every call the app needs
- *   5 stack_bytes        0 = 1 MiB, else 64 KiB .. platform maximum, mult. of 16
+ *   5 stack_bytes        0 = 1 MiB, else 64 KiB .. platform maximum (at least
+ *                        1 MiB; ZZ9000: 64 MiB), mult. of 16
  *   6 min_heap_mib       private heap committed at load, MiB
  *   7 groups_required    AAR_GROUP_* bits; the load fails with AAR_E_NOGROUP
  *   8 groups_optional    hint

@@ -80,12 +80,12 @@ def spec_tables(img):
         img.phdrs.append((p_type, flags, off, vaddr, filesz, memsz, align))
 
 
-def spec_check_note(img):
+def spec_check_note(img, loads):
     """check_note without the .note.aar section: the one section it asks for is
     replaced by one that covers the whole file."""
     whole = (0, tool.SHT_NOTE, tool.SHF_ALLOC, 0, 0, len(img.blob), 0, 0, 0, 0)
     img.section = lambda wanted: [whole]
-    tool.check_note(img)
+    tool.check_note(img, loads)
 
 
 def strict_code(blob):
@@ -99,7 +99,7 @@ def strict_code(blob):
         tool.check_dynamic(img, loads)
         tool.check_section_relocs(img, loads)
         tool.check_entry(img, loads)
-        tool.check_note(img)
+        tool.check_note(img, loads)
     except tool.CheckError as exc:
         return code_of(exc)
     except Exception:  # aar-check raises on some damaged input
@@ -119,7 +119,7 @@ def spec_check(blob):
         loads = tool.check_segments(img)
         tool.check_dynamic(img, loads)
         tool.check_entry(img, loads)
-        spec_check_note(img)
+        spec_check_note(img, loads)
     except tool.CheckError as exc:
         return code_of(exc), None, None
     except Exception:

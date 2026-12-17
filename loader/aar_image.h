@@ -113,7 +113,11 @@ struct aar_image_info {
  *   AAR_E_IO       `read` failed
  * The profile, the groups, the heap and the stack are not judged against a
  * platform (aar_load_plan reports them and the platform decides): the group
- * words are reported as they are, including bits that no group uses.
+ * words are reported as they are, including bits that no group uses. The
+ * stack size is checked only as far as every platform agrees: 0, or a
+ * multiple of 16 from 64 KiB, and on A32 no more than the 4 GiB address space
+ * holds beside the image (span plus stack at most 2^32). A platform's own
+ * maximum (at least 1 MiB) is the platform's to check.
  * `why`, when not NULL, receives a static string that names the rule that
  * failed (NULL on success). When the call fails, the contents of *info are
  * unspecified.

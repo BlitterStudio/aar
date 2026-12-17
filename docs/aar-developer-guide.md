@@ -900,6 +900,14 @@ time, test the `groups` word that `aar_get_info` fills for an optional group. A
 host build (a compiler that is not an Arm target, or `AAR_HOST` defined)
 expands the macros to nothing.
 
+The stack size is 0 for the default of 1 MiB, or a multiple of 16 from 64 KiB
+up to the platform's maximum. Every platform takes at least 1 MiB; the ZZ9000
+takes up to 64 MiB (see `docs/app-runtime.md` in zz9000-firmware), and a
+platform refuses a larger stack at load with `AAR_E_INVAL`. `aar-check` and
+`AARProbeFile` do not know the platform, so they check only what every
+platform agrees on: the minimum, the multiple of 16, and on A32 that the image
+and the stack fit the 4 GiB address space together.
+
 ### With make
 
 ```make
@@ -956,7 +964,9 @@ error. `aar-check` applies the rules the runtime applies at load:
 - Relocations come from the dynamic segment and are `R_ARM_RELATIVE` (A32) or
   `R_AARCH64_RELATIVE` (A64) only, with no symbol.
 - The entry point is inside an executable segment.
-- Exactly one AAR note is present and valid.
+- Exactly one AAR note is present and valid. The stack size is checked as
+  far as every platform agrees (see [The note](#the-note)), not against a
+  platform's maximum.
 - An A64 image has no thread-local storage: no `PT_TLS` and no TLS section.
   This rule is the SDK's, not the standard's ([Threads](#threads)); an A32
   image may have `PT_TLS`.

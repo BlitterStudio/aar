@@ -547,6 +547,77 @@ static void test_note_words(void)
     }
 }
 
+/* The stack word (spec 2.3) is judged only as far as every platform agrees.
+ * Above 1 MiB the platform's maximum decides (the ZZ9000's is 64 MiB), so 2 and
+ * 64 MiB pass the image rules. On A32 the image and the stack share 4 GiB: a
+ * stack above 2^32 less the span is AAR_E_INVAL, and a large image lowers that
+ * ceiling. A64 holds any stack the word can name. */
+static int stack_check(const uint8_t *b, size_t len, uint32_t *reported,
+                       const char **why)
+{
+    struct aar_image_info info;
+    struct mem m;
+    int rc;
+
+    mem_init(&m, b, len, 512);
+    rc = aar_image_check(mem_read, &m, len, 0, &info, why);
+    if (rc == AAR_OK)
+        *reported = info.stack_bytes;
+    return rc;
+}
+
+static void test_stack_words(void)
+{
+    const uint32_t ok[] = { 2u << 20, 32u << 20, 64u << 20 };
+    uint32_t p, i, got;
+
+    for (p = 0; p < 2; p++) {
+        struct gen g;
+        struct gen_out o;
+        uint8_t b[GEN_CAP];
+        struct aar_load_plan plan;
+        const char *why;
+        uint32_t ehsz = p ? 64u : 52u, phsz = p ? 56u : 32u;
+        uint32_t note_off = (ehsz + 4u * phsz + 7u) & ~7u;
+        uint32_t ceiling;
+
+        memset(&g, 0, sizeof(g));
+        g.a64 = (int)p;
+        for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+            gen_image(b, &g, &o);
+            gen_put32(b, note_off + 36, ok[i]);
+            got = 0;
+            CHECK(stack_check(b, o.len, &got, &why) == AAR_OK && got == ok[i]);
+            CHECK(plan_of(b, o.len, &plan, &why) == AAR_OK && plan.stack_bytes == ok[i]);
+        }
+        gen_image(b, &g, &o);
+        ceiling = (uint32_t)(((1ull << 32) - o.span) & ~15ull);
+        gen_put32(b, note_off + 36, 0xFFFFFFF0u);
+        if (p) {
+            CHECK(stack_check(b, o.len, &got, &why) == AAR_OK &&
+                  got == 0xFFFFFFF0u);
+            continue;
+        }
+        why = NULL;
+        CHECK(stack_check(b, o.len, &got, &why) == AAR_E_INVAL && why);
+        CHECK(plan_of(b, o.len, &plan, &why) == AAR_E_INVAL);
+        gen_put32(b, note_off + 36, ceiling);
+        CHECK(stack_check(b, o.len, &got, &why) == AAR_OK && got == ceiling);
+        gen_put32(b, note_off + 36, ceiling + 16u);
+        CHECK(stack_check(b, o.len, &got, &why) == AAR_E_INVAL);
+        CHECK(plan_of(b, o.len, &plan, &why) == AAR_E_INVAL);
+
+        /* An image of almost 4 GiB of bss leaves room for 32 MiB, not 64. */
+        g.bss = 0xFC000000u;
+        gen_image(b, &g, &o);
+        CHECK(o.span > 0xFC000000u && o.span + (32u << 20) <= (1ull << 32));
+        gen_put32(b, note_off + 36, 32u << 20);
+        CHECK(stack_check(b, o.len, &got, &why) == AAR_OK);
+        gen_put32(b, note_off + 36, 64u << 20);
+        CHECK(stack_check(b, o.len, &got, &why) == AAR_E_INVAL);
+    }
+}
+
 /* spec 2.2 rule 4: exactly one PT_DYNAMIC, even when the image has no
  * relocations. Rule 5: every relocation target, with room for the whole word,
  * lies inside the memory (p_memsz, so the bss counts) of a PT_LOAD. */
@@ -676,6 +747,7 @@ int main(int argc, char **argv)
     test_profiles();
     test_images();
     test_note_words();
+    test_stack_words();
     test_dynamic_and_targets();
     test_clang_fixture(argv[1]);
     return finish("place_test");
