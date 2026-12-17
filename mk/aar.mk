@@ -162,7 +162,7 @@ AAR_CXX_EH_FLAGS := -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-
 endif
 AAR_APP_CXXFLAGS := $(AAR_PROFILE_FLAGS) -fPIE -O2 -fno-strict-aliasing \
 	-ffunction-sections -fdata-sections $(AAR_CXX_EH_FLAGS) \
-	-ffp-contract=off -Wall -Wextra -Werror -std=c++17 $(AAR_CXX_INC_FLAGS) \
+	-ffp-contract=off -Wall -Wextra -Werror -std=gnu++17 $(AAR_CXX_INC_FLAGS) \
 	-I$(AAR_SDK)/include $(AAR_POSIX_INC) $(AAR_MODE_DEFS) $(AAR_EXTRA_CXXFLAGS)
 AAR_DEPFLAGS := -MMD -MP
 AAR_ELF := $(BUILD)/$(APP).elf
