@@ -4,9 +4,11 @@
 
   make_images.py OUTFILE
 
-The image is the minimal valid A32 image of tests/aar_check_test.py, the one
-tools/aar-check accepts. client/tests/shell_test.c probes it through the fake
-dos.library and loads it through the reference platform.
+The image is a valid A32 image of tests/aar_check_test.py, one tools/aar-check
+accepts, with 300 relocations: a 2400-byte table, so a probe without a cache
+needs several reads of it and one with a cache a single read.
+client/tests/shell_test.c probes it through the fake dos.library and loads it
+through the reference platform.
 """
 
 import os
@@ -23,7 +25,7 @@ def main(argv):
         sys.stderr.write(__doc__)
         return 2
     with open(argv[1], "wb") as fh:
-        fh.write(corpus.build("a32"))
+        fh.write(corpus.build("a32", reloc_count=300))
     return 0
 
 

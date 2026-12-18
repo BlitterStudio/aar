@@ -601,7 +601,8 @@ static void test_probe(void)
     hx_files[3] = (struct hx_file){ "Work:none", good_image, 0, 0, 0 };
     memset(&info, 0xEE, sizeof(info));
     info.size = sizeof(info);
-    /* The image fits in the cache's head: one read, and the cache goes back. */
+    /* The image fits in the cache's head: one read, and the cache goes back.
+     * Without the cache its relocation table alone takes five. */
     hx_file_reads = 0;
     CHECK(v_probe_file("Work:good.elf", &info) == AAR_OK);
     CHECK(hx_file_reads == 1 && hx_bufs_live == 0);
@@ -622,9 +623,11 @@ static void test_probe(void)
     hx_fail_read_at = 0;
     /* Without memory for the cache the probe still answers, in small reads. */
     hx_fail_buf = 1;
+    hx_file_reads = 0;
     memset(&info, 0xEE, sizeof(info));
     info.size = sizeof(info);
     CHECK(v_probe_file("Work:good.elf", &info) == AAR_OK && !hx_fail_buf);
+    CHECK(hx_file_reads >= 5);
     CHECK(memcmp(&info, &mem, sizeof(info)) == 0 && hx_bufs_live == 0);
     memset(&info, 0xEE, sizeof(info));
     info.size = 16; /* a small structure: the call fills that much */
