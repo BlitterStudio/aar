@@ -941,7 +941,7 @@ mutant("hook-table-size-unchecked", "hooks_size", "client/serve/aar_serve_priv.h
        ("     (s)->cfg.hooks->size >= offsetof(aar_serve_hooks, field) +               \\\n                             sizeof((s)->cfg.hooks->field) &&                 \\\n", ""))
 mutant("dos-wait-leaves-the-heartbeat-unarmed", "heartbeat_after_locate", "client/serve/aar_serve_dos.c",
        ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n", ""),
-       loop_case="test_the_heartbeat_runs_after_a_call_made_outside_the_loop")
+       loop_case="test_the_heartbeat_is_armed_after_an_abandoned_locate")
 mutant("pending-timer-never-shortened", "timer_shorten", SL,
        ("        if (s->tm.armed_us <= us)\n            return;\n", "        return;\n"))
 mutant("destroy-lets-a-dos-wait-arm-the-timer", "heartbeat_after_locate", SL,
