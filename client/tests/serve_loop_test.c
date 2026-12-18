@@ -2865,6 +2865,46 @@ static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
     finish();
 }
 
+/* A heartbeat armed before a DOS packet comes at any point of its wait (in a
+ * step, every poll_us of the step's work): it does not read the claim's status,
+ * a library call that costs about as much as the packet on the A4000. A tick
+ * the wait armed itself does, so a long wait still sees a lost claim. */
+static void test_a_kept_heartbeat_does_not_check_the_claim_in_a_short_packet(void)
+{
+    struct comp c;
+    unsigned long before, quiet, ticked, slow;
+
+    setup("timer_claim_check");
+    data_dir();
+    make_serve(); /* the heartbeat comes in poll_us, 1 ms */
+    put_str(0x100, "hello.txt");
+    /* a stat whose packets end before the heartbeat */
+    hx_vol_delay_us = 100;
+    CHECK(post(AAR_OP_FILE_STAT, 1, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    quiet = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK && S->tm.pending);
+    /* the same with the heartbeat coming in its first packet */
+    hx_run_for(950u - hx_now);
+    hx_vol_delay_us = 200;
+    CHECK(post(AAR_OP_FILE_STAT, 2, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    ticked = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK && hx_now > 1000u);
+    CHECK(ticked == quiet);
+    /* packets of several ticks each: the wait's own ticks check */
+    hx_vol_delay_us = 2500;
+    CHECK(post(AAR_OP_FILE_STAT, 3, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    slow = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK);
+    CHECK(slow > quiet);
+    finish();
+}
+
 /* The loop can be late (a DOS wait, a low priority task on a busy machine): AHI
  * keeps playing out of its two 60 ms requests, so a 60 ms stall leaves AHI busy
  * and the counters at 0. */
@@ -5592,6 +5632,7 @@ static const struct {
     T(test_workbench_project_uses_dostrue_from_name_from_lock),
     T(test_ahi_that_runs_dry_is_counted_and_buffered_again),
     T(test_a_multi_packet_read_costs_one_timer_abort_per_packet),
+    T(test_a_kept_heartbeat_does_not_check_the_claim_in_a_short_packet),
     T(test_a_sixty_ms_loop_stall_does_not_starve_ahi),
     T(test_a_real_time_ring_gets_whole_requests_and_no_gap),
     T(test_a_replacement_display_is_recorded_and_completable),

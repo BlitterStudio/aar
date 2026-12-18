@@ -755,6 +755,7 @@ static int dos_packet_async(struct aar_serve *s, struct MsgPort *handler,
     int abandoned = 0;
     int ctrl_c;
     int owned;
+    int own_tick;
 
     if (result_out)
         *result_out = -1;
@@ -806,6 +807,7 @@ static int dos_packet_async(struct aar_serve *s, struct MsgPort *handler,
     packet->sp_Pkt.dp_Arg5 = arg5;
     X_PUT_MSG(handler, &packet->sp_Msg);
     /* A heartbeat already on its way within poll_us serves this wait too. */
+    own_tick = !s->tm.pending;
     timer_arm(s);
     mask = (1UL << port->mp_SigBit) | (s->cfg.break_mask & SIGBREAKF_CTRL_C);
     if (s->tm.port)
@@ -821,13 +823,18 @@ static int dos_packet_async(struct aar_serve *s, struct MsgPort *handler,
         }
         if (s->tm.port && (signals & (1UL << s->tm.port->mp_SigBit))) {
             timer_reap(s);
-            if (aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {
+            /* A heartbeat armed before this packet comes at any point of the
+             * wait, in a step every poll_us of its work: the claim is checked
+             * once this wait has had a whole tick of its own (the end of the
+             * step checks it anyway). */
+            if (own_tick && aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {
                 abandoned = 1;
                 if (ownership_lost)
                     *ownership_lost = 1;
             }
             if (!abandoned)
                 timer_arm(s);
+            own_tick = 1;
         }
         message = X_GET_MSG(port);
         if (!aar_serve_packet_keep_waiting(message != NULL))

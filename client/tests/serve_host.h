@@ -3908,7 +3908,8 @@ HX_UNUSED static void hx_reset(void)
 #define X_FREE_VISUAL_INFO(s, vi) ((void)(s), hx_free_visual_info(vi))
 #define X_LAYOUT_MENUS(s, m, vi) ((void)(s), hx_layout_menus((m), (vi)))
 
-#define X_AAR_STATUS(h, st) aar_core_status(hx_aar, (h), (st))
+HX_UNUSED static unsigned long hx_status_reads; /* AARStatus calls: each is a library call */
+#define X_AAR_STATUS(h, st) (hx_status_reads++, aar_core_status(hx_aar, (h), (st)))
 #define X_AAR_STOP(h) aar_core_stop(hx_aar, (h))
 #define X_AAR_SERVICE_NEXT(h, r) aar_core_service_next(hx_aar, (h), (r))
 #define X_AAR_SERVICE_REPLY(h, r) aar_core_service_reply(hx_aar, (h), (r))

@@ -991,8 +991,13 @@ mutant("dos-wait-in-a-step-arms-the-timer", "timer_ops", "client/serve/aar_serve
        ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n",
         "    else\n        timer_arm_for(s, 1u);\n"))
 mutant("dos-wait-takes-the-heartbeat-back", "timer_ops", "client/serve/aar_serve_dos.c",
-       ("    /* A heartbeat already on its way within poll_us serves this wait too. */\n    timer_arm(s);",
-        "    timer_reap(s);\n    timer_arm(s);"))
+       ("    own_tick = !s->tm.pending;\n    timer_arm(s);",
+        "    timer_reap(s);\n    own_tick = !s->tm.pending;\n    timer_arm(s);"))
+mutant("kept-heartbeat-checks-the-claim", "timer_claim_check", "client/serve/aar_serve_dos.c",
+       ("            if (own_tick && aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {",
+        "            if (aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {"))
+mutant("own-tick-never-checks-the-claim", "timer_claim_check", "client/serve/aar_serve_dos.c",
+       ("            own_tick = 1;\n        }", "        }"))
 mutant("ahi-dry-not-counted", "ahi_gaps", "client/serve/aar_serve_ahi.c",
        ("            s->ahi.gaps++;", "            ;"))
 mutant("ahi-end-of-a-sound-counted-as-dry", "ahi_audio", "client/serve/aar_serve_ahi.c",
