@@ -31,10 +31,10 @@ SECTIONS {
 	. = 0;
 
 	/*
-	 * The note, the dynamic table and the relocation table come first, right
-	 * after the ELF and program headers, so a launcher that checks an image
-	 * before it loads it (AARProbeFile) reads them from the start of the file
-	 * in order and does not seek to its end.
+	 * The note and the dynamic table come first, right after the ELF and
+	 * program headers, so a launcher that checks an image before it loads it
+	 * (AARProbeFile) finds them in the first block of the file. The
+	 * relocation table ends the segment, where a packer can cut it off.
 	 */
 	.note.aar : {
 		KEEP(*(.note.aar))
@@ -47,6 +47,15 @@ SECTIONS {
 	.hash : { *(.hash) } :text
 	.gnu.hash : { *(.gnu.hash) } :text
 
+	.text : {
+		*(.text.aar_start)
+		*(.text .text.*)
+	} :text
+
+	.rodata : {
+		*(.rodata .rodata.*)
+	} :text
+
 	/*
 	 * RELA is the only table type of this profile. Keep the records so
 	 * --gc-sections cannot drop what the loader reads. The output section must
@@ -55,15 +64,6 @@ SECTIONS {
 	.rela.dyn : {
 		KEEP(*(.rela.dyn))
 		KEEP(*(.rela.plt))
-	} :text
-
-	.text : {
-		*(.text.aar_start)
-		*(.text .text.*)
-	} :text
-
-	.rodata : {
-		*(.rodata .rodata.*)
 	} :text
 
 	. = ALIGN(4096);

@@ -29,10 +29,10 @@ SECTIONS {
 	. = 0;
 
 	/*
-	 * The note, the dynamic table and the relocation table come first, right
-	 * after the ELF and program headers, so a launcher that checks an image
-	 * before it loads it (AARProbeFile) reads them from the start of the file
-	 * in order and does not seek to its end.
+	 * The note and the dynamic table come first, right after the ELF and
+	 * program headers, so a launcher that checks an image before it loads it
+	 * (AARProbeFile) finds them in the first block of the file. The
+	 * relocation table ends the segment, where a packer can cut it off.
 	 */
 	.note.aar : {
 		KEEP(*(.note.aar))
@@ -44,16 +44,6 @@ SECTIONS {
 	.dynstr : { *(.dynstr) } :text
 	.hash : { *(.hash) } :text
 	.gnu.hash : { *(.gnu.hash) } :text
-
-	/*
-	 * RELA is the only table type of this profile. Keep the records so
-	 * --gc-sections cannot drop what the loader reads. The output section must
-	 * be named .rela.dyn: ld types a section of that name as SHT_RELA.
-	 */
-	.rela.dyn : {
-		KEEP(*(.rela.dyn))
-		KEEP(*(.rela.plt))
-	} :text
 
 	.text : {
 		*(.text.aar_start)
@@ -75,6 +65,16 @@ SECTIONS {
 		LONG(0)
 	} :text
 	/* cxx-unwind-end */
+
+	/*
+	 * RELA is the only table type of this profile. Keep the records so
+	 * --gc-sections cannot drop what the loader reads. The output section must
+	 * be named .rela.dyn: ld types a section of that name as SHT_RELA.
+	 */
+	.rela.dyn : {
+		KEEP(*(.rela.dyn))
+		KEEP(*(.rela.plt))
+	} :text
 
 	. = ALIGN(4096);
 

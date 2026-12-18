@@ -55,8 +55,8 @@ typedef int (*aar_probe_read_fn)(void *user, uint32_t offset, void *dst,
  * `cache` is memory the probe may use for the call, `cache_bytes` of it; NULL
  * or fewer than AAR_PROBE_CACHE_MIN bytes reads without one. With a cache the
  * probe reads the start of the file into the first half once and keeps it
- * (the headers and, in an image of the SDK linker scripts, the note, the
- * dynamic table and the start of the relocation table), and reads the rest of
+ * (the headers and, in an image of the SDK linker scripts, the note and the
+ * dynamic table), and reads the rest of
  * what it needs through the other half, in reads of up to half the cache. A
  * read that continues a table starts where the previous one ended, so a file
  * reader seeks only when the probe moves to another part of the file. The
