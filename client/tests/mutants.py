@@ -587,8 +587,14 @@ mutant("tags-applied-as-walked", "tag_list", SHELL,
 mutant("bad-tag-before-bad-handle", "owner_stale", SHELL,
        ("    rc = aar_core_check(&g_base->core, h);\n    if (rc != AAR_OK)\n        return rc;\n    aar_core_tags_init(&t);", "    aar_core_tags_init(&t);"))
 mutant("probe-file-left-open", "probe", SHELL,
-       ("    rc = aar_probe_source(file_read, &r, (uint32_t)size, info, NULL);\n    X_FILE_CLOSE(r.file);",
-        "    rc = aar_probe_source(file_read, &r, (uint32_t)size, info, NULL);"))
+       ("        X_BUF_FREE(cache);\n    X_FILE_CLOSE(r.file);",
+        "        X_BUF_FREE(cache);"))
+mutant("probe-cache-kept", "probe", SHELL,
+       ("    if (cache)\n        X_BUF_FREE(cache);\n", ""))
+mutant("probe-without-cache", "probe", SHELL,
+       ("    rc = aar_probe_source(file_read, &r, (uint32_t)size, cache,\n"
+        "                          cache ? AAR_PROBE_CACHE_BYTES : 0u, info, NULL);",
+        "    rc = aar_probe_source(file_read, &r, (uint32_t)size, NULL, 0u, info, NULL);"))
 mutant("ext-without-platform", "ext", SHELL,
        ("    if (ensure_dispatcher(g_base) != AAR_OK)\n        return (APTR)0;\n", ""))
 mutant("tombstone-kept-after-last-close", "rename", SHELL,

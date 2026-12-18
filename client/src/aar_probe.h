@@ -6,7 +6,8 @@
  * It applies the image rules of spec 2.2 and 2.3 as the loader does: the ELF
  * header of the profile, the program
  * headers, the PT_DYNAMIC relocation tables (only RELATIVE entries, every
- * target inside a PT_LOAD), the entry point, and the AAR note (exactly one,
+ * target inside a PT_LOAD and in no relocation table), the entry point, and
+ * the AAR note (exactly one,
  * in a PT_NOTE segment, with every descriptor rule of spec 2.3). An image the
  * loader accepts is accepted, with or without section headers; the rules that
  * read section headers belong to tools/aar-check, a lint for build output. The
@@ -37,16 +38,32 @@ extern "C" {
 /*
  * A source of image bytes. Copies `count` bytes at `offset` into `dst`.
  * Returns AAR_OK, or a negative AAR_E_* (the probe returns AAR_E_IO). It is
- * only asked for bytes inside the length given to aar_probe_source, in reads
- * of at most 512 bytes for headers and table entries and sequentially, so a
- * file reader that seeks and reads is cheap enough.
+ * only asked for bytes inside the length given to aar_probe_source. Without a
+ * cache the reads are of at most 512 bytes, for headers and table entries and
+ * sequentially over a table; with one, see aar_probe_source.
  */
 typedef int (*aar_probe_read_fn)(void *user, uint32_t offset, void *dst,
                                  uint32_t count);
 
+/* The smallest cache aar_probe_source uses. */
+#define AAR_PROBE_CACHE_MIN 2048u
+
 /*
  * Probes an image of `length` bytes behind `read`. On AAR_OK, fills `info`
- * (see below). Returns:
+ * (see below).
+ *
+ * `cache` is memory the probe may use for the call, `cache_bytes` of it; NULL
+ * or fewer than AAR_PROBE_CACHE_MIN bytes reads without one. With a cache the
+ * probe reads the start of the file into the first half once and keeps it
+ * (the headers and, in an image of the SDK linker scripts, the note, the
+ * dynamic table and the start of the relocation table), and reads the rest of
+ * what it needs through the other half, in reads of up to half the cache. A
+ * read that continues a table starts where the previous one ended, so a file
+ * reader seeks only when the probe moves to another part of the file. The
+ * relocation tables are the bulk of what a probe reads: every entry is
+ * checked.
+ *
+ * Returns:
  *   AAR_OK        the image passes every check; *info is filled
  *   AAR_E_INVAL   not an acceptable image: not a little-endian ELF32 or ELF64
  *                 file, a header or note rule broken (a note profile word that
@@ -63,7 +80,8 @@ typedef int (*aar_probe_read_fn)(void *user, uint32_t offset, void *dst,
  * fills zero, and leaves `size` as it was. On failure `info` is untouched.
  */
 int aar_probe_source(aar_probe_read_fn read, void *user, uint32_t length,
-                     AARImageInfo *info, const char **why);
+                     void *cache, uint32_t cache_bytes, AARImageInfo *info,
+                     const char **why);
 
 /* The same for an image in memory. `data` needs no alignment. */
 int aar_probe_memory(const void *data, uint32_t length, AARImageInfo *info);

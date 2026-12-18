@@ -6,10 +6,10 @@
  * .note.aar and PT_DYNAMIC.
  *
  * Everything the loader relocates sits in the RW segment: the init arrays,
- * .data.rel.ro and the GOT. The RX segment holds code, read-only data and the
- * dynamic tables, and needs no relocation (link with -z text). The RW segment
- * starts on a 4 KiB boundary so a platform that maps pages can give the two
- * segments different permissions.
+ * .data.rel.ro and the GOT. The RX segment holds the note, the dynamic tables,
+ * code and read-only data, and needs no relocation (link with -z text). The RW
+ * segment starts on a 4 KiB boundary so a platform that maps pages can give
+ * the two segments different permissions.
  *
  * Link with -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 (mk/aar.mk
  * and cmake/aar.cmake do).
@@ -30,14 +30,17 @@ PHDRS {
 SECTIONS {
 	. = 0;
 
-	.text : {
-		*(.text.aar_start)
-		*(.text .text.*)
-	} :text
+	/*
+	 * The note, the dynamic table and the relocation table come first, right
+	 * after the ELF and program headers, so a launcher that checks an image
+	 * before it loads it (AARProbeFile) reads them from the start of the file
+	 * in order and does not seek to its end.
+	 */
+	.note.aar : {
+		KEEP(*(.note.aar))
+	} :text :note
 
-	.rodata : {
-		*(.rodata .rodata.*)
-	} :text
+	.dynamic : { *(.dynamic) } :text :dyn
 
 	.dynsym : { *(.dynsym) } :text
 	.dynstr : { *(.dynstr) } :text
@@ -54,11 +57,14 @@ SECTIONS {
 		KEEP(*(.rela.plt))
 	} :text
 
-	.dynamic : { *(.dynamic) } :text :dyn
+	.text : {
+		*(.text.aar_start)
+		*(.text .text.*)
+	} :text
 
-	.note.aar : {
-		KEEP(*(.note.aar))
-	} :text :note
+	.rodata : {
+		*(.rodata .rodata.*)
+	} :text
 
 	. = ALIGN(4096);
 

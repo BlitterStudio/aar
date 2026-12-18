@@ -98,6 +98,9 @@ struct aar_image_info {
     struct aar_image_load load[AAR_IMAGE_MAX_LOADS];
     uint32_t ntables;            /* 0 to AAR_IMAGE_MAX_TABLES */
     struct aar_image_table table[AAR_IMAGE_MAX_TABLES];
+    /* The virtual ranges DT_REL/DT_RELSZ and DT_RELA/DT_RELASZ name, as the
+     * tags say (0 bytes: none); no relocation targets a word inside one. */
+    uint64_t reloc_vaddr[2], reloc_bytes[2];
 };
 
 /*
