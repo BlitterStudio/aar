@@ -1226,7 +1226,20 @@ mutant("board-blank-still-waits-for-tof", "display_window_board_blank", SG,
        ("    if (s->gfx.blank_waited) {\n        s->gfx.blank_waited = 0;\n        return;\n    }\n    X_WAIT_TOF();",
         "    s->gfx.blank_waited = 0;\n    X_WAIT_TOF();"))
 mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
-       ("        us >= AAR_SERVE_BLANK_MAX_US ||", "        0 ||"))
+       ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
+        "        0 || (us && !sleep_us(s, us)))"))
+mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
+       ("    if (!wait_window_start(s, rp, y, h))\n        wait_board_blank(s, rp);",
+        "    wait_board_blank(s, rp);"))
+mutant("beam-learnt-every-frame", "display_window_beam", SG,
+       ("    if (!s->gfx.beam_frame_us && !learn_beam(s, board))",
+        "    if (!learn_beam(s, board))"))
+mutant("window-copy-overtakes-the-beam", "serve_core", SC,
+       ("    uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;",
+        "    uint32_t lo = top + guard;"))
+mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
+       ("    if (end >= copy_max + guard && end - copy_max - guard >= lo &&",
+        "    if (end >= guard && end - guard >= lo &&"))
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
