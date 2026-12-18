@@ -2646,6 +2646,15 @@ HX_UNUSED static int hx_surface_ext;
 HX_UNUSED static LONG hx_blank_rc;
 HX_UNUSED static ULONG hx_blank_us;
 HX_UNUSED static unsigned long hx_blank_calls;
+/* What surface_scale_target answers, and its calls: the last one and the
+ * last one with rows. */
+HX_UNUSED static LONG hx_scale_rc;
+HX_UNUSED static unsigned long hx_scale_calls;
+HX_UNUSED static struct {
+    const void *src;
+    void *dst;
+    ULONG dst_pitch, row_bytes, rows;
+} hx_scale_last, hx_scale_named;
 HX_UNUSED static uint64_t hx_blit_at;   /* hx_now at the last BltBitMapRastPort */
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
@@ -3246,6 +3255,20 @@ HX_UNUSED static LONG hx_scanout_blank_in(const void *board, ULONG *us)
     return AAR_OK;
 }
 
+HX_UNUSED static LONG hx_surface_scale_target(const void *src, void *dst, ULONG dst_pitch,
+                                              ULONG row_bytes, ULONG rows)
+{
+    hx_scale_calls++;
+    hx_scale_last.src = src;
+    hx_scale_last.dst = dst;
+    hx_scale_last.dst_pitch = dst_pitch;
+    hx_scale_last.row_bytes = row_bytes;
+    hx_scale_last.rows = rows;
+    if (rows)
+        hx_scale_named = hx_scale_last;
+    return hx_scale_rc;
+}
+
 HX_UNUSED static void hx_blt_bitmap_rastport(struct BitMap *bm, UWORD sx, UWORD sy,
                                              struct RastPort *rp, UWORD dx, UWORD dy,
                                              UWORD w, UWORD h, ULONG minterm)
@@ -3627,6 +3650,7 @@ HX_UNUSED static const aar_client_ext_zz9000 *hx_aar_ext(void)
     table.surface_can_copy = hx_surface_can_copy;
     table.surface_copy = hx_surface_copy;
     table.scanout_blank_in = hx_scanout_blank_in;
+    table.surface_scale_target = hx_surface_scale_target;
     if (hx_surface_ext == 1)
         table.size = (ULONG)offsetof(aar_client_ext_zz9000, surface_alloc);
     else if (hx_surface_ext == 3)
@@ -3801,6 +3825,10 @@ HX_UNUSED static void hx_reset(void)
     hx_blank_rc = AAR_E_NOSYS;
     hx_blank_us = 0;
     hx_blank_calls = hx_tof_calls = 0;
+    hx_scale_rc = AAR_E_NOSYS;
+    hx_scale_calls = 0;
+    memset(&hx_scale_last, 0, sizeof(hx_scale_last));
+    memset(&hx_scale_named, 0, sizeof(hx_scale_named));
     hx_blit_at = 0;
     hx_exec_mem_in_arena = 0;
     hx_arena_mem_live = 0;

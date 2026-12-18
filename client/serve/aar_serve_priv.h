@@ -456,6 +456,7 @@ struct aar_serve {
         ULONG surf_rgb;                 /* its RGBFB_* */
         uint32_t surf_w, surf_h, surf_bpp;
         int scaled;                     /* flips show the surface scaled */
+        int scale_named;                /* the platform was given the surface's scale target */
         uint32_t caps;                  /* the AAR_DISPCAP_* granted at the open */
         uint32_t fit_x, fit_y, fit_w, fit_h; /* where a scaled surface is drawn, in the inner area */
         uint32_t shown_w, shown_h;      /* the inner size that rectangle was made for (0: clear again) */
