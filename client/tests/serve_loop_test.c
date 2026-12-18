@@ -3744,9 +3744,10 @@ static void test_a_vsync_window_display_draws_at_the_boards_blank(void)
 /* A 640 x 480 public screen on an output of 16667 us frames, 16000 us of them
  * picture: 33.3 us per row. The window's 32 rows start at row 11 (366 us) and
  * a copy takes 3 ms, longer than the beam takes over them: once the output's
- * timing is learnt and a copy timed, each copy starts 200 us behind the beam
- * at row 11, or at once when the beam is far enough past it, and it ends
- * before the beam comes back. */
+ * timing is learnt and a copy timed, each copy starts 500 us behind the beam
+ * at row 11 (866 us), or at once when the beam is far enough past it, and
+ * early enough that the beam does not come back to its last row before it
+ * (14599 us). */
 static void test_a_vsync_window_copy_starts_behind_the_beam(void)
 {
     struct comp c;
@@ -3768,23 +3769,23 @@ static void test_a_vsync_window_copy_starts_behind_the_beam(void)
     /* the first copy is not timed yet: at the blank */
     flip_once(21);
     CHECK(hx_blit_at % 16667u >= 16000u && hx_tof_calls == 0);
-    /* the second learns the timing over one blank, then starts at 566 us */
+    /* the second learns the timing over one blank, then starts at 866 us */
     flip_once(22);
     phase = (uint32_t)(hx_blit_at % 16667u);
-    CHECK(phase >= 566u && phase < 600u);
+    CHECK(phase >= 866u && phase < 900u);
     CHECK(canvas_px4(4 + 10, 11 + 5) == 0x0A050000u);
-    /* the third comes about 4 ms into the frame, between 566 and 13833 us: it
+    /* the third comes about 4 ms into the frame, between 866 and 14599 us: it
      * starts at once (the loop takes 1 ms here), with one look at the blank
      * and no second learning */
     calls = hx_blank_calls;
     t0 = hx_now;
     flip_once(23);
     CHECK(hx_blank_calls == calls + 1 && hx_blit_at - t0 < 2000u);
-    /* a frame drawn after 13833 us waits for the next frame */
-    hx_now += 16667u - (uint32_t)(hx_now % 16667u) + 14000u;
+    /* a frame drawn after 14599 us waits for the next frame */
+    hx_now += 16667u - (uint32_t)(hx_now % 16667u) + 15000u;
     flip_once(24);
     phase = (uint32_t)(hx_blit_at % 16667u);
-    CHECK(phase >= 566u && phase < 600u && hx_tof_calls == 0);
+    CHECK(phase >= 866u && phase < 900u && hx_tof_calls == 0);
     finish();
 }
 

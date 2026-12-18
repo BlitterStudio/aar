@@ -228,7 +228,11 @@ static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 
 /* Margin of a window copy's start against the beam, both ways: the time the
  * task takes to wake and reach the card. */
-#define AAR_SERVE_BEAM_GUARD_US 200u
+#define AAR_SERVE_BEAM_GUARD_US 500u
+/* aar-run times the whole BltBitMapRastPort; the card's copy itself is up to
+ * this much shorter (about 0.5 ms on an A4000/060 with a ZZ9000). For the earliest
+ * start, which a shorter copy moves later, the copy counts as that short. */
+#define AAR_SERVE_COPY_CALL_US 1000u
 /* Reads of the blank register while the output's timing is learnt, at most. */
 #define AAR_SERVE_BEAM_POLLS 20000u
 
@@ -328,6 +332,7 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
         if (s->gfx.copy_us[i] > hi)
             hi = s->gfx.copy_us[i];
     }
+    lo = lo > AAR_SERVE_COPY_CALL_US ? lo - AAR_SERVE_COPY_CALL_US : 0u;
     wait = aar_serve_window_start_in(frame, phase, (uint32_t)top * picture / s->gfx.scr_h,
                                      h * picture / s->gfx.scr_h, lo, hi,
                                      AAR_SERVE_BEAM_GUARD_US);
