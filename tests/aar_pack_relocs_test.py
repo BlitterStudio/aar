@@ -266,6 +266,24 @@ def pack_cases():
     expect("usage: no image", proc.returncode == 2)
 
 
+def minor7_cases():
+    """An image whose note says what AAR_NOTE() emits (AAR_API_MINOR_APP, 7)
+    passes the rules of a runtime of minor 7 unpacked; packed it declares 8,
+    which such a runtime refuses."""
+    for profile, kind in (("a32", "rel"), ("a64", "rela")):
+        blob = image(profile, kind, 300, dyn_first=True, minor=tool.AAR_API_MINOR_APP)
+        rc, out, text = run_pack(blob)
+        saved = tool.AAR_API_MINOR
+        tool.AAR_API_MINOR = 7  # the rules as a runtime of minor 7 applies them
+        try:
+            expect("%s: an unpacked image passes a runtime of minor 7" % profile,
+                   tool_check(blob))
+            expect("%s: a packed image is refused by a runtime of minor 7" % profile,
+                   rc == 0 and not tool_check(out), text)
+        finally:
+            tool.AAR_API_MINOR = saved
+
+
 def tool_check(blob):
     try:
         pack_tool.validate(blob, None)
@@ -298,6 +316,7 @@ def encoder_cases():
 def main():
     encoder_cases()
     pack_cases()
+    minor7_cases()
     if FAILURES:
         sys.stderr.write("\n".join(FAILURES) + "\n")
         raise SystemExit("%d of %d aar-pack-relocs cases failed" % (len(FAILURES), COUNT[0]))

@@ -32,11 +32,13 @@ import re
 import struct
 import sys
 
-# include/aar/app.h: AAR_API_MAJOR, AAR_API_MINOR, AAR_API_MINOR_OLDEST.
+# include/aar/app.h: AAR_API_MAJOR, AAR_API_MINOR, AAR_API_MINOR_OLDEST,
+# AAR_API_MINOR_APP (the minor AAR_NOTE() declares).
 # tests/aar_check_test.py compares these numbers with the header.
 AAR_API_MAJOR = 0
 AAR_API_MINOR = 8
 AAR_API_MINOR_OLDEST = 6
+AAR_API_MINOR_APP = 7
 # The first minor whose image rules allow a RELR table (spec 2.2 rule 5).
 RELR_MINOR = 8
 
@@ -597,9 +599,9 @@ def check(path, want_profile):
 
 
 def note_bytes(profile, stack, min_heap_mib, groups_required, groups_optional):
-    """The bytes AAR_NOTE() emits: API major, AAR_API_MINOR as the minor."""
+    """The bytes AAR_NOTE() emits: API major, AAR_API_MINOR_APP as the minor."""
     desc = struct.pack("<10I", NOTE_MAGIC, NOTE_VERSION,
-                       PROFILE_NUMBER[profile], AAR_API_MAJOR, AAR_API_MINOR,
+                       PROFILE_NUMBER[profile], AAR_API_MAJOR, AAR_API_MINOR_APP,
                        stack, min_heap_mib, groups_required, groups_optional, 0)
     return struct.pack("<III", len(NOTE_OWNER), NOTE_DESC_BYTES,
                        NOTE_TYPE) + NOTE_OWNER + desc

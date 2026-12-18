@@ -70,6 +70,27 @@ for app in runtime_test_relr cxx_atexit_test_relr; do
   "${CROSS}readelf" -dW "$WORK/build/$app.elf" | grep -q '(RELR)' || {
     "${CROSS}readelf" -dW "$WORK/build/$app.elf"; echo "runtime test ($PROFILE): $app has no DT_RELR"; exit 1; }
 done
+# AAR_NOTE() declares AAR_API_MINOR_APP (7), so an unpacked app loads on a
+# runtime of minor 7; the packer raises the note to 8, the minor of RELR.
+note_minor() { # elf
+  python3 - "$SDK/tools/aar-check" "$1" <<'EOF'
+import importlib.machinery, importlib.util, struct, sys
+loader = importlib.machinery.SourceFileLoader("aar_check_tool", sys.argv[1])
+spec = importlib.util.spec_from_loader("aar_check_tool", loader)
+tool = importlib.util.module_from_spec(spec)
+loader.exec_module(tool)
+img = tool.Image(open(sys.argv[2], "rb").read())
+img.parse_tables()
+print(struct.unpack_from("<I", tool.find_aar_notes(img)[0][5], 16)[0])
+EOF
+}
+for pair in runtime_test:7 cxx_atexit_test:7 runtime_test_relr:8 cxx_atexit_test_relr:8; do
+  got=$(note_minor "$WORK/build/${pair%%:*}.elf")
+  if [ "$got" != "${pair#*:}" ]; then
+    echo "runtime test ($PROFILE): ${pair%%:*} declares api minor $got, want ${pair#*:}"; exit 1
+  fi
+done
+echo "runtime test ($PROFILE): unpacked apps declare api minor 7, packed ones 8"
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
   "$SDK/libaar/tests/loader.c" "$SDK/loader/aar_load.c" "$SDK/loader/aar_image.c" -o "$WORK/loader"

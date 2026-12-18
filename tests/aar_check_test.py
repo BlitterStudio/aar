@@ -34,7 +34,7 @@ def align(value, to):
 
 
 def note_bytes(profile, *, stack=0, heap=0, req=0, opt=0, magic=0x4E524141,
-               version=1, prof=None, major=0, minor=8, reserved=0,
+               version=1, prof=None, major=0, minor=7, reserved=0,
                owner=b"AAR\x00", namesz=None, descsz=None, ntype=1,
                name_pad=b""):
     """One AAR note. Defaults are what AAR_NOTE(stack, heap, req, opt) emits."""
@@ -91,10 +91,12 @@ def build(profile="a32", **o):
     a64 = profile == "a64"
     word = 8 if a64 else 4
     ehsz, phsz, shsz = (64, 56, 64) if a64 else (52, 32, 40)
-    note = o.get("note", note_bytes(profile))
+    relr = o.get("relr")
+    # AAR_NOTE() declares minor 7; an image with a RELR table declares 8, as
+    # tools/aar-pack-relocs writes it.
+    note = o.get("note", note_bytes(profile, minor=8 if relr is not None else 7))
     kind = o.get("reloc_kind", "rela" if a64 else "rel")
     ent = 8 if kind == "rel" else (24 if a64 else 12)
-    relr = o.get("relr")
     nrel = 0 if o.get("no_reloc_tags") else o.get(
         "reloc_count", 0 if relr is not None else 1)
 
@@ -669,7 +671,7 @@ def expect_note_rules():
                    ["0", "0", "0", "0", "0"], 2, "usage:")
             expect("--expect-note not a number", ["x", "0", "0", "0"], 2, "usage:")
             expect("--expect-note negative", ["-1", "0", "0", "0"], 2, "usage:")
-        # the minor AAR_NOTE() emits is AAR_API_MINOR; an older minor differs
+        # the minor AAR_NOTE() emits is AAR_API_MINOR_APP; an older minor differs
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "app.elf")
             with open(path, "wb") as fh:
@@ -837,6 +839,7 @@ def header_constants():
         ("AAR_API_MAJOR", tool.AAR_API_MAJOR),
         ("AAR_API_MINOR", tool.AAR_API_MINOR),
         ("AAR_API_MINOR_OLDEST", tool.AAR_API_MINOR_OLDEST),
+        ("AAR_API_MINOR_APP", tool.AAR_API_MINOR_APP),
         ("AAR_NOTE_MAGIC", tool.NOTE_MAGIC),
         ("AAR_NOTE_VERSION", tool.NOTE_VERSION),
         ("AAR_NOTE_TYPE", tool.NOTE_TYPE),

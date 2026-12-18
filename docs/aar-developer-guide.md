@@ -1883,8 +1883,11 @@ API release.
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
 minor falls outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
-In this draft the floor is 6 and the ceiling 8. An image with a `RELR` table
-declares minor 8. An app that uses the minor 7
+In this draft the floor is 6 and the ceiling 8. `AAR_NOTE()` declares
+`AAR_API_MINOR_APP`, the newest minor that added calls, groups, constants or
+fields (7), not the header's minor, so an unpacked app built with the minor 8
+header loads on a runtime of minor 7. An image with a `RELR` table declares
+minor 8. An app that uses the minor 7
 calls only after testing that the table covers them can declare minor 6 with
 `AAR_NOTE_EX` and run on runtimes of both minors. A release can keep the old floor if it
 preserves the full ABI for every accepted minor, including structure layouts

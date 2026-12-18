@@ -84,8 +84,9 @@ def header_value(name):
         return int(re.search(r"#define %s (\d+)u" % name, fh.read()).group(1))
 
 
-# The accepted images carry the minor of the header, as AAR_NOTE() emits it. A
-# minor below the floor or above the header is a refused image (C-ELF.33).
+# The accepted images carry the minor AAR_NOTE() emits (AAR_API_MINOR_APP), or
+# 8 with a RELR table. A minor below the floor or above the header's
+# AAR_API_MINOR is a refused image (C-ELF.33).
 AAR_API_MINOR = header_value("AAR_API_MINOR")
 AAR_API_MINOR_OLDEST = header_value("AAR_API_MINOR_OLDEST")
 
