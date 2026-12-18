@@ -167,7 +167,7 @@ def relocations(img, loads):
         for n in range(len(data) // st.size):
             fields = st.unpack_from(data, n * st.size)
             target = fields[0]
-            add(target, fields[2] if kind == "rela"
+            add(target, fields[2] & ((1 << (8 * word)) - 1) if kind == "rela"
                 else memory_word(blob, loads, target, word))
     return out
 
@@ -219,7 +219,8 @@ def pack(blob, profile=None):
         if kind == "rel":
             packed.append(target)
             continue
-        addend = fields[2]
+        # A64 RELA addends are signed; the word that holds one is not.
+        addend = fields[2] & ((1 << (8 * word)) - 1)
         at = file_offset(loads, target, word)
         if at is not None:
             struct.pack_into(form["word"], out, at, addend)

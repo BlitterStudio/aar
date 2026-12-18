@@ -74,11 +74,12 @@ def targets_of(n, word, seed):
 
 
 def image(profile, kind, n, *, dyn_first, bss=0, bss_addend=0, minor=7, seed=1,
-          spare=0):
+          spare=0, negative=False):
     """An image with n relocations of kind (rel or rela) at distinct targets,
     bss of them in the bss tail (addend bss_addend), the rest in the file
     bytes of the data segment with distinct addends. `spare` DT_NULL entries
-    end the dynamic table, as GNU ld leaves some."""
+    end the dynamic table, as GNU ld leaves some. With `negative`, every
+    seventh file-backed A64 RELA entry has a negative addend."""
     a64 = profile == "a64"
     word = 8 if a64 else 4
     offs = targets_of(n - bss, word, seed)
@@ -99,11 +100,13 @@ def image(profile, kind, n, *, dyn_first, bss=0, bss_addend=0, minor=7, seed=1,
     for i, k in enumerate(order):
         if k < n - bss:
             target, addend = data_vaddr + offs[k], 0x1000 + 0x40 * k
+            if negative and k % 7 == 0:
+                addend = -8 - 0x40 * k
         else:
             target, addend = data_vaddr + data_len + word * (k - (n - bss)), bss_addend
         at = table + i * ent
         if a64:
-            struct.pack_into("<QQQ", blob, at, target, rel_type, addend)
+            struct.pack_into("<QQq", blob, at, target, rel_type, addend)
         elif kind == "rela":
             struct.pack_into("<III", blob, at, target, rel_type, addend)
         else:
@@ -243,6 +246,15 @@ def pack_cases():
             expect(name + ": 4 stay RELA", tags.get(tool.DT_RELASZ) == 4 * ent, str(tags))
             expect(name + ": aar-check passes", tool_check(out), text)
             check_same_load(name, blob, out)
+
+    # Signed A64 RELA addends go into the target words as their 64-bit pattern.
+    name = "a64 rela, negative addends"
+    blob = image("a64", "rela", 300, dyn_first=True, negative=True)
+    rc, out, text = run_pack(blob)
+    expect(name + ": exit 0", rc == 0, text)
+    if rc == 0:
+        expect(name + ": aar-check passes", tool_check(out), text)
+        check_same_load(name, blob, out)
 
     # A minor 8 image keeps its minor; the note is not touched.
     blob = image("a32", "rel", 50, dyn_first=True, minor=8)
