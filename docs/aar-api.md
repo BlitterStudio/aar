@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR API reference (0.7)
+# AAR API reference (0.8)
 
 The public contract of `include/aar/app.h`, `note.h`, `gl.h` and
 `ext_zz9000.h`. The transport headers for platform implementers are covered in
@@ -13,10 +13,11 @@ and run an app is in the [developer guide](aar-developer-guide.md). The Amiga
 side, `aar.library`, which a launcher uses to load, start and serve an app, is
 in [aar-client-api.md](aar-client-api.md).
 
-`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 7. Each entry's "Minimum minor"
+`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 8. Each entry's "Minimum minor"
 gives the version that introduced it. Compatibility starts at the first
-shipped baseline; this draft accepts API 0.6 and 0.7. Minor 7 only appends,
-so an app built for 0.6 runs on a runtime of 0.7.
+shipped baseline; this draft accepts API 0.6, 0.7 and 0.8. Minors 7 and 8 only
+append (minor 8 adds the `RELR` relocation table of spec 2.2 and no call), so
+an app built for 0.6 runs on a runtime of 0.8.
 
 ## How an app reaches the runtime
 

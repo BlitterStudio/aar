@@ -6,7 +6,7 @@
 
 The oracle is tools/aar-check, the independent second implementation of spec 2.2
 and 2.3. The corpus is the one of client/tests/probe_corpus.py: every image that
-tests/aar_check_test.py builds, and mutations of four valid images (every byte
+tests/aar_check_test.py builds, and mutations of six valid images (every byte
 set to 0x00, 0xFF, itself xor 1, itself xor 0x80 and 8 in turn).
 
 The module has two sets of rules, and the corpus carries the decision of each:
@@ -51,18 +51,9 @@ FIELDS = 13
 
 
 def reloc_tables(img):
-    """(tables, entries) of an accepted image: what check_dynamic validated."""
-    dyn = [p for p in img.phdrs if p[0] == tool.PT_DYNAMIC][0]
-    tags = dict(tool.read_dynamic(img, dyn[2], dyn[4]))
-    a32 = img.profile == "a32"
-    tables = entries = 0
-    if tool.DT_REL in tags or tool.DT_RELSZ in tags or tool.DT_RELENT in tags:
-        tables += 1
-        entries += tags[tool.DT_RELSZ] // 8
-    if tool.DT_RELA in tags or tool.DT_RELASZ in tags or tool.DT_RELAENT in tags:
-        tables += 1
-        entries += tags[tool.DT_RELASZ] // (12 if a32 else 24)
-    return tables, entries
+    """(tables, relocations) of an accepted image: what check_dynamic
+    validated. A RELR table counts the relocations it makes, not its words."""
+    return len(img.reloc_counts), sum(n for _kind, n in img.reloc_counts)
 
 
 def decide(blob):

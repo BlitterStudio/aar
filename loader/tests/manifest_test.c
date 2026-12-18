@@ -17,8 +17,8 @@
  *   otherwise                       plan refuses it with a code the row lists
  *                                   (PROFILE, INVAL or VERSION)
  * An image that is accepted is placed at an address that is not where it is
- * written; the images whose point is a relocation (C-ELF.16 to C-ELF.18, and
- * ok-reloc-bss of C-ELF.23) hold a
+ * written; the images whose point is a relocation (C-ELF.16 to C-ELF.18,
+ * ok-reloc-bss of C-ELF.23, and the RELR images of C-ELF.45) hold a
  * word that must be the runtime address of their own code, and it must not be
  * without the relocations.
  *
@@ -202,7 +202,8 @@ static void run_row(const struct row *r, const char *dir)
                 placed++;
                 CHECK(entry == base + plan.entry_offset);
                 if (strstr(r->ids, "C-ELF.16") || strstr(r->ids, "C-ELF.17") ||
-                    strstr(r->ids, "C-ELF.18") || strcmp(r->name, "ok-reloc-bss") == 0) {
+                    strstr(r->ids, "C-ELF.18") || strstr(r->ids, "C-ELF.45") ||
+                    strcmp(r->name, "ok-reloc-bss") == 0) {
                     /* The relocated word: the runtime address of the code. */
                     CHECK(plan.nrelocs >= 1 && plan.reloc[0].count >= 1);
                     CHECK(count_words(&plan, block, entry, width) == 1);
@@ -265,6 +266,7 @@ int main(int argc, char **argv)
     printf("manifest_test: %lu images, %lu accepted (%lu placed, %lu relocation images), %lu refused\n",
            rows, accepted, placed, relocation_images, refused);
     CHECK(rows >= 140);
-    CHECK(relocation_images == 6); /* ok-nosections, ok-rel, ok-rela, ok-reloc-bss */
+    /* ok-nosections, ok-rel, ok-rela, ok-reloc-bss, ok-relr, ok-relr-beside */
+    CHECK(relocation_images == 10);
     return finish("manifest_test");
 }

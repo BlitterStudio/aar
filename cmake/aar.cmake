@@ -25,6 +25,11 @@
 # A target with libc gets libaar's cooperative threads (threads.c and
 # thread_switch.S) and the POSIX headers of libaar/posix.
 #
+# Configuring with -DAAR_PACK_RELOCS=ON adds a post-build step before
+# aar-check: tools/aar-pack-relocs packs each image's relocation table into a
+# RELR table, as AAR_PACK_RELOCS=1 does in mk/aar.mk. Such an image requires
+# API minor 8 (spec 2.2).
+#
 # SPDX-License-Identifier: MIT
 
 if(NOT AAR_SDK)
@@ -173,6 +178,12 @@ function(aar_add_executable name)
     # The POSIX socket and thread headers that newlib lacks. A freestanding
     # target has no libc, no sockets and no threads, and does not see them.
     target_include_directories(${name} PRIVATE "${AAR_SDK}/libaar/posix")
+  endif()
+  if(AAR_PACK_RELOCS)
+    add_custom_command(TARGET ${name} POST_BUILD
+      COMMAND ${PYTHON} "${AAR_SDK}/tools/aar-pack-relocs" --profile ${AAR_PROFILE}
+              "$<TARGET_FILE:${name}>"
+      VERBATIM)
   endif()
   add_custom_command(TARGET ${name} POST_BUILD
     COMMAND ${PYTHON} "${AAR_SDK}/tools/aar-check" --profile ${AAR_PROFILE}

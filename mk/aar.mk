@@ -39,6 +39,11 @@
 #                      C++ compiles against the headers that
 #                      build_pic_libstdcxx.sh installed in the sysroot, not the
 #                      toolchain's (-nostdinc++).
+#   AAR_PACK_RELOCS=1  after the link, tools/aar-pack-relocs packs the
+#                      relocation table into a RELR table: a smaller file
+#                      that loads faster. The image then requires API minor 8
+#                      (spec 2.2), so it loads only on a runtime of minor 8 or
+#                      later. Default 0.
 #   CROSS              toolchain prefix; arm-none-eabi- for a32,
 #                      aarch64-none-elf- for a64
 #   BUILD              output directory, default build/<profile>
@@ -67,6 +72,11 @@ endif
 override AAR_FREESTANDING := $(strip $(or $(AAR_FREESTANDING),0))
 ifneq ($(filter-out 0 1,$(AAR_FREESTANDING)),)
 $(error AAR_FREESTANDING must be 0 or 1)
+endif
+
+override AAR_PACK_RELOCS := $(strip $(or $(AAR_PACK_RELOCS),0))
+ifneq ($(filter-out 0 1,$(AAR_PACK_RELOCS)),)
+$(error AAR_PACK_RELOCS must be 0 or 1)
 endif
 
 ifeq ($(AAR_PROFILE),a32)
@@ -226,11 +236,12 @@ check: $(AAR_ELF)
 
 # The image is the same file in both flavours. The stamp holds the flavour of
 # the last link and is rewritten only when that changes, so a change makes the
-# image older than the stamp and forces the link. It holds the flavour and the
-# exception mode: the objects of the two exception modes live in different
-# directories, so switching back leaves the old objects older than the image.
+# image older than the stamp and forces the link. It holds the flavour, the
+# exception mode and the packing: the objects of the two exception modes live
+# in different directories, so switching back leaves the old objects older
+# than the image.
 AAR_MODE_STAMP := $(BUILD)/$(APP).mode
-AAR_MODE_STAMP_TEXT := $(AAR_FREESTANDING) $(AAR_CXX_EXCEPTIONS)
+AAR_MODE_STAMP_TEXT := $(AAR_FREESTANDING) $(AAR_CXX_EXCEPTIONS) $(AAR_PACK_RELOCS)
 
 $(AAR_MODE_STAMP): FORCE
 	@mkdir -p $(dir $@)
@@ -245,6 +256,9 @@ $(AAR_ELF): $(OBJ)/crt0.o $(APP_OBJS) $(AAR_CXX_OBJ) $(AAR_THREAD_OBJS) $(OBJ)/l
 		$(filter %.o %.a,$^) $(AAR_EXTRA_LDLIBS) $(AAR_SYSLIBS) -Wl,--end-group
 ifeq ($(AAR_FREESTANDING),1)
 	$(PYTHON) $(AAR_SDK)/tools/aar-check --no-libc $(AAR_MAP)
+endif
+ifeq ($(AAR_PACK_RELOCS),1)
+	$(PYTHON) $(AAR_SDK)/tools/aar-pack-relocs --profile $(AAR_PROFILE) $@
 endif
 
 $(OBJ)/libaar.a: $(LIB_OBJS)

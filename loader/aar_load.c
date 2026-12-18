@@ -62,6 +62,7 @@ int aar_load_plan(aar_load_read_fn read, void *user, uint64_t length,
         plan->reloc[i].count = info.table[i].count;
         plan->reloc[i].entsize = info.table[i].entsize;
         plan->reloc[i].rela = info.table[i].rela;
+        plan->reloc[i].relr = info.table[i].relr;
     }
     plan->nrelocs = info.ntables;
     plan->note_version = info.note_version;
@@ -157,7 +158,8 @@ static int check_plan(const struct aar_load_plan *plan, const char **why)
         return refuse(why, AAR_E_INVAL, "the entry is not inside an executable segment");
     for (i = 0; i < plan->nrelocs; i++) {
         const struct aar_load_reloc *t = &plan->reloc[i];
-        int ok = a32 ? (t->rela ? t->entsize == 12u : t->entsize == 8u)
+        int ok = t->relr ? !t->rela && t->entsize == (a32 ? 4u : 8u)
+               : a32 ? (t->rela ? t->entsize == 12u : t->entsize == 8u)
                      : (t->rela && t->entsize == 24u);
 
         if (!ok)
@@ -223,6 +225,86 @@ static int apply_table(const struct aar_load_plan *plan, const struct aar_load_r
     return AAR_OK;
 }
 
+/* Adds app_base to the word at `target`, which must be an aligned word
+ * inside the span. */
+static int relocate_word(const struct aar_load_plan *plan, uint8_t *mem,
+                         uint64_t target, uint64_t app_base, const char **why)
+{
+    const uint32_t width = plan->profile == AAR_PROFILE_A64 ? 8u : 4u;
+
+    if (target & (width - 1u))
+        return refuse(why, AAR_E_INVAL, "a relocation target is not aligned");
+    if (plan->span < width || target > plan->span - width)
+        return refuse(why, AAR_E_INVAL, "a relocation target is outside the image");
+    if (width == 8u)
+        st64(mem + (size_t)target, ld64(mem + (size_t)target) + app_base);
+    else
+        st32(mem + (size_t)target, (uint32_t)(ld32(mem + (size_t)target) + app_base));
+    return AAR_OK;
+}
+
+/* A RELR table: an even word is an address to relocate, after which the next
+ * address is the word after it; an odd word is a bitmap whose bit i (1 to 31,
+ * or 63 on A64) relocates the word i - 1 words past the next address, which
+ * then moves on by 31 (63) words. Bitmaps before the first address, and
+ * addresses that would pass 2^64, are refused. */
+static int apply_relr(const struct aar_load_plan *plan, const struct aar_load_reloc *t,
+                      aar_load_read_fn read, void *user, uint8_t *mem,
+                      uint64_t app_base, const char **why)
+{
+    const int a64 = plan->profile == AAR_PROFILE_A64;
+    const uint32_t word = a64 ? 8u : 4u;
+    const uint64_t step = a64 ? 63u * 8u : 31u * 4u;
+    uint8_t buf[RELOC_BUF_BYTES];
+    uint64_t pos = 0, where = 0;
+    int have = 0;
+
+    while (t->size - pos >= word) {
+        uint64_t left = t->size - pos;
+        uint32_t take = left < sizeof(buf) ? (uint32_t)left : (uint32_t)sizeof(buf);
+        uint32_t k;
+
+        take -= take % word;
+        if (read(user, t->offset + pos, buf, take) < 0)
+            return refuse(why, AAR_E_IO, "the image could not be read");
+        for (k = 0; k < take; k += word) {
+            uint64_t e = a64 ? ld64(buf + k) : ld32(buf + k);
+            uint64_t at;
+            int rc;
+
+            if (!(e & 1u)) {
+                rc = relocate_word(plan, mem, e, app_base, why);
+                if (rc != AAR_OK)
+                    return rc;
+                where = e + word; /* inside the span: no wrap */
+                have = 1;
+                continue;
+            }
+            if (!have)
+                return refuse(why, AAR_E_INVAL, "a RELR table starts with a bitmap");
+            /* Once `where` is past the span it stays there (no wrap): a set
+             * bit is then a target outside the image. Below it, a target is
+             * at most one step past the span, which the memory offered keeps
+             * far below 2^64. */
+            if (where > plan->span) {
+                if (e >> 1)
+                    return refuse(why, AAR_E_INVAL, "a relocation target is outside the image");
+                continue;
+            }
+            for (at = where, e >>= 1; e != 0; e >>= 1, at += word) {
+                if (e & 1u) {
+                    rc = relocate_word(plan, mem, at, app_base, why);
+                    if (rc != AAR_OK)
+                        return rc;
+                }
+            }
+            where += step;
+        }
+        pos += take;
+    }
+    return AAR_OK;
+}
+
 int aar_load_place(const struct aar_load_plan *plan, aar_load_read_fn read,
                    void *user, void *write_base, uint64_t app_base,
                    uint64_t limit_bytes, uint64_t *entry, const char **why)
@@ -259,7 +341,10 @@ int aar_load_place(const struct aar_load_plan *plan, aar_load_read_fn read,
         }
     }
     for (i = 0; i < plan->nrelocs; i++) {
-        rc = apply_table(plan, &plan->reloc[i], read, user, mem, app_base, why);
+        const struct aar_load_reloc *t = &plan->reloc[i];
+
+        rc = t->relr ? apply_relr(plan, t, read, user, mem, app_base, why)
+                     : apply_table(plan, t, read, user, mem, app_base, why);
         if (rc != AAR_OK)
             return rc;
     }

@@ -34,7 +34,7 @@ def align(value, to):
 
 
 def note_bytes(profile, *, stack=0, heap=0, req=0, opt=0, magic=0x4E524141,
-               version=1, prof=None, major=0, minor=7, reserved=0,
+               version=1, prof=None, major=0, minor=8, reserved=0,
                owner=b"AAR\x00", namesz=None, descsz=None, ntype=1,
                name_pad=b""):
     """One AAR note. Defaults are what AAR_NOTE(stack, heap, req, opt) emits."""
@@ -61,14 +61,42 @@ def a32_span(blob):
     return span
 
 
+def relr_word(item, word, data_off, relr_off):
+    """One RELR table word: an int as it is, ("addr", n) the address n bytes
+    into the data segment, ("tab", n) the address n bytes into the RELR table,
+    ("bits", i, ...) a bitmap with bits i set (1 to 8 * word - 1)."""
+    if isinstance(item, int):
+        return item
+    if item[0] == "addr":
+        return data_off + item[1]
+    if item[0] == "tab":
+        return relr_off + item[1]
+    bitmap = 1
+    for bit in item[1:]:
+        assert 1 <= bit < 8 * word
+        bitmap |= 1 << bit
+    return bitmap
+
+
 def build(profile="a32", **o):
-    """A minimal valid image for the profile, changed by keyword options."""
+    """A minimal valid image for the profile, changed by keyword options.
+
+    A RELR table: `relr` is its words (see relr_word), after the REL or RELA
+    table (reloc_count defaults to 0 then), with its DT_ tags (none with
+    relr_tags=False) and a .relr.dyn section (relr_section names it, None
+    leaves it out). relr_ent, relr_size and relr_misalign (the table 2 bytes
+    past an aligned address) break the tags. data_len sets the data segment's
+    file bytes (default 32, memory 16 more) and data_words writes
+    {offset: value} words into them."""
     a64 = profile == "a64"
+    word = 8 if a64 else 4
     ehsz, phsz, shsz = (64, 56, 64) if a64 else (52, 32, 40)
     note = o.get("note", note_bytes(profile))
     kind = o.get("reloc_kind", "rela" if a64 else "rel")
     ent = 8 if kind == "rel" else (24 if a64 else 12)
-    nrel = 0 if o.get("no_reloc_tags") else o.get("reloc_count", 1)
+    relr = o.get("relr")
+    nrel = 0 if o.get("no_reloc_tags") else o.get(
+        "reloc_count", 0 if relr is not None else 1)
 
     phs = ["load0", "load1"] + ([] if o.get("no_dynamic") else ["dynamic"])
     if note is not None and not o.get("no_pt_note"):
@@ -86,37 +114,62 @@ def build(profile="a32", **o):
     text_off = align(cur, 8)
     text = o.get("text", b"\x00" * 8)  # the code at e_entry (the conformance corpus runs it)
     cur = text_off + len(text)
+    relr_len = len(relr or []) * word
+    dyn_fmt = "<qQ" if a64 else "<II"
+
+    def dyn_entries(rel_off, relr_off):
+        dyn = []
+        if o.get("no_reloc_tags"):
+            pass
+        elif o.get("jmprel"):
+            dyn += [(DT_JMPREL, rel_off)]
+        elif nrel == 0 and relr is not None:
+            pass
+        elif kind == "rel":
+            dyn += [(DT_REL, rel_off), (DT_RELSZ, nrel * ent), (DT_RELENT, ent)]
+        else:
+            dyn += [(DT_RELA, rel_off), (DT_RELASZ, nrel * ent),
+                    (DT_RELAENT, o.get("dt_ent", ent))]
+        if o.get("drop_dt_ent"):
+            dyn = dyn[:2]
+        if relr is not None and o.get("relr_tags", True):
+            relr_tags = [(DT_RELR, relr_off), (DT_RELRSZ, o.get("relr_size", relr_len)),
+                         (DT_RELRENT, o.get("relr_ent", word))]
+            dyn += relr_tags[:o.get("relr_tag_count", 3)]
+        if o.get("needed"):
+            dyn.append((DT_NEEDED, 1))
+        dyn += o.get("dt_extra", [])
+        dyn.append((0, 0))
+        return dyn
+
+    # dyn_first: the dynamic table before the relocation tables, so that they
+    # end the text segment, as the SDK's linker scripts place them.
+    dyn_size = len(dyn_entries(0, 0)) * struct.calcsize(dyn_fmt)
+    if o.get("dyn_first"):
+        dyn_off = align(cur, 8)
+        cur = dyn_off + dyn_size
     rel_off = align(cur, 8)
     cur = rel_off + nrel * ent
-
-    dyn_fmt = "<qQ" if a64 else "<II"
-    dyn = []
-    if o.get("no_reloc_tags"):
-        pass
-    elif o.get("relr"):
-        dyn += [(DT_RELR, rel_off), (DT_RELRSZ, 8), (DT_RELRENT, 8)]
-    elif o.get("jmprel"):
-        dyn += [(DT_JMPREL, rel_off)]
-    elif kind == "rel":
-        dyn += [(DT_REL, rel_off), (DT_RELSZ, nrel * ent), (DT_RELENT, ent)]
-    else:
-        dyn += [(DT_RELA, rel_off), (DT_RELASZ, nrel * ent),
-                (DT_RELAENT, o.get("dt_ent", ent))]
-    if o.get("drop_dt_ent"):
-        dyn = dyn[:2]
-    if o.get("needed"):
-        dyn.append((DT_NEEDED, 1))
-    dyn += o.get("dt_extra", [])
-    dyn.append((0, 0))
-    dyn_off = align(cur, 8)
-    dyn_size = len(dyn) * struct.calcsize(dyn_fmt)
-    cur = dyn_off + dyn_size
+    relr_off = align(cur, 8) + (2 if o.get("relr_misalign") else 0)
+    if relr is not None:
+        cur = relr_off + relr_len
+    if not o.get("dyn_first"):
+        dyn_off = align(cur, 8)
+        cur = dyn_off + dyn_size
+    dyn = dyn_entries(rel_off, relr_off)
+    # With dyn_first the text segment ends at the tables, as a link does.
+    text_end = cur
     data_off = align(cur, o.get("data_align", 16))  # 4096: the RW segment on its own page
 
     reloc_type = o.get("reloc_type", R_AARCH64_RELATIVE if a64 else R_ARM_RELATIVE)
-    # reloc_in_table: the target as an offset into the relocation table itself.
-    r_off = (rel_off + o["reloc_in_table"] if "reloc_in_table" in o
-             else data_off + o.get("reloc_target", 0))
+    # reloc_in_table: the target as an offset into the relocation table itself;
+    # reloc_in_relr: an offset into the RELR table.
+    if "reloc_in_table" in o:
+        r_off = rel_off + o["reloc_in_table"]
+    elif "reloc_in_relr" in o:
+        r_off = relr_off + o["reloc_in_relr"]
+    else:
+        r_off = data_off + o.get("reloc_target", 0)
     rel_blob = b""
     for _ in range(nrel):
         if a64:
@@ -127,7 +180,10 @@ def build(profile="a32", **o):
             rel_blob += struct.pack("<II", r_off, info)
             if kind == "rela":
                 rel_blob += struct.pack("<I", o.get("reloc_addend", 0))
-    data_len = 32
+    relr_blob = b"".join(struct.pack("<Q" if a64 else "<I",
+                                     relr_word(item, word, data_off, relr_off))
+                         for item in relr or [])
+    data_len = o.get("data_len", 32)
     shstr = b"\x00"
     name_at = {}
 
@@ -155,8 +211,9 @@ def build(profile="a32", **o):
            ent_size=struct.calcsize(dyn_fmt))
     if note is not None and not o.get("no_note_section"):
         sh(o.get("note_section", ".note.aar"), SHT_NOTE, 2, note_off, len(note))
-    if o.get("relr_section"):
-        sh(".relr.dyn", SHT_RELR, 2, rel_off, 8)
+    if relr is not None and o.get("relr_section", ".relr.dyn") is not None:
+        sh(o.get("relr_section", ".relr.dyn"), SHT_RELR, 2, relr_off, relr_len,
+           ent_size=word)
     if o.get("tls_section"):
         # A .tbss in the RW segment, as a link of a thread_local variable
         # leaves it.
@@ -177,7 +234,8 @@ def build(profile="a32", **o):
     phdr_rows = []
     for kind_name in phs:
         if kind_name == "load0":
-            row = (PT_LOAD, load0_flags, 0, 0, data_off, data_off, 0x1000)
+            text_size = text_end if o.get("dyn_first") else data_off
+            row = (PT_LOAD, load0_flags, 0, 0, text_size, text_size, 0x1000)
         elif kind_name == "load1":
             row = (PT_LOAD, load1_flags, data_off, load1_vaddr, data_len,
                    load1_memsz, 0x1000)
@@ -226,6 +284,9 @@ def build(profile="a32", **o):
     blob[note_off:note_off + len(note_blob)] = note_blob
     blob[text_off:text_off + len(text)] = text
     blob[rel_off:rel_off + len(rel_blob)] = rel_blob
+    blob[relr_off:relr_off + len(relr_blob)] = relr_blob
+    for at, value in o.get("data_words", {}).items():
+        struct.pack_into("<Q" if a64 else "<I", blob, data_off + at, value)
     if kind == "rel" and o.get("reloc_addend") and 0 <= o.get("reloc_target", 0) <= data_len - 4:
         # A REL entry has no addend: it is the word at the target (the conformance
         # corpus uses it to make the relocated pointer point at known code).
@@ -311,8 +372,10 @@ def elf_rules():
         ok("experimental group bits, required [%s]" % profile,
            build(profile, note=note_bytes(profile, req=0xF0000000)))
         ok("api minor of the header [%s]" % profile,
+           build(profile, note=note_bytes(profile, minor=8)))
+        # Minors 7 and 8 only append, so a minor 6 image still loads.
+        ok("api minor 7 [%s]" % profile,
            build(profile, note=note_bytes(profile, minor=7)))
-        # Minor 7 only appends to the table, so a minor 6 image still loads.
         ok("api minor 6, the oldest [%s]" % profile,
            build(profile, note=note_bytes(profile, minor=6)))
         ok("two relocations, PT_LOAD with BSS [%s]" % profile,
@@ -331,10 +394,7 @@ def elf_rules():
             ok("PT_TLS and .tbss [a32]", build(profile, tls=True, tls_section=True))
         bad("DT_NEEDED [%s]" % profile, build(profile, needed=True),
             "DT_NEEDED")
-        bad("DT_RELR [%s]" % profile, build(profile, relr=True),
-            "DT_RELR is not allowed")
-        bad("SHT_RELR section [%s]" % profile, build(profile, relr_section=True),
-            "SHT_RELR")
+        relr_rules(profile)
         bad("DT_JMPREL [%s]" % profile, build(profile, jmprel=True),
             "DT_JMPREL")
         bad("five PT_LOAD [%s]" % profile, build(profile, extra_loads=3),
@@ -435,6 +495,74 @@ def elf_rules():
         "does not match profile", ["--profile", "a32"])
 
 
+def relr_rules(profile):
+    """Spec 2.2 rule 5: the RELR table of minor 8."""
+    word = 4 if profile == "a32" else 8
+    top = 8 * word - 1  # the highest bitmap bit
+    ok("RELR table, an address and a bitmap [%s]" % profile,
+       build(profile, relr=[("addr", 0), ("bits", 1, 3)]))
+    # Bit `top` of the first bitmap names the word top words past the address;
+    # the second bitmap starts after it.
+    ok("RELR table, two full bitmap spans [%s]" % profile,
+       build(profile, data_len=(top + 3) * word,
+             relr=[("addr", 0), ("bits", top), ("bits", 1)]))
+    ok("RELR table, addresses in any order [%s]" % profile,
+       build(profile, relr=[("addr", 16), ("addr", 0)]))
+    ok("RELR target in the bss tail [%s]" % profile,
+       build(profile, relr=[("addr", 32)]))
+    ok("RELR table beside a %s table [%s]" % ("REL" if profile == "a32" else "RELA",
+                                               profile),
+       build(profile, reloc_count=1, relr=[("addr", 8)]))
+    ok("empty RELR table [%s]" % profile, build(profile, relr=[]))
+    ok("RELR table without a section [%s]" % profile,
+       build(profile, relr=[("addr", 0)], relr_section=None))
+    ok("RELR target right after the RELR table [%s]" % profile,
+       build(profile, relr=[("tab", 2 * word), ("addr", 0)]))
+    bad("RELR table with api minor 7 [%s]" % profile,
+        build(profile, relr=[("addr", 0)], note=note_bytes(profile, minor=7)),
+        "needs api_minor_required 8")
+    bad("RELR table with api minor 6 [%s]" % profile,
+        build(profile, relr=[], note=note_bytes(profile, minor=6)),
+        "needs api_minor_required 8")
+    bad("SHT_RELR section with api minor 7 [%s]" % profile,
+        build(profile, relr=[("addr", 0)], relr_tags=False,
+              note=note_bytes(profile, minor=7)), "needs api_minor_required 8")
+    bad("RELR table starting with a bitmap [%s]" % profile,
+        build(profile, relr=[("bits", 1), ("addr", 0)]),
+        "bitmap before the first address")
+    bad("RELR address misaligned [%s]" % profile,
+        build(profile, relr=[("addr", 2)]), "not %d-byte aligned" % word)
+    bad("RELR address outside every PT_LOAD [%s]" % profile,
+        build(profile, relr=[("addr", 0x10000)]), "outside every PT_LOAD")
+    bad("RELR bitmap past the memory [%s]" % profile,
+        build(profile, relr=[("addr", 0), ("bits", top)]), "outside every PT_LOAD")
+    bad("RELR target in the RELR table [%s]" % profile,
+        build(profile, relr=[("tab", word), ("addr", 0)]),
+        "inside a relocation table")
+    bad("RELR bitmap target in the RELR table [%s]" % profile,
+        build(profile, relr=[("tab", 0), ("bits", 1)]), "inside a relocation table")
+    bad("RELR target in the %s table [%s]" % ("REL" if profile == "a32" else "RELA",
+                                               profile),
+        build(profile, reloc_count=1, relr=[("tab", -8)]), "inside a relocation table")
+    bad("%s target in the RELR table [%s]" % ("REL" if profile == "a32" else "RELA",
+                                               profile),
+        build(profile, reloc_count=1, reloc_in_relr=0, relr=[("addr", 0)]),
+        "inside a relocation table")
+    bad("DT_RELRENT wrong [%s]" % profile,
+        build(profile, relr=[("addr", 0)], relr_ent=12 - word),
+        "entry size %d is not %d" % (12 - word, word))
+    bad("DT_RELRENT missing [%s]" % profile,
+        build(profile, relr=[("addr", 0)], relr_tag_count=2), "must all be present")
+    bad("DT_RELRSZ not a multiple of the entry size [%s]" % profile,
+        build(profile, relr=[("addr", 0), ("addr", 8)], relr_size=word + 2),
+        "not a multiple")
+    bad("DT_RELR misaligned [%s]" % profile,
+        build(profile, relr=[("addr", 0)], relr_misalign=True), "not aligned")
+    bad("SHT_RELR section with a stray name [%s]" % profile,
+        build(profile, relr=[("addr", 0)], relr_section=".relr.other"),
+        "SHT_RELR section is named .relr.other")
+
+
 def note_rules():
     for profile in ("a32", "a64"):
         def case(label, needle, **kw):
@@ -449,7 +577,7 @@ def note_rules():
              "A64 note in an A32 image", "does not match", prof=3 - PROFILE_NUMBER[profile])
         case("unknown profile word", "does not match", prof=9)
         case("api major 1", "note api major 1 is not 0", major=1)
-        case("api minor 8", "above 7", minor=8)
+        case("api minor 9", "above 8", minor=9)
         case("api minor 5", "below 6", minor=5)
         case("api minor 0", "below 6", minor=0)
         case("stack 4", "note stack 4", stack=4)

@@ -1,7 +1,7 @@
 # AAR conformance catalogue
 
 Suite version: 0.3
-Specification: AAR API 0.7 (draft), section 11
+Specification: AAR API 0.8 (draft), section 11
 
 The runner (`runner/aar-conf.c`) and payloads (`payloads/`) use
 `AAR-CONF <id> PASS|FAIL|SKIP <detail>` for results. The tools parse the
@@ -64,7 +64,7 @@ and `AARProbeMemory`.
 | C-ELF.17 | 2.2.5 | MUST | core | a32 | runner | yes | a `REL` table loads and runs |
 | C-ELF.18 | 2.2.5 | MUST | core | a32 | runner | yes | a `RELA` table loads and runs |
 | C-ELF.19 | 2.2.5 | MUST | core | any | runner | yes | a relocation type other than `RELATIVE` refused |
-| C-ELF.20 | 2.2.5 | MUST | core | any | runner | yes | `DT_RELR` refused |
+| C-ELF.20 | 2.2.5 | MUST | core | any | runner | yes | a `RELR` table in an image whose `api_minor_required` is below 8 (7 and 6) refused with `AAR_E_INVAL` by both load and probe |
 | C-ELF.21 | 2.2.5 | MUST | core | any | runner | yes | a relocation with symbol index other than 0 refused |
 | C-ELF.22 | 2.2.5 | MUST | core | any | runner | yes | a relocation with a misaligned target refused |
 | C-ELF.23 | 2.2.5 | MUST | core | any | runner | yes | a relocation target outside the memory (`p_memsz`) of every `PT_LOAD` is refused: in a gap between segments, at the end of the memory, or without room for a full word; a target that is a word of a relocation table `PT_DYNAMIC` names is refused; a target in the bss tail loads and runs [spec question 61] |
@@ -89,6 +89,8 @@ and `AARProbeMemory`.
 | C-ELF.42 | 2.2 | MUST | core | any | runner | yes | the same image loaded with `AARLoadMemory` gives the same result as `AARLoadFile` (accept and refuse alike) |
 | C-ELF.43 | 2.4 | MUST | core | any | none | todo | not tested: `tools/aar-check` is a tool of this repository, tested by `tests/aar_check_test.py` in CI |
 | C-ELF.44 | 2.1 | SHOULD | core | any | none | todo | not tested: a launcher picks `.a32` or `.a64` with `AARProbeFile`; probe behaviour is C-CLIENT |
+| C-ELF.45 | 2.2.5 | MUST | core | any | runner | yes | a `RELR` table (minor 8) of an address and a bitmap loads and runs, alone and after the `REL` or `RELA` table |
+| C-ELF.46 | 2.2.5 | MUST | core | any | runner | yes | a `RELR` table is refused when it starts with a bitmap, names a misaligned word, a word outside the memory of every `PT_LOAD` (by an address or a bitmap bit) or a word of a relocation table (its own or the `REL` or `RELA` table), or when `DT_RELRENT` is not the word size, `DT_RELRSZ` is not a multiple of it or `DT_RELR` is not aligned to it |
 
 ## C-ENTRY: entry contract (section 3.2)
 

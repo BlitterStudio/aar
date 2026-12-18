@@ -4,7 +4,8 @@
 
   aar-check [--profile a32|a64] app.elf...
       check images: the ELF rules of both profiles, the relocation tables in
-      PT_DYNAMIC and in the section headers, the float ABI, and the AAR note
+      PT_DYNAMIC and in the section headers (REL, RELA and, from API minor 8,
+      RELR, decoded and every target checked), the float ABI, and the AAR note
   aar-check --expect-note app.elf STACK_BYTES MIN_HEAP_MIB GROUPS_REQUIRED GROUPS_OPTIONAL
       compare the note bytes with what AAR_NOTE() emits for those arguments
   aar-check --no-libc app.map
@@ -34,8 +35,10 @@ import sys
 # include/aar/app.h: AAR_API_MAJOR, AAR_API_MINOR, AAR_API_MINOR_OLDEST.
 # tests/aar_check_test.py compares these numbers with the header.
 AAR_API_MAJOR = 0
-AAR_API_MINOR = 7
+AAR_API_MINOR = 8
 AAR_API_MINOR_OLDEST = 6
+# The first minor whose image rules allow a RELR table (spec 2.2 rule 5).
+RELR_MINOR = 8
 
 PROFILE_NUMBER = {"a32": 1, "a64": 2}  # AAR_PROFILE_A32, AAR_PROFILE_A64
 NOTE_MAGIC = 0x4E524141
@@ -170,6 +173,11 @@ class Image:
          self.shoff, self.eflags, _, self.phentsize, self.phnum,
          self.shentsize, self.shnum, self.shstrndx) = \
             lay["ehdr"].unpack_from(blob, 0)
+        # Filled by check_dynamic: (kind, relocations) of each PT_DYNAMIC
+        # table, and whether a RELR table or section is present (it needs
+        # RELR_MINOR in the note).
+        self.reloc_counts = []
+        self.relr = False
 
     def check_header(self):
         lay = self.lay
@@ -294,12 +302,62 @@ def read_dynamic(img, off, size):
             break
         if tag == DT_NEEDED:
             fail("DT_NEEDED")
-        if tag in (DT_RELR, DT_RELRSZ, DT_RELRENT):
-            fail("DT_RELR is not allowed")
         if tag == DT_JMPREL or (tag == DT_PLTRELSZ and val):
             fail("DT_JMPREL (PLT relocations) is not allowed")
         tags.append((tag, val))
     return tags
+
+
+def check_relr_target(img, loads, n, target):
+    """Spec 2.2 rule 5 for RELR entry n: an aligned word in the memory of a
+    PT_LOAD and in no relocation table, the RELR table included."""
+    align = img.lay["align"]
+    if target % align:
+        fail("RELR entry %d target 0x%x is not %d-byte aligned" % (n, target, align))
+    # An A32 address has 32 bits: a bitmap that runs past 2^32 names no word.
+    if (img.profile == "a32" and target > 0xFFFFFFFF) or \
+            not any(v <= target and target + align <= v + m
+                    for v, _, _, m, _ in loads):
+        fail("RELR entry %d target 0x%x is outside every PT_LOAD" % (n, target))
+    if in_reloc_table(img, target, align):
+        fail("RELR entry %d target 0x%x is inside a relocation table" % (n, target))
+
+
+def relr_targets(data, word):
+    """The addresses a RELR table relocates, in table order. An even word is an
+    address; an odd word is a bitmap whose bit i (1 to 8 * word - 1) names the
+    word i - 1 words past the next address, which then moves on by
+    8 * word - 1 words. A bitmap before the first address is refused."""
+    if len(data) % word:
+        fail("RELR table size %d is not a multiple of %d" % (len(data), word))
+    fmt = "<Q" if word == 8 else "<I"
+    bits = 8 * word - 1
+    where = None
+    for n in range(len(data) // word):
+        entry, = struct.unpack_from(fmt, data, n * word)
+        if entry & 1 == 0:
+            yield n, entry
+            where = entry + word
+            continue
+        if where is None:
+            fail("RELR entry %d is a bitmap before the first address" % n)
+        entry >>= 1
+        at = where
+        while entry:
+            if entry & 1:
+                yield n, at
+            entry >>= 1
+            at += word
+        where += bits * word
+
+
+def check_relr_table(img, loads, data):
+    """Every relocation of a RELR table must pass check_relr_target."""
+    count = 0
+    for n, target in relr_targets(data, img.lay["align"]):
+        check_relr_target(img, loads, n, target)
+        count += 1
+    return count
 
 
 def check_reloc_table(img, loads, data, kind):
@@ -351,9 +409,10 @@ def check_dynamic(img, loads):
         fail("%d PT_DYNAMIC segments, need exactly 1" % len(segs))
     _, _, off, _, filesz, _, _ = segs[0]
     tags = dict(read_dynamic(img, off, filesz))
-    # The ranges the tags name, known before either table is walked.
+    # The ranges the tags name, known before any table is walked.
     img.reloc_tables = [(tags[a], tags[s]) for a, s in
-                        ((DT_REL, DT_RELSZ), (DT_RELA, DT_RELASZ))
+                        ((DT_REL, DT_RELSZ), (DT_RELA, DT_RELASZ),
+                         (DT_RELR, DT_RELRSZ))
                         if a in tags and s in tags]
     a32 = img.profile == "a32"
     tables = []
@@ -365,15 +424,29 @@ def check_dynamic(img, loads):
     if DT_RELA in tags or DT_RELASZ in tags or DT_RELAENT in tags:
         tables.append(("rela", tags.get(DT_RELA), tags.get(DT_RELASZ),
                        tags.get(DT_RELAENT), 12 if a32 else 24, "DT_RELA"))
+    if DT_RELR in tags or DT_RELRSZ in tags or DT_RELRENT in tags:
+        tables.append(("relr", tags.get(DT_RELR), tags.get(DT_RELRSZ),
+                       tags.get(DT_RELRENT), img.lay["align"], "DT_RELR"))
+    found = []
     for kind, addr, size, ent, want_ent, label in tables:
         if addr is None or size is None or ent is None:
             fail("%s, its size and its entry size must all be present" % label)
         if ent != want_ent:
             fail("%s entry size %d is not %d" % (label, ent, want_ent))
+        if kind == "relr" and addr % want_ent:
+            fail("DT_RELR 0x%x is not aligned to its entry size" % addr)
         data_off = vaddr_to_off(loads, addr, size)
         if data_off is None:
             fail("%s table is not inside a PT_LOAD" % label)
-        check_reloc_table(img, loads, img.blob[data_off:data_off + size], kind)
+        img.relr = img.relr or kind == "relr"
+        found.append((kind, img.blob[data_off:data_off + size]))
+    # The order a runtime applies them in: REL, RELA, RELR.
+    for kind, data in found:
+        if kind == "relr":
+            count = check_relr_table(img, loads, data)
+        else:
+            count = check_reloc_table(img, loads, data, kind)
+        img.reloc_counts.append((kind, count))
 
 
 def check_section_relocs(img, loads):
@@ -382,7 +455,12 @@ def check_section_relocs(img, loads):
         del addr, link, info, align, ent
         section = img.sname(name)
         if typ == SHT_RELR:
-            fail("SHT_RELR section %s is not allowed" % section)
+            if section != ".relr.dyn":
+                fail("SHT_RELR section is named %s" % section)
+            if off + size > len(img.blob):
+                fail("%s extends past the file" % section)
+            check_relr_table(img, loads, img.blob[off:off + size])
+            img.relr = True
         if typ in (SHT_REL, SHT_RELA) and (shflags & SHF_ALLOC):
             if section not in (".rel.dyn", ".rela.dyn"):
                 fail("allocated relocation is named %s" % section)
@@ -481,6 +559,10 @@ def check_note(img, loads):
     del groups_req, groups_opt
     if reserved != 0:
         fail("note reserved word is 0x%x, need 0" % reserved)
+    # A structural rule, so before the API test (spec 2.2 rule 5).
+    if img.relr and api_minor < RELR_MINOR:
+        fail("a RELR table needs api_minor_required %d or more, the note has %d"
+             % (RELR_MINOR, api_minor))
     if api_major != AAR_API_MAJOR:
         fail("note api major %d is not %d" % (api_major, AAR_API_MAJOR))
     if api_minor > AAR_API_MINOR:
