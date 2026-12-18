@@ -805,7 +805,7 @@ static int dos_packet_async(struct aar_serve *s, struct MsgPort *handler,
     packet->sp_Pkt.dp_Arg4 = arg4;
     packet->sp_Pkt.dp_Arg5 = arg5;
     X_PUT_MSG(handler, &packet->sp_Msg);
-    timer_reap(s);
+    /* A heartbeat already on its way within poll_us serves this wait too. */
     timer_arm(s);
     mask = (1UL << port->mp_SigBit) | (s->cfg.break_mask & SIGBREAKF_CTRL_C);
     if (s->tm.port)
@@ -833,12 +833,13 @@ static int dos_packet_async(struct aar_serve *s, struct MsgPort *handler,
         if (!aar_serve_packet_keep_waiting(message != NULL))
             break;
     }
-    timer_reap(s);
-    /* The heartbeat is armed whenever it is in aar_serve_sigmask. This wait
-     * may have run outside the loop (aar_serve_locate, between create and the
-     * first Wait): the end of a step would not re-arm it, and the loop would
-     * sleep until some other signal came. */
-    if (!s->closing && !s->in_step)
+    /* The heartbeat stays armed: the loop has it in aar_serve_sigmask, and a
+     * step that needs an earlier wake shortens it (timer_arm_for). This wait
+     * may have run outside the loop (aar_serve_locate) or lost the timer to an
+     * abandon; then it is armed here. A closing loop takes it back. */
+    if (s->closing)
+        timer_reap(s);
+    else if (!s->in_step)
         timer_arm_for(s, timed_wake_us(s));
     if (check_live && !claim_live(s)) {
         abandoned = 1;

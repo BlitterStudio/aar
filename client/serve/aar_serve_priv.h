@@ -516,6 +516,7 @@ struct aar_serve {
         struct timerequest *io;
         struct Device *base;            /* timer.device's base for GetSysTime */
         int pending;
+        uint32_t armed_us;              /* the delay of the pending request */
         /* A second request for a sleep inside a pass, when io may be pending:
          * the wait for the board's vertical blank. Made at the first use. */
         struct MsgPort *sleep_port;

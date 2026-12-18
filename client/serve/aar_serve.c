@@ -172,16 +172,26 @@ static void serve_requester(struct aar_serve *s, const char *msg)
     X_EASY_REQUEST(NULL, &es, NULL, args);
 }
 
-/* One timer request of us microseconds. */
+/* A timer request that comes within us microseconds. A pending one armed for
+ * no longer than that is kept: it comes in time, and taking a request back
+ * and sending another costs more than a RAM: DOS packet. */
 static void timer_arm_for(struct aar_serve *s, uint32_t us)
 {
-    if (!s->tm.io || s->tm.pending)
+    if (!us)
+        us = AAR_SERVE_DEFAULT_POLL_US;
+    if (!s->tm.io)
         return;
+    if (s->tm.pending) {
+        if (s->tm.armed_us <= us)
+            return;
+        timer_reap(s);
+    }
     s->tm.io->tr_node.io_Command = TR_ADDREQUEST;
     s->tm.io->tr_time.tv_secs = 0;
-    s->tm.io->tr_time.tv_micro = us ? us : AAR_SERVE_DEFAULT_POLL_US;
+    s->tm.io->tr_time.tv_micro = us;
     X_SEND_IO((struct IORequest *)s->tm.io);
     s->tm.pending = 1;
+    s->tm.armed_us = us;
 }
 
 /* The heartbeat: poll_us, or the default while the loop has none (a DOS packet

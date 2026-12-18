@@ -940,8 +940,10 @@ mutant("log-hook-ignored", "hooks", SL,
 mutant("hook-table-size-unchecked", "hooks_size", "client/serve/aar_serve_priv.h",
        ("     (s)->cfg.hooks->size >= offsetof(aar_serve_hooks, field) +               \\\n                             sizeof((s)->cfg.hooks->field) &&                 \\\n", ""))
 mutant("dos-wait-leaves-the-heartbeat-unarmed", "heartbeat_after_locate", "client/serve/aar_serve_dos.c",
-       ("    if (!s->closing && !s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n    if (check_live && !claim_live(s)) {", "    if (check_live && !claim_live(s)) {"),
+       ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n", ""),
        loop_case="test_the_heartbeat_runs_after_a_call_made_outside_the_loop")
+mutant("pending-timer-never-shortened", "timer_shorten", SL,
+       ("        if (s->tm.armed_us <= us)\n            return;\n", "        return;\n"))
 mutant("destroy-lets-a-dos-wait-arm-the-timer", "heartbeat_after_locate", SL,
        ("    s->closing = 1; /* the DOS waits below must not arm the timer again */\n", ""),
        loop_case="test_the_heartbeat_runs_after_a_call_made_outside_the_loop")
@@ -982,7 +984,11 @@ mutant("drawer-icon-path-keeps-the-slash", "run_policy", "client/run/aar_run_pol
        ("    while (n > 0 && dir[n - 1] == '/')\n        n--;\n    if (n == 0 || n + 1 > cap)",
         "    if (n == 0 || n + 1 > cap)"))
 mutant("dos-wait-in-a-step-arms-the-timer", "timer_ops", "client/serve/aar_serve_dos.c",
-       ("    if (!s->closing && !s->in_step)", "    if (!s->closing)"))
+       ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n",
+        "    else\n        timer_arm_for(s, 1u);\n"))
+mutant("dos-wait-takes-the-heartbeat-back", "timer_ops", "client/serve/aar_serve_dos.c",
+       ("    /* A heartbeat already on its way within poll_us serves this wait too. */\n    timer_arm(s);",
+        "    timer_reap(s);\n    timer_arm(s);"))
 mutant("ahi-dry-not-counted", "ahi_gaps", "client/serve/aar_serve_ahi.c",
        ("            s->ahi.gaps++;", "            ;"))
 mutant("ahi-end-of-a-sound-counted-as-dry", "ahi_audio", "client/serve/aar_serve_ahi.c",

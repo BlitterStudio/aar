@@ -2817,9 +2817,9 @@ static void test_ahi_that_runs_dry_is_counted_and_buffered_again(void)
     finish();
 }
 
-/* A request that needs several DOS packets: the timer is armed once per packet
- * by the wait itself and aborted once; the end-of-wait arm is only for calls
- * made outside the loop (aar_serve_locate). */
+/* A request that needs several DOS packets: the heartbeat that is already
+ * armed serves every packet's wait, and none of them takes it back (an abort
+ * and a new request per packet cost more than a RAM: packet on the A4000). */
 static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
 {
     struct comp c;
@@ -2841,7 +2841,7 @@ static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
     CHECK(c.result == AAR_OK && c.out[AAR_R_FILE_COUNT] == sizeof(big));
     CHECK(hx_packets_by[5] - packets == 3u);
     printf("  timer aborts for 3 packets: %lu\n", hx_timer_aborts - before);
-    CHECK(hx_timer_aborts - before <= 3);
+    CHECK(hx_timer_aborts - before == 0);
     finish();
 }
 
