@@ -3857,7 +3857,7 @@ static void test_a_window_display_uses_a_non_zz9000_surface_binding(void)
     ULONG size;
     volatile uint8_t *pixels;
     const struct aar_serve_surface_ops surface = {
-        &size, platform_window_alloc, platform_window_free, NULL, NULL, 0, NULL
+        &size, platform_window_alloc, platform_window_free, NULL, NULL, 0, NULL, NULL
     };
     const aar_serve_hooks hooks = {.size = sizeof(hooks), .surface = &surface};
 
@@ -4135,6 +4135,13 @@ static void test_a_scaled_screen_has_a_surface_of_its_own(void)
         }
     CHECK(ok);
     CHECK(canvas_px(0, 0) == 0 && canvas_px(239, 19) == 0 && canvas_px(0, 140) == 0 && canvas_px(239, 159) == 0);
+    /* the platform was offered the rectangle, refused it here, and is not
+     * asked to drop what it did not take */
+    CHECK(hx_scale_calls == 1 && hx_scale_named.src == surface_mem(&c));
+    CHECK(hx_scale_named.dst == (uint8_t *)hx_cur_screen->bm.Planes[0] +
+                                    20u * hx_cur_screen->bm.BytesPerRow);
+    CHECK(hx_scale_named.dst_pitch == hx_cur_screen->bm.BytesPerRow &&
+          hx_scale_named.row_bytes == 240u * 2u && hx_scale_named.rows == 120u);
     /* the pointer: back through the rectangle */
     hx_window_post(IDCMP_MOUSEMOVE, 0, 0, 120, 20 + 60);
     ticks(2);
@@ -4148,6 +4155,41 @@ static void test_a_scaled_screen_has_a_surface_of_its_own(void)
     CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_SCALE));
     CHECK(c.result == AAR_OK && c.flags == CAPS_BASE);
     CHECK(hx_cur_screen && hx_cur_screen->Width == (WORD)DW && hx_cur_screen->Height >= (WORD)DH);
+    finish();
+}
+
+/* A platform that takes the scale target of a scaled screen draws its frames;
+ * the loop clears the screen around the rectangle at the open, still draws a
+ * flip that reaches it, and drops the target before the surface goes. */
+static void test_a_scaled_screen_offers_its_rectangle(void)
+{
+    struct comp c;
+    const void *surface;
+
+    setup("display_scale_target");
+    hx_pub_w = 240;
+    hx_pub_h = 160;
+    make_serve();
+    hx_scale_rc = AAR_OK;
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_SCALE));
+    CHECK(c.result == AAR_OK && (c.flags & AAR_DISPCAP_SCALED));
+    surface = surface_mem(&c);
+    CHECK(hx_scale_calls == 1 && hx_scale_named.src == surface && hx_scale_named.rows == 120u);
+    CHECK(canvas_px(0, 0) == 0 && canvas_px(239, 159) == 0);
+    fill_surface(&c, 2);
+    flip_once(21);
+    CHECK(canvas_px(0, 20) == 0x0000u && canvas_px(239, 139) == ((63u << 8) | 31u));
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 22, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(hx_scale_calls == 2 && hx_scale_last.src == surface && hx_scale_last.rows == 0u &&
+          hx_scale_last.dst == NULL);
+    CHECK(refplat.surface_live == 0);
+    /* an older library table: nothing is offered, the loop draws */
+    hx_surface_ext = 4;
+    hx_scale_calls = 0;
+    CHECK(open_display(&c, AAR_FMT_RGB565, AAR_DISPLAY_SCALE));
+    CHECK(c.result == AAR_OK && hx_scale_calls == 0);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 23, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(hx_scale_calls == 0);
     finish();
 }
 
@@ -5660,6 +5702,7 @@ static const struct {
     T(test_the_window_surface_is_the_platforms_allocation_in_the_apps_format),
     T(test_a_scaled_window_keeps_the_aspect_and_follows_its_size),
     T(test_a_scaled_screen_has_a_surface_of_its_own),
+    T(test_a_scaled_screen_offers_its_rectangle),
     T(test_a_window_is_resized_by_the_app),
     T(test_active_wheel_and_mouse_events),
     T(test_intuition_v51_delivers_signed_wheel_deltas_once),

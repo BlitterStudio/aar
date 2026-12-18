@@ -141,6 +141,18 @@ typedef struct aar_client_ext_zz9000 {
      * AAR_E_NOSYS, with *us 0, when the screen is on another board, the
      * firmware cannot tell, or the output does not show the RTG screens. */
     LONG (*scanout_blank_in)(const void *screen_board_mem_base, ULONG *us);
+    /* The card draws each frame of a scaled display whose surface is src (an
+     * allocation from surface_alloc) itself, scaled into the rows x row_bytes
+     * rectangle at dst, a Picasso96 screen bitmap on the card whose rows are
+     * dst_pitch bytes apart. Name it before answering DISPLAY_OPEN: the open
+     * that binds src takes it, and the card then completes that display's
+     * flips without a flip request. rows 0 drops a rectangle no open took.
+     * The caller keeps the screen open while the app's display is. AAR_OK,
+     * AAR_E_NOSYS on firmware without it, AAR_E_INVAL for a rectangle
+     * outside the card's Picasso96 memory or a source that is no live
+     * allocation. */
+    LONG (*surface_scale_target)(const void *src, void *dst, ULONG dst_pitch,
+                                 ULONG row_bytes, ULONG rows);
 } aar_client_ext_zz9000;
 
 #define AAR_CLIENT_EXT_ZZ9000_COVERS(ext, field) \

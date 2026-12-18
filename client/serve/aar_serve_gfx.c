@@ -171,6 +171,34 @@ static void write_scaled(struct aar_serve *s, const struct RenderInfo *ri,
     }
 }
 
+/* A scaled display on a screen of its own: offer the platform the rectangle of
+ * the screen's bitmap the surface fills, so it can draw the frames there
+ * itself. The screen has the surface's pixel format. Accepted, the area
+ * around it is cleared now: the platform draws only the rectangle. */
+static void name_scale_target(struct aar_serve *s)
+{
+    ULONG pitch = 0;
+    uint32_t ox, oy, iw, ih;
+    unsigned char *mem;
+
+    if (s->gfx.win || !s->gfx.screen || !s->gfx.surf_handle || !s->surfaces->scale_target ||
+        !s->gfx.fit_w || !s->gfx.fit_h || !inner_area(s, &ox, &oy, &iw, &ih))
+        return;
+    mem = bitmap_pixels(s, s->gfx.screen->RastPort.BitMap, &pitch);
+    if (!mem || !pitch)
+        return;
+    if (s->surfaces->scale_target(s->surfaces->ctx, s->gfx.surf_mem,
+                                  mem + (oy + s->gfx.fit_y) * pitch +
+                                      (ox + s->gfx.fit_x) * s->gfx.surf_bpp,
+                                  pitch, s->gfx.fit_w * s->gfx.surf_bpp,
+                                  s->gfx.fit_h) != AAR_OK)
+        return;
+    s->gfx.scale_named = 1;
+    clear_inner(s);
+    s->gfx.shown_w = s->gfx.scr_w;
+    s->gfx.shown_h = s->gfx.scr_h;
+}
+
 /* Sleeps us microseconds on a request of its own: the loop's timer request may
  * be pending. 0 when the request cannot be made. */
 static int sleep_us(struct aar_serve *s, ULONG us)
@@ -583,6 +611,11 @@ static void free_stable(struct aar_serve *s, void *mem, ULONG handle, ULONG byte
 static void release_surface(struct aar_serve *s)
 {
     drop_window_blit(s);
+    /* A rectangle no open took must not outlive the surface. */
+    if (s->gfx.scale_named) {
+        (void)s->surfaces->scale_target(s->surfaces->ctx, s->gfx.surf_mem, NULL, 0, 0, 0);
+        s->gfx.scale_named = 0;
+    }
     free_stable(s, s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);
     s->gfx.surf_mem = NULL;
     s->gfx.surf_handle = 0;
@@ -1382,8 +1415,10 @@ static int open_screen(struct aar_serve *s, uint32_t w, uint32_t h,
             return 0;
         }
     }
-    if (s->gfx.scaled)
+    if (s->gfx.scaled) {
         update_fit(s);
+        name_scale_target(s);
+    }
     *features_out = finish_features(s, flags, features);
     *pitch_out = pitch;
     *front_out = front;

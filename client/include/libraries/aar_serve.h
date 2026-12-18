@@ -284,6 +284,16 @@ struct aar_serve_surface_ops {
      * opened with AAR_DISPLAY_VSYNC sleeps until that blank before it draws
      * each frame into the screen, and the flip does not wait for WaitTOF. */
     LONG (*blank_in)(void *ctx, const void *screen_board_mem_base, ULONG *us);
+    /* Optional. A scaled display on a screen of its own: the platform may
+     * draw each frame of the surface at src (from alloc) itself, scaled into
+     * the rows x row_bytes rectangle at dst of the screen's bitmap, whose
+     * rows are dst_pitch bytes apart. The loop names it before it answers
+     * DISPLAY_OPEN and again with rows 0 before it frees the surface or
+     * closes the screen. A platform that draws the frames completes the
+     * flips itself, so the loop sees none; any flip that does reach the
+     * loop is drawn by it as before. The result is only informative. */
+    LONG (*scale_target)(void *ctx, const void *src, void *dst, ULONG dst_pitch,
+                         ULONG row_bytes, ULONG rows);
 };
 
 typedef struct aar_serve_config {
