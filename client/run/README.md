@@ -38,16 +38,27 @@ when the task's own stack bounds are larger. For Workbench, set the icon's
 stack to 32768 bytes in its Information window.
 
 ```text
-aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
+aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
 ```
 
 Give the ELF first. The app's `argv[0]` is the ELF's file name and the
-remaining Shell tokens follow it, as C programs expect. `AUDIO=AHI`,
-`MAXMEM=<MiB>`, `HOSTMEM=<MiB>`, `WEIGHT=<n>` and the two diagnostic words
-`POLL=<us>` and `DISPLAY=<...>` are recognized anywhere after the ELF, so they
-cannot be passed to the app as arguments with those exact forms. The bare
-`NET` switch is also consumed by aar-run. `WEIGHT`, `POLL`, `DISPLAY` and `NET`
-are matched without regard to case.
+remaining Shell tokens follow it, as C programs expect. `ROOT=<dir>`,
+`AUDIO=AHI`, `MAXMEM=<MiB>`, `HOSTMEM=<MiB>`, `WEIGHT=<n>` and the two
+diagnostic words `POLL=<us>` and `DISPLAY=<...>` are recognized anywhere after
+the ELF, so they cannot be passed to the app as arguments with those exact
+forms. The bare `ABS` and `NET` switches are also consumed by aar-run. `ROOT`,
+`ABS`, `WEIGHT`, `POLL`, `DISPLAY` and `NET` are matched without regard to case.
+`ROOT` and `ABS` work as the ToolTypes of the same names do (see
+[Files and ROOT](#files-and-root)): `ROOT=<dir>` names the root of the app's
+relative paths, and `ABS` lets the app open paths that name a volume or an
+assign. Quote the whole word when the directory has a space in it
+(`"ROOT=Work:My Games"`). A `ROOT` of 256 characters or more prints
+`aar-run: bad value in ROOT=...` and returns 10, and a directory that cannot be
+locked prints `aar-run: cannot lock ROOT <dir>` and returns 20.
+
+```text
+aar-run Work:Apps/viewer.elf ROOT=Work:Pictures ABS DH1:Photos/a.iff
+```
 
 ```text
 Stack 32768
@@ -115,8 +126,9 @@ aar-run RAM:swquake.elf WEIGHT=4
 current directory. A Workbench launch defaults to the directory that holds the
 app image aar-run runs, the file chosen after the
 [profile files](#profile-files) are tried, so an app that ships with its data
-needs no `ROOT`. The `ROOT` ToolType overrides that default. For Quake, set
-`ROOT` to the directory containing `id1/`. An image that is found only by the
+needs no `ROOT`. The `ROOT=<dir>` word of a Shell launch and the `ROOT` ToolType
+override that default. For Quake, set `ROOT` to the directory containing
+`id1/`. An image that is found only by the
 locate after the claim (a multi-directory assign) gives its directory after the
 claim, so aar-run closes the claim and opens it again with that root before the
 load.

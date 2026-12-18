@@ -6,7 +6,8 @@
  * from AARQuery, and the image is checked against it with AARProbeFile before a
  * claim is taken.
  *
- *   aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
+ *   aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>]
+ *           [AUDIO=AHI] [NET] [args]
  *   aar-run STATUS
  *   aar-run RELEASE <handle>
  *
@@ -226,7 +227,8 @@ void __chkabort(void)
 
 static void usage(void)
 {
-    puts("aar-run <app.elf> [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]\n"
+    puts("aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>]\n"
+         "        [AUDIO=AHI] [NET] [args]\n"
          "aar-run STATUS\n"
          "aar-run RELEASE <handle>\n"
          "Diagnostics: POLL=<us> DISPLAY=<BUFFERS|PAN3|PAN2|SINGLE>\n"
@@ -973,8 +975,9 @@ static int refuse_image(enum aar_run_probe_verdict v, const char *path)
     return aar_run_probe_exit(v, broke, 0);
 }
 
-/* One command-line word of the options aar-run takes itself: the diagnostics
- * and WEIGHT, matched without regard to case. AAR_RUN_ARG_OTHER: not one. */
+/* One command-line word of the options aar-run takes itself: the diagnostics,
+ * WEIGHT, ROOT and the switches, matched without regard to case.
+ * AAR_RUN_ARG_OTHER: not one. */
 static int take_option(const char *arg)
 {
     int r;
@@ -983,6 +986,13 @@ static int take_option(const char *arg)
         net = 1;
         return AAR_RUN_ARG_TAKEN;
     }
+    if (aar_run_abs_arg(arg)) {
+        abs_paths = 1;
+        return AAR_RUN_ARG_TAKEN;
+    }
+    r = aar_run_root_arg(arg, settings.root, sizeof(settings.root));
+    if (r != AAR_RUN_ARG_OTHER)
+        return r;
     r = aar_run_weight_arg(arg, &weight_value);
 
     if (r != AAR_RUN_ARG_OTHER)

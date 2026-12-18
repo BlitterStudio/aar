@@ -1398,12 +1398,14 @@ Shell:
 
 ```text
 Stack 32768
-aar-run RAM:app.elf [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
+aar-run RAM:app.elf [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
 ```
 
 `argv[0]` is the ELF file name; further tokens are the app's arguments.
 aar-run checks the image and requested limits against `AARInfo` before
-taking a claim where possible. `MAXMEM` caps private memory, `HOSTMEM`
+taking a claim where possible. `ROOT` sets the directory of the app's relative
+paths (the current directory when omitted), `ABS` lets the app open paths with
+a volume or assign name, `MAXMEM` caps private memory, `HOSTMEM`
 sets the shared-buffer limit (the platform default when omitted), and
 `AUDIO=AHI` selects AHI instead of the platform audio path. `NET` allows the
 app to use the network (off by default; see [Networking](#networking)). See the
