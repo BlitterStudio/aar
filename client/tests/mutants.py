@@ -1277,8 +1277,8 @@ mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
-       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);",
-        "    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);"))
+       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);",
+        "    adopt_surface(s, &pin, w, h, format);"))
 mutant("failed-resize-drops-the-old-surface", "display_resize", SG,
        ("    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        done->result = AAR_E_NOMEM;",
         "    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        release_surface(s);\n        done->result = AAR_E_NOMEM;"))

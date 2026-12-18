@@ -451,8 +451,10 @@ struct aar_serve {
         struct aar_serve_menu *menu;
         void *surf_mem;                 /* its pixels: a stable allocation, never moved or locked */
         ULONG surf_handle;              /* the platform's handle of it (0: Amiga memory from X_ALLOC_MEM) */
-        ULONG surf_bytes;               /* its size */
-        struct RenderInfo surf_ri;      /* what p96WritePixelArray reads: surf_mem, its pitch and format */
+        void *surf_alt;                 /* optional second stable page for a staged window */
+        ULONG surf_alt_handle;
+        ULONG surf_bytes;               /* size of each page */
+        struct RenderInfo surf_ri;      /* the page being presented, its pitch and format */
         struct BitMap *surf_stage;      /* P96-owned window blit source, never mapped to the app */
         ULONG surf_rgb;                 /* its RGBFB_* */
         uint32_t surf_w, surf_h, surf_bpp;

@@ -2644,6 +2644,7 @@ HX_UNUSED static void hx_enable_zz9000_window_blit(void)
 /* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free,
  * 4 through surface_copy. */
 HX_UNUSED static int hx_surface_ext;
+HX_UNUSED static unsigned hx_surface_fail_at; /* fail the nth surface allocation, 0: none */
 /* What the card answers to scanout_blank_in for the public screen's board. */
 HX_UNUSED static LONG hx_blank_rc;
 HX_UNUSED static ULONG hx_blank_us;
@@ -3680,8 +3681,11 @@ HX_UNUSED static LONG hx_surface_alloc(const aar_client_ext_zz9000 *ext, ULONG b
                                        ULONG *handle, void **mem)
 {
     uint32_t word = 0;
-    LONG rc = ext->surface_alloc(bytes, handle, &word);
+    LONG rc;
 
+    if (hx_surface_fail_at && --hx_surface_fail_at == 0)
+        return AAR_E_NOMEM;
+    rc = ext->surface_alloc(bytes, handle, &word);
     if (rc == AAR_OK)
         *mem = (void *)(uintptr_t)word;
     return rc;
@@ -3837,6 +3841,7 @@ HX_UNUSED static void hx_reset(void)
     hx_pub_mode_id = 0x50002UL;
     memset(&hx_pub_screen, 0, sizeof(hx_pub_screen));
     hx_surface_ext = 0;
+    hx_surface_fail_at = 0;
     hx_blank_rc = AAR_E_NOSYS;
     hx_blank_us = 0;
     hx_blank_calls = hx_tof_calls = 0;

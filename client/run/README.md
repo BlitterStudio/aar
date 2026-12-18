@@ -345,6 +345,11 @@ not passed to the app. A bad value prints the usage and returns 10.
 | `DISPLAY=<BUFFERS\|PAN3\|PAN2\|SINGLE>` | The display strategy aar-run starts with, and the fallbacks after it. `BUFFERS` (the default) uses screen buffers, then a three page tall screen, a two page one and one buffer. `PAN3` starts at the three page tall screen, `PAN2` at the two page one, and `SINGLE` uses one buffer the platform copies each frame. A strategy the screen cannot open falls back to the next one, as in the default order. |
 | `CD32=<ports>` | The same as the ToolType: bit 0 is port 0 and bit 1 is port 1, `0` to `3`; any other value is refused. |
 
+`DISPLAY=SINGLE` also forces one shared buffer in an unscaled Workbench
+window. Use it to compare flip times with the default, which tries two
+shared buffers when the board can copy the app's pixels into a Picasso96
+bitmap. Both paths keep Picasso96 clipping and refresh.
+
 ```text
 aar-run RAM:swquake.elf POLL=20000 DISPLAY=PAN2
 ```

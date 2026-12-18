@@ -2604,7 +2604,7 @@ static uint32_t display_pages(const struct aar_serve_display *d)
 {
     if (d->have_pan)
         return d->pan_count ? d->pan_count : 1u;
-    return d->have_two ? 2u : 1u;
+    return d->have_two || (d->back && (d->caps & AAR_DISPCAP_WINDOW)) ? 2u : 1u;
 }
 
 static uint32_t display_page_token(const struct aar_serve_display *d, uint32_t page)
@@ -2612,7 +2612,7 @@ static uint32_t display_page_token(const struct aar_serve_display *d, uint32_t p
     return page == 0 ? d->front : (page == 1 ? d->back : d->spare);
 }
 
-/* After a flip: the page now scanned out is the front, the next page the app
+/* After a flip: the page just presented is the front, the next page the app
  * draws into is the back. */
 static void display_flip_outs(const struct aar_serve_display *d,
                               struct aar_serve_done *done)
@@ -2724,9 +2724,11 @@ void aar_serve_display_flip_request(struct aar_serve_display *d,
         display_flip_outs(d, done);
         return;
     }
-    /* A single buffer: the firmware copies the frame. A window or a scaled
-     * screen shows it first. */
+    /* A window with two shared pages presents the app's back page directly.
+     * With one page the runtime has already copied the frame there. */
     palette_apply(d, &d->pal[d->pal_held]);
+    if (display_pages(d) == 2u)
+        d->showing ^= 1u;
     if (d->ops.present)
         d->ops.present(d->ops.ctx);
     if ((d->flags & AAR_DISPLAY_VSYNC) && d->ops.wait_tof)
