@@ -282,7 +282,9 @@ struct aar_serve_surface_ops {
      * microseconds until it starts, less than one frame. Any other result
      * leaves the display paced by WaitTOF. With it, a window or scaled display
      * opened with AAR_DISPLAY_VSYNC sleeps until that blank before it draws
-     * each frame into the screen, and the flip does not wait for WaitTOF. */
+     * each frame into the screen, and the flip does not wait for WaitTOF. A
+     * staged window copy is timed against the beam instead once the loop has
+     * learnt the output's timing from these answers (docs/aar-serve-api.md). */
     LONG (*blank_in)(void *ctx, const void *screen_board_mem_base, ULONG *us);
 };
 

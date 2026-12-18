@@ -207,10 +207,10 @@ static int sleep_us(struct aar_serve *s, ULONG us)
 
 /* A display opened with AAR_DISPLAY_VSYNC draws a frame into its screen when
  * that board's output starts a vertical blank, if the platform can say when
- * that is: the beam is then below the window, and a copy that runs top down
- * stays ahead of it. WaitTOF follows the chipset, not the board, so the flip
- * then skips it (gfx.blank_waited). Called once per present, before the
- * drawing that the beam can see. */
+ * that is: the beam is then below the window. WaitTOF follows the chipset, not
+ * the board, so the flip then skips it (gfx.blank_waited). Called once per
+ * present, before the drawing that the beam can see, unless a staged window
+ * copy is timed against the beam (wait_window_start). */
 static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 {
     const void *board;
@@ -224,6 +224,132 @@ static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
         us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))
         return;
     s->gfx.blank_waited = 1;
+}
+
+/* Margin of a window copy's start against the beam, both ways: the time the
+ * task takes to wake and reach the card. */
+#define AAR_SERVE_BEAM_GUARD_US 200u
+/* Reads of the blank register while the output's timing is learnt, at most. */
+#define AAR_SERVE_BEAM_POLLS 20000u
+
+static uint32_t now_us(struct aar_serve *s)
+{
+    struct timeval tv;
+
+    X_GET_SYS_TIME(s, &tv);
+    return (uint32_t)tv.tv_secs * 1000000u + (uint32_t)tv.tv_micro;
+}
+
+/* The output's frame period and its picture time (first line to blank), from
+ * the blank answers around one blank: the answer just after the blank ends is
+ * the picture time, and the blank's length added to it the period. Waits busy
+ * for about one blank (two frames at most), once per display and after a mode
+ * change. Answers that never show a blank end leave the display at the blank
+ * wait for good (beam_failed). */
+static int learn_beam(struct aar_serve *s, const void *board)
+{
+    ULONG us = 0;
+    uint32_t t = 0, start, blank_at = 0, polls;
+    int seen_picture = 0;
+
+    s->gfx.beam_failed = 1;
+    if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
+        us >= AAR_SERVE_BLANK_MAX_US || (us > 3000u && !sleep_us(s, us - 2000u)))
+        return 0;
+    start = now_us(s);
+    /* A blank counts from its first answer of 0 after a picture answer. */
+    for (polls = 0; polls < AAR_SERVE_BEAM_POLLS; polls++) {
+        if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK)
+            return 0;
+        t = now_us(s);
+        if (t - start > 2u * AAR_SERVE_BLANK_MAX_US)
+            return 0;
+        if (us == 0) {
+            if (seen_picture && !blank_at)
+                blank_at = t;
+        } else if (blank_at) {
+            break;
+        } else {
+            seen_picture = 1;
+        }
+    }
+    if (!blank_at || !us || us >= AAR_SERVE_BLANK_MAX_US || t - blank_at >= us)
+        return 0;
+    s->gfx.beam_picture_us = us;
+    s->gfx.beam_frame_us = us + (t - blank_at);
+    s->gfx.beam_failed = 0;
+    return 1;
+}
+
+/* A VSYNC window's copy, once the output's timing is known and a copy of this
+ * height was timed: sleeps until the beam cannot tear it
+ * (aar_serve_window_start_in). y and h are the window rows the copy writes.
+ * 0 when it cannot tell; the caller then waits for the blank. */
+static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t y,
+                             uint32_t h)
+{
+    struct Window *win = s->gfx.win;
+    const void *board;
+    ULONG us = 0;
+    uint32_t frame, picture, phase, lo = ~0u, hi = 0, i, wait;
+    int32_t top;
+
+    if (!(s->core.display.flags & AAR_DISPLAY_VSYNC) || !s->surfaces->blank_in ||
+        !rp->BitMap || !win || !s->gfx.pub || !s->gfx.copy_n || !s->gfx.scr_h ||
+        s->gfx.beam_failed)
+        return 0;
+    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, rp->BitMap, P96BMA_BOARDMEMBASE);
+    if (!s->gfx.beam_frame_us && !learn_beam(s, board))
+        return 0;
+    if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
+        us >= AAR_SERVE_BLANK_MAX_US)
+        return 0;
+    frame = s->gfx.beam_frame_us;
+    picture = s->gfx.beam_picture_us;
+    if (us > picture + AAR_SERVE_BEAM_GUARD_US) {
+        /* Not the timing learnt: the mode changed. Learn it at the next frame. */
+        s->gfx.beam_frame_us = 0;
+        return 0;
+    }
+    /* In the blank the phase is known to half the blank. */
+    phase = us ? picture - (us < picture ? (uint32_t)us : picture)
+               : picture + (frame - picture) / 2u;
+    /* The screen's rows fill the picture; the window's are shown from top. */
+    top = (int32_t)s->gfx.pub->TopEdge + win->TopEdge + (int32_t)y;
+    if (top < 0)
+        top = 0;
+    if ((uint32_t)top >= s->gfx.scr_h)
+        return 0;
+    if (h > s->gfx.scr_h - (uint32_t)top)
+        h = s->gfx.scr_h - (uint32_t)top;
+    for (i = 0; i < s->gfx.copy_n; i++) {
+        if (s->gfx.copy_us[i] < lo)
+            lo = s->gfx.copy_us[i];
+        if (s->gfx.copy_us[i] > hi)
+            hi = s->gfx.copy_us[i];
+    }
+    wait = aar_serve_window_start_in(frame, phase, (uint32_t)top * picture / s->gfx.scr_h,
+                                     h * picture / s->gfx.scr_h, lo, hi,
+                                     AAR_SERVE_BEAM_GUARD_US);
+    if (wait && !sleep_us(s, wait))
+        return 0;
+    s->gfx.blank_waited = 1;
+    return 1;
+}
+
+/* How long a copy of rows rows into the window took. Copies of another height
+ * start the record again. */
+static void note_copy(struct aar_serve *s, uint32_t rows, uint32_t us)
+{
+    if (rows != s->gfx.copy_rows) {
+        s->gfx.copy_rows = rows;
+        s->gfx.copy_n = 0;
+        s->gfx.copy_next = 0;
+    }
+    s->gfx.copy_us[s->gfx.copy_next] = us;
+    s->gfx.copy_next = (s->gfx.copy_next + 1u) % AAR_SERVE_COPY_SAMPLES;
+    if (s->gfx.copy_n < AAR_SERVE_COPY_SAMPLES)
+        s->gfx.copy_n++;
 }
 
 static void drop_window_blit(struct aar_serve *s)
@@ -257,7 +383,8 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
     struct BitMap *bm = s->gfx.surf_stage;
     struct RenderInfo dst = {0};
     LONG lock;
-    int copied = 0;
+    int copied = 0, timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0;
+    uint32_t t0;
 
     if (!bm)
         return 0;
@@ -273,11 +400,15 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
         drop_window_blit(s);
         return 0;
     }
-    wait_board_blank(s, rp);
+    if (!wait_window_start(s, rp, y, h))
+        wait_board_blank(s, rp);
+    t0 = timed ? now_us(s) : 0u;
     /* P96 owns the bitmap and the window clip rectangles. It may move
      * the bitmap once unlocked; the app never sees its address. */
     X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
     X_WAIT_BLIT();
+    if (timed)
+        note_copy(s, h, now_us(s) - t0);
     return 1;
 }
 
@@ -951,6 +1082,9 @@ static void close_display(struct aar_serve *s)
     s->gfx.shown_w = 0;
     s->gfx.scr_w = s->gfx.scr_h = 0;
     s->gfx.mode_id = 0;
+    s->gfx.beam_frame_us = s->gfx.beam_picture_us = 0;
+    s->gfx.beam_failed = 0;
+    s->gfx.copy_n = s->gfx.copy_next = s->gfx.copy_rows = 0;
     if (s->gfx.buf_back && s->gfx.screen)
         X_FREE_SCREEN_BUFFER(s->gfx.screen, s->gfx.buf_back);
     if (s->gfx.buf_front && s->gfx.screen)
