@@ -20,8 +20,8 @@ on a runtime that maps pages. Usually a refused image has one defect; names
 that include two faults exercise precedence. The runner starts the accepted
 images and reads the exit code.
 
-The accepted images whose point is a relocation (C-ELF.16, C-ELF.17, C-ELF.18, and
-C-ELF.23 for a target in the bss tail) have
+The accepted images whose point is a relocation (C-ELF.16, C-ELF.17, C-ELF.18,
+C-ELF.23 for a target in the bss tail, and C-ELF.45 for a RELR table) have
 different entry code: it loads the word at the relocation target and exits with 3
 only if that word is the runtime address of the code itself, which a RELATIVE
 relocation with the right addend makes it at any load base, and with 4 otherwise. A
@@ -84,8 +84,9 @@ def header_value(name):
         return int(re.search(r"#define %s (\d+)u" % name, fh.read()).group(1))
 
 
-# The accepted images carry the minor of the header, as AAR_NOTE() emits it. A
-# minor below the floor or above the header is a refused image (C-ELF.33).
+# The accepted images carry the minor AAR_NOTE() emits (AAR_API_MINOR_APP), or
+# 8 with a RELR table. A minor below the floor or above the header's
+# AAR_API_MINOR is a refused image (C-ELF.33).
 AAR_API_MINOR = header_value("AAR_API_MINOR")
 AAR_API_MINOR_OLDEST = header_value("AAR_API_MINOR_OLDEST")
 
@@ -181,6 +182,20 @@ def reloc_img(profile, **o):
     return img(profile, text=reloc_code(profile, diff), reloc_addend=text_off, **o)
 
 
+def relr_img(profile, **o):
+    """reloc_img with the relocation in a RELR table (minor 8): an address entry
+    for the first word of the data page, then a bitmap whose bit 2 names the
+    third word, which holds the addend and which the entry code checks."""
+    word = 8 if profile == "a64" else 4
+    target = 2 * word
+    relr = [("addr", 0), ("bits", 2)]
+    first = img(profile, text=reloc_code(profile, 1), relr=relr, **o)
+    text_off = entry_of(first, profile)
+    diff = load_vaddr(first, profile, 1) + target - text_off
+    return img(profile, text=reloc_code(profile, diff), relr=relr,
+               data_words={target: text_off}, **o)
+
+
 def corpus(p):
     """The images of profile p: (name, bytes, ids, load, probe)."""
     a64 = p == "a64"
@@ -207,6 +222,10 @@ def corpus(p):
     if not a64:
         add("ok-rel", reloc_img(p, reloc_kind="rel"), ["C-ELF.17"], "OK", "ok")
         add("ok-rela", reloc_img(p, reloc_kind="rela"), ["C-ELF.18"], "OK", "ok")
+    # A RELR table (minor 8), alone and beside the REL or RELA table.
+    add("ok-relr", relr_img(p), ["C-ELF.45"], "OK", "ok")
+    add("ok-relr-beside", relr_img(p, reloc_count=1, reloc_target=24), ["C-ELF.45"],
+        "OK", "ok")
     add("unlisted-profile", base, ["C-ELF.31"], "PROFILE|INVAL", "ok")
     # What C-CLIENT.9 and C-CLIENT.17 read: stack 128 KiB, heap 3 MiB, groups
     # required display and input, optional audio and services.
@@ -248,7 +267,12 @@ def corpus(p):
     odd = {"a32": [2, 21, 0, 1027], "a64": [257, 1025, 0, 23]}[p]
     for t, label in zip(odd, ("abs", "glob-dat", "none", "other-profile")):
         add("reloc-type-" + label, img(p, reloc_type=t), ["C-ELF.19"])
-    add("relr", img(p, relr=True), ["C-ELF.20"])
+    # A RELR table needs api_minor_required 8 (a structural rule, so AAR_E_INVAL
+    # whatever the runtime's minor).
+    add("relr-minor-7", img(p, relr=[("addr", 0)], note=note(minor=7)), ["C-ELF.20"],
+        "INVAL", "INVAL")
+    add("relr-minor-6", img(p, relr=[("addr", 0)], note=note(minor=6)), ["C-ELF.20"],
+        "INVAL", "INVAL")
     add("reloc-symbol", img(p, reloc_sym=3), ["C-ELF.21"])
     add("reloc-misaligned-2", img(p, reloc_target=2), ["C-ELF.22"])
     add("reloc-misaligned-4", img(p, reloc_target=4 if a64 else 2), ["C-ELF.22"])
@@ -266,6 +290,21 @@ def corpus(p):
         ["C-ELF.23"], REFUSE)
     add("ok-reloc-bss", reloc_img(p, reloc_kind="rela", reloc_target=32), ["C-ELF.23"],
         "OK", "ok")
+
+    # ---- C-ELF.46: a RELR table that breaks spec 2.2 rule 5
+    w = 8 if a64 else 4
+    top = 8 * w - 1
+    add("relr-bitmap-first", img(p, relr=[("bits", 1), ("addr", 0)]), ["C-ELF.46"])
+    add("relr-misaligned", img(p, relr=[("addr", 2)]), ["C-ELF.46"])
+    add("relr-outside", img(p, relr=[("addr", 0x10000)]), ["C-ELF.46"])
+    add("relr-bitmap-outside", img(p, relr=[("addr", 0), ("bits", top)]), ["C-ELF.46"])
+    add("relr-in-table", img(p, relr=[("tab", w), ("addr", 0)]), ["C-ELF.46"])
+    add("relr-in-rel-table", img(p, reloc_count=1, relr=[("tab", -8)]), ["C-ELF.46"])
+    add("relr-entsize", img(p, relr=[("addr", 0)], relr_ent=12 - w), ["C-ELF.46"])
+    add("relr-size", img(p, relr=[("addr", 0), ("addr", 8)], relr_size=w + 2),
+        ["C-ELF.46"])
+    add("relr-unaligned-table", img(p, relr=[("addr", 0)], relr_misalign=True),
+        ["C-ELF.46"])
 
     # ---- C-ELF.24 and C-ELF.25: the entry point
     add("entry-outside", img(p, entry=0x40000), ["C-ELF.24"])
@@ -454,7 +493,8 @@ def check():
                         errors.append("%s/%s: aar-check says %d, want %d (manifest probe %s)"
                                       % (p, name, rc, want, probe))
     # Every row that a corpus can show has an image for each profile it applies to.
-    need = [i for i in rows if int(i.split(".")[1]) <= 38 or i == "C-ELF.40"]
+    need = [i for i in rows if int(i.split(".")[1]) <= 38 or
+            i in ("C-ELF.40", "C-ELF.45", "C-ELF.46")]
     for i in sorted(need, key=lambda s: int(s.split(".")[1])):
         judge, prof = rows[i]
         if judge != "runner":

@@ -70,6 +70,10 @@
 
 #define WINDOW_BYTES 512u
 #define MAX_LOADS AAR_IMAGE_MAX_LOADS
+#define MAX_TABLES AAR_IMAGE_MAX_TABLES
+
+/* The first API minor whose image rules allow a RELR table (spec 2.2 rule 5). */
+#define RELR_MINOR 8u
 
 struct sec {
     uint32_t name, type;
@@ -93,6 +97,7 @@ struct image {
     uint32_t eflags;
     uint32_t etype, machine, phentsize, phnum, shentsize, shnum, shstrndx;
     uint64_t names_off, names_size;
+    int relr; /* a RELR table or section: the note must declare RELR_MINOR */
     uint64_t win_off;
     uint32_t win_len;
     uint8_t win[WINDOW_BYTES];
@@ -445,7 +450,7 @@ static int vaddr_to_off(const struct image *p, uint64_t vaddr, uint64_t size,
 /* ---- Relocations and the dynamic table ------------------------------------------- */
 
 /* The targets from *lo to *hi put a word of n bytes inside relocation table i
- * (0 DT_REL, 1 DT_RELA) as PT_DYNAMIC names it; 0 when the table is empty. A
+ * (0 DT_REL, 1 DT_RELA, 2 DT_RELR) as PT_DYNAMIC names it; 0 when the table is empty. A
  * runtime applies the tables where they lie, so a relocation of a table word
  * would change entries it has yet to read. The range comes from the tags and
  * may be anything: nothing here wraps. */
@@ -466,15 +471,50 @@ static int reloc_table_targets(const struct image *p, uint32_t i, uint32_t n,
  * relocation tables), each from lo to hi. */
 struct targets {
     uint32_t nl, nt;
-    uint64_t lo[MAX_LOADS + 2], hi[MAX_LOADS + 2]; /* the loads, then the tables */
+    uint64_t lo[MAX_LOADS + MAX_TABLES], hi[MAX_LOADS + MAX_TABLES]; /* the loads, then the tables */
 };
 
 /* The same, in 32 bits for A32, whose targets are 32-bit words: a range that
  * starts above 2^32 - 1 is left out and one that ends above it is cut. */
 struct targets32 {
     uint32_t nl, nt;
-    uint32_t lo[MAX_LOADS + 2], hi[MAX_LOADS + 2];
+    uint32_t lo[MAX_LOADS + MAX_TABLES], hi[MAX_LOADS + MAX_TABLES];
 };
+
+/* Fills both forms for targets of `align` bytes: the PT_LOAD segments with
+ * room for a word, then every relocation table PT_DYNAMIC names. */
+static void make_targets(const struct image *p, uint32_t align, struct targets *t,
+                         struct targets32 *t32)
+{
+    uint32_t i, k;
+
+    /* Each end is below 2^64 (check_segments). */
+    t->nl = t->nt = 0;
+    for (i = 0; i < p->out->nloads; i++) {
+        const struct aar_image_load *l = &p->out->load[i];
+
+        if (l->memsz >= align) {
+            t->lo[t->nl] = l->vaddr;
+            t->hi[t->nl] = l->vaddr + (l->memsz - align);
+            t->nl++;
+        }
+    }
+    for (i = 0; i < MAX_TABLES; i++)
+        t->nt += (uint32_t)reloc_table_targets(p, i, align, &t->lo[t->nl + t->nt],
+                                                &t->hi[t->nl + t->nt]);
+    t32->nl = t32->nt = 0;
+    for (i = 0; i < t->nl + t->nt; i++) {
+        if (t->lo[i] > 0xFFFFFFFFu)
+            continue;
+        k = t32->nl + t32->nt;
+        t32->lo[k] = (uint32_t)t->lo[i];
+        t32->hi[k] = t->hi[i] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)t->hi[i];
+        if (i < t->nl)
+            t32->nl++;
+        else
+            t32->nt++;
+    }
+}
 
 /* Judges `take` bytes of A32 entries at b. A table can hold a million
  * entries and the probe runs on a 68000-class CPU, so this walk keeps to
@@ -543,7 +583,7 @@ static int walk_a64(struct image *p, const uint8_t *b, uint32_t take,
 static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int rela,
                              uint64_t *count)
 {
-    uint32_t ent, align, block, i, k, hit = 0;
+    uint32_t ent, align, block, hit = 0;
     uint64_t pos, n = 0;
     struct targets t;
     struct targets32 t32;
@@ -558,32 +598,7 @@ static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int r
         return refuse(p, "a relocation table is larger than the image");
     if (!multiple_of(size, ent))
         return refuse(p, "relocation table size is not a multiple of the entry size");
-    /* Each end is below 2^64 (check_segments). */
-    t.nl = t.nt = 0;
-    for (i = 0; i < p->out->nloads; i++) {
-        const struct aar_image_load *l = &p->out->load[i];
-
-        if (l->memsz >= align) {
-            t.lo[t.nl] = l->vaddr;
-            t.hi[t.nl] = l->vaddr + (l->memsz - align);
-            t.nl++;
-        }
-    }
-    for (i = 0; i < 2; i++)
-        t.nt += (uint32_t)reloc_table_targets(p, i, align, &t.lo[t.nl + t.nt],
-                                              &t.hi[t.nl + t.nt]);
-    t32.nl = t32.nt = 0;
-    for (i = 0; i < t.nl + t.nt; i++) {
-        if (t.lo[i] > 0xFFFFFFFFu)
-            continue;
-        k = t32.nl + t32.nt;
-        t32.lo[k] = (uint32_t)t.lo[i];
-        t32.hi[k] = t.hi[i] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)t.hi[i];
-        if (i < t.nl)
-            t32.nl++;
-        else
-            t32.nt++;
-    }
+    make_targets(p, align, &t, &t32);
     /* The entries are judged where they lie in the read window, a window's
      * worth at a time. */
     block = WINDOW_BYTES - WINDOW_BYTES % ent;
@@ -600,11 +615,189 @@ static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int r
     return AAR_OK;
 }
 
-struct dyn_tags {
-    int has_rel, has_relsz, has_relent;
-    int has_rela, has_relasz, has_relaent;
-    uint64_t rel, relsz, relent, rela, relasz, relaent;
+/* A RELR table (spec 2.2 rule 5) is a list of words of the profile's size. A
+ * word with bit 0 clear is an address: it relocates the word there, and the
+ * next address is the one after it. A word with bit 0 set is a bitmap: bit i
+ * (1 to 31 on A32, 1 to 63 on A64) relocates the word i - 1 words past the
+ * next address, which then moves on by 31 (63) words. The first word is an
+ * address. Every target is an aligned word in a PT_LOAD and in no relocation
+ * table, the RELR table included. The state carries over from one window to
+ * the next; `where_ok` is 0 once the next address has passed the address
+ * space, so that a set bit there is a target outside every PT_LOAD. */
+struct relr_walk {
+    uint64_t where, n;
+    uint32_t hit;
+    int have, where_ok;
 };
+
+/* One A32 target, in 32-bit arithmetic as walk_a32. */
+static int relr_target32(struct image *p, uint32_t r, const struct targets32 *t,
+                         uint32_t *hit)
+{
+    uint32_t i, h = *hit;
+
+    if (r & 3u)
+        return refuse(p, "a relocation target is not aligned");
+    if (h >= t->nl || r < t->lo[h] || r > t->hi[h]) {
+        for (h = 0; h < t->nl; h++)
+            if (r >= t->lo[h] && r <= t->hi[h])
+                break;
+        if (h == t->nl)
+            return refuse(p, "a relocation target is outside every PT_LOAD");
+    }
+    for (i = t->nl; i < t->nl + t->nt; i++)
+        if (r >= t->lo[i] && r <= t->hi[i])
+            return refuse(p, "a relocation target is inside a relocation table");
+    *hit = h;
+    return AAR_OK;
+}
+
+static int relr_target64(struct image *p, uint64_t r, const struct targets *t,
+                         uint32_t *hit)
+{
+    uint32_t i, h = *hit;
+
+    if (r & 7u)
+        return refuse(p, "a relocation target is not aligned");
+    if (h >= t->nl || r < t->lo[h] || r > t->hi[h]) {
+        for (h = 0; h < t->nl; h++)
+            if (r >= t->lo[h] && r <= t->hi[h])
+                break;
+        if (h == t->nl)
+            return refuse(p, "a relocation target is outside every PT_LOAD");
+    }
+    for (i = t->nl; i < t->nl + t->nt; i++)
+        if (r >= t->lo[i] && r <= t->hi[i])
+            return refuse(p, "a relocation target is inside a relocation table");
+    *hit = h;
+    return AAR_OK;
+}
+
+/* `take` bytes of A32 RELR words at b. Shifts are by constants only. */
+static int relr_walk_a32(struct image *p, const uint8_t *b, uint32_t take,
+                         const struct targets32 *t, struct relr_walk *w)
+{
+    const uint8_t *end = b + take;
+    uint32_t where = (uint32_t)w->where;
+
+    for (; b < end; b += 4) {
+        uint32_t e = le32(b), at;
+        int ok;
+
+        if (!(e & 1u)) {
+            TRY(relr_target32(p, e, t, &w->hit));
+            w->n++;
+            w->have = 1;
+            w->where_ok = e <= 0xFFFFFFFFu - 4u;
+            where = e + 4u;
+            continue;
+        }
+        if (!w->have)
+            return refuse(p, "a RELR table starts with a bitmap");
+        for (at = where, ok = w->where_ok, e >>= 1; e != 0; e >>= 1) {
+            if (e & 1u) {
+                if (!ok)
+                    return refuse(p, "a relocation target is outside every PT_LOAD");
+                TRY(relr_target32(p, at, t, &w->hit));
+                w->n++;
+            }
+            if (at > 0xFFFFFFFFu - 4u)
+                ok = 0;
+            else
+                at += 4u;
+        }
+        if (where > 0xFFFFFFFFu - 31u * 4u)
+            w->where_ok = 0;
+        else
+            where += 31u * 4u;
+    }
+    w->where = where;
+    return AAR_OK;
+}
+
+/* The same for A64 words. */
+static int relr_walk_a64(struct image *p, const uint8_t *b, uint32_t take,
+                         const struct targets *t, struct relr_walk *w)
+{
+    const uint8_t *end = b + take;
+
+    for (; b < end; b += 8) {
+        uint64_t e = le64(b), at;
+        int ok;
+
+        if (!(e & 1u)) {
+            TRY(relr_target64(p, e, t, &w->hit));
+            w->n++;
+            w->have = 1;
+            /* e lies in a PT_LOAD with room for the word: no wrap. */
+            w->where_ok = 1;
+            w->where = e + 8u;
+            continue;
+        }
+        if (!w->have)
+            return refuse(p, "a RELR table starts with a bitmap");
+        for (at = w->where, ok = w->where_ok, e >>= 1; e != 0; e >>= 1) {
+            if (e & 1u) {
+                if (!ok)
+                    return refuse(p, "a relocation target is outside every PT_LOAD");
+                TRY(relr_target64(p, at, t, &w->hit));
+                w->n++;
+            }
+            if (at > UINT64_MAX - 8u)
+                ok = 0;
+            else
+                at += 8u;
+        }
+        if (w->where > UINT64_MAX - 63u * 8u)
+            w->where_ok = 0;
+        else
+            w->where += 63u * 8u;
+    }
+    return AAR_OK;
+}
+
+/* Every relocation of the RELR table at `off` passes the target rules.
+ * Stores the number of relocations in *count. */
+static int check_relr_table(struct image *p, uint64_t off, uint64_t size,
+                            uint64_t *count)
+{
+    const uint32_t word = p->a64 ? 8u : 4u;
+    struct targets t;
+    struct targets32 t32;
+    struct relr_walk w;
+    uint64_t pos;
+
+    if (size > p->len)
+        return refuse(p, "a relocation table is larger than the image");
+    if (size & (word - 1u))
+        return refuse(p, "relocation table size is not a multiple of the entry size");
+    make_targets(p, word, &t, &t32);
+    memset(&w, 0, sizeof(w));
+    for (pos = 0; pos < size;) {
+        const uint8_t *b;
+        uint32_t take = size - pos < WINDOW_BYTES ? (uint32_t)(size - pos) : WINDOW_BYTES;
+
+        TRY(rd_window(p, off + pos, take, &b));
+        TRY(p->a64 ? relr_walk_a64(p, b, take, &t, &w) : relr_walk_a32(p, b, take, &t32, &w));
+        pos += take;
+    }
+    *count = w.n;
+    return AAR_OK;
+}
+
+/* The relocation tags of a dynamic table: val[kind][field], kind TAB_REL,
+ * TAB_RELA or TAB_RELR (the index of reloc_vaddr), field TAG_ADDR, TAG_SIZE
+ * or TAG_ENT; bit kind * 3 + field of `have` says the tag is present. */
+enum { TAB_REL, TAB_RELA, TAB_RELR };
+enum { TAG_ADDR, TAG_SIZE, TAG_ENT };
+
+struct dyn_tags {
+    uint32_t have;
+    uint64_t val[3][3];
+};
+
+#define HAVE(t, kind, field) (((t)->have >> ((kind) * 3u + (field))) & 1u)
+#define HAVE_ANY(t, kind) (((t)->have >> ((kind) * 3u)) & 7u)
 
 /* Reads one dynamic table and refuses what no app may have. Records the
  * relocation tags, the last of each. */
@@ -613,6 +806,7 @@ static int read_dynamic(struct image *p, uint64_t off, uint64_t size,
 {
     uint32_t dsz = p->a64 ? 16u : 8u;
     uint64_t n, count;
+    uint32_t k;
 
     memset(t, 0, sizeof(*t));
     if (!in_range(p, off, size) || (size & (dsz - 1u)))
@@ -634,83 +828,97 @@ static int read_dynamic(struct image *p, uint64_t off, uint64_t size,
             break;
         if (tag == DT_NEEDED)
             return refuse(p, "DT_NEEDED");
-        if (tag == DT_RELR || tag == DT_RELRSZ || tag == DT_RELRENT)
-            return refuse(p, "DT_RELR is not allowed");
         if (tag == DT_JMPREL || (tag == DT_PLTRELSZ && val))
             return refuse(p, "DT_JMPREL (PLT relocations) is not allowed");
         switch (tag) {
-        case DT_REL: t->has_rel = 1; t->rel = val; break;
-        case DT_RELSZ: t->has_relsz = 1; t->relsz = val; break;
-        case DT_RELENT: t->has_relent = 1; t->relent = val; break;
-        case DT_RELA: t->has_rela = 1; t->rela = val; break;
-        case DT_RELASZ: t->has_relasz = 1; t->relasz = val; break;
-        case DT_RELAENT: t->has_relaent = 1; t->relaent = val; break;
-        default: break;
+        case DT_REL: k = TAB_REL * 3u + TAG_ADDR; break;
+        case DT_RELSZ: k = TAB_REL * 3u + TAG_SIZE; break;
+        case DT_RELENT: k = TAB_REL * 3u + TAG_ENT; break;
+        case DT_RELA: k = TAB_RELA * 3u + TAG_ADDR; break;
+        case DT_RELASZ: k = TAB_RELA * 3u + TAG_SIZE; break;
+        case DT_RELAENT: k = TAB_RELA * 3u + TAG_ENT; break;
+        case DT_RELR: k = TAB_RELR * 3u + TAG_ADDR; break;
+        case DT_RELRSZ: k = TAB_RELR * 3u + TAG_SIZE; break;
+        case DT_RELRENT: k = TAB_RELR * 3u + TAG_ENT; break;
+        default: continue;
         }
+        t->have |= 1u << k;
+        t->val[k / 3u][k % 3u] = val;
     }
     return AAR_OK;
 }
 
-static int check_table_tags(struct image *p, int have_addr, uint64_t addr,
-                            int have_size, uint64_t size, int have_ent,
-                            uint64_t ent, uint64_t want_ent, int rela)
+/* The table of `kind` that the tags name: all three tags present, the entry
+ * size of the kind, in the file bytes of a PT_LOAD, a RELR table aligned to
+ * its entries, and every entry judged. */
+static int check_table_tags(struct image *p, const struct dyn_tags *tags, uint32_t kind)
 {
+    static const uint8_t ent32[3] = { 8u, 12u, 4u }, ent64[3] = { 0u, 24u, 8u };
+    const uint64_t *v = tags->val[kind];
+    uint32_t want_ent = p->a64 ? ent64[kind] : ent32[kind];
     struct aar_image_table *t;
     uint64_t off;
 
-    if (!have_addr || !have_size || !have_ent)
+    if (HAVE_ANY(tags, kind) != 7u)
         return refuse(p, "a relocation tag, its size and its entry size must all be present");
-    if (ent != want_ent)
+    if (v[TAG_ENT] != want_ent)
         return refuse(p, "a relocation table has the wrong entry size");
-    if (!vaddr_to_off(p, addr, size, &off))
+    if (kind == TAB_RELR && (v[TAG_ADDR] & (want_ent - 1u)))
+        return refuse(p, "a RELR table is not aligned to its entry size");
+    if (!vaddr_to_off(p, v[TAG_ADDR], v[TAG_SIZE], &off))
         return refuse(p, "a relocation table is not inside a PT_LOAD");
     t = &p->out->table[p->out->ntables];
-    TRY(check_reloc_table(p, off, size, rela, &t->count));
+    if (kind == TAB_RELR)
+        TRY(check_relr_table(p, off, v[TAG_SIZE], &t->count));
+    else
+        TRY(check_reloc_table(p, off, v[TAG_SIZE], kind == TAB_RELA, &t->count));
     t->offset = off;
-    t->size = size;
-    t->entsize = (uint32_t)want_ent;
-    t->rela = rela ? 1u : 0u;
+    t->size = v[TAG_SIZE];
+    t->entsize = want_ent;
+    t->rela = kind == TAB_RELA ? 1u : 0u;
+    t->relr = kind == TAB_RELR ? 1u : 0u;
     p->out->ntables++;
+    if (kind == TAB_RELR)
+        p->relr = 1;
     return AAR_OK;
 }
 
 static int check_dynamic(struct image *p)
 {
     uint32_t i, found = 0;
-    struct seg dyn;
+    uint64_t dyn_off = 0, dyn_size = 0;
     struct dyn_tags t;
 
-    memset(&dyn, 0, sizeof(dyn));
     for (i = 0; i < p->phnum; i++) {
         struct seg s;
 
         TRY(read_phdr(p, i, &s));
         if (s.type == PT_DYNAMIC) {
-            dyn = s;
+            dyn_off = s.off;
+            dyn_size = s.filesz;
             found++;
         }
     }
     if (found != 1)
         return refuse(p, "need exactly one PT_DYNAMIC segment");
-    TRY(read_dynamic(p, dyn.off, dyn.filesz, &t));
-    /* Both ranges are known before either table is walked. */
-    if (t.has_rel && t.has_relsz) {
-        p->out->reloc_vaddr[0] = t.rel;
-        p->out->reloc_bytes[0] = t.relsz;
+    TRY(read_dynamic(p, dyn_off, dyn_size, &t));
+    /* Every range is known before any table is walked. */
+    for (i = TAB_REL; i <= TAB_RELR; i++) {
+        if (HAVE(&t, i, TAG_ADDR) && HAVE(&t, i, TAG_SIZE)) {
+            p->out->reloc_vaddr[i] = t.val[i][TAG_ADDR];
+            p->out->reloc_bytes[i] = t.val[i][TAG_SIZE];
+        }
     }
-    if (t.has_rela && t.has_relasz) {
-        p->out->reloc_vaddr[1] = t.rela;
-        p->out->reloc_bytes[1] = t.relasz;
-    }
-    if (t.has_rel || t.has_relsz || t.has_relent) {
+    /* Walked, and applied, in this order: REL, RELA, RELR (spec 2.2 rule 5). */
+    if (HAVE_ANY(&t, TAB_REL)) {
         if (p->a64)
             return refuse(p, "A64 images use DT_RELA, not DT_REL");
-        TRY(check_table_tags(p, t.has_rel, t.rel, t.has_relsz, t.relsz,
-                             t.has_relent, t.relent, 8, 0));
+        TRY(check_table_tags(p, &t, TAB_REL));
     }
-    if (t.has_rela || t.has_relasz || t.has_relaent)
-        TRY(check_table_tags(p, t.has_rela, t.rela, t.has_relasz, t.relasz,
-                             t.has_relaent, t.relaent, p->a64 ? 24u : 12u, 1));
+    if (HAVE_ANY(&t, TAB_RELA))
+        TRY(check_table_tags(p, &t, TAB_RELA));
+    if (HAVE_ANY(&t, TAB_RELR))
+        TRY(check_table_tags(p, &t, TAB_RELR));
     return AAR_OK;
 }
 
@@ -725,8 +933,17 @@ static int check_section_relocs(struct image *p)
         int equal;
 
         TRY(read_shdr(p, i, &s));
-        if (s.type == SHT_RELR)
-            return refuse(p, "an SHT_RELR section is not allowed");
+        if (s.type == SHT_RELR) {
+            uint64_t count;
+
+            TRY(name_is(p, s.name, ".relr.dyn", &equal));
+            if (!equal)
+                return refuse(p, "an SHT_RELR section is not named .relr.dyn");
+            if (!in_range(p, s.off, s.size))
+                return refuse(p, "a relocation section extends past the file");
+            TRY(check_relr_table(p, s.off, s.size, &count));
+            p->relr = 1;
+        }
         if ((s.type == SHT_REL || s.type == SHT_RELA) && (s.flags & SHF_ALLOC)) {
             int ok_name;
             uint64_t count;
@@ -935,6 +1152,10 @@ static int check_note(struct image *p)
      * bits it does not know. */
     if (w[9] != 0)
         return refuse(p, "the note reserved word is not 0");
+    /* A structural rule, so before the API test: whatever the runtime's
+     * minor, an image with a RELR table declares the minor that allows it. */
+    if (p->relr && w[4] < RELR_MINOR)
+        return refuse(p, "a RELR table needs api_minor_required 8 or more");
 
     if (w[3] != AAR_API_MAJOR)
         return refuse_as(p, AAR_E_VERSION, "the note api major is not this library's");

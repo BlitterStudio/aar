@@ -2,7 +2,8 @@
  * Host test of the reference loader (loader/aar_load.c) on images built in
  * memory (elfgen.h): what aar_load_plan reports, and what aar_load_place does
  * with the memory it is given: the segments copied, the bss and the gaps zeroed,
- * every RELATIVE relocation (A32 REL and RELA, A64 RELA) applied against the
+ * every RELATIVE relocation (A32 REL and RELA, A64 RELA, RELR on both,
+ * addresses and bitmaps) applied against the
  * address the app runs at while the writes go through another mapping, and
  * nothing written outside the memory offered, whatever the plan or the image
  * says.
@@ -30,6 +31,11 @@ static const struct variant variants[] = {
     { "a32 rel, a target in the bss", { .rel = 1, .bss_target = 1 } },
     { "a64 rela", { .a64 = 1 } },
     { "a64 rela, a target in the bss", { .a64 = 1, .bss_target = 1 } },
+    { "a32 relr", { .only_relr = 1 } },
+    { "a32 rel and relr, targets in the bss", { .rel = 1, .relr = 1, .bss_target = 1 } },
+    { "a32 rela and relr", { .rela = 1, .relr = 1 } },
+    { "a64 relr, a target in the bss", { .a64 = 1, .only_relr = 1, .bss_target = 1 } },
+    { "a64 rela and relr", { .a64 = 1, .relr = 1 } },
 };
 
 struct run {
@@ -108,7 +114,9 @@ static void check_plan(const struct variant *v, const struct gen_out *o,
                        const struct aar_load_plan *plan)
 {
     const struct gen *g = &v->g;
-    uint32_t tables = g->a64 ? 1u : (uint32_t)((g->rel || !g->rela ? 1 : 0) + (g->rela ? 1 : 0));
+    uint32_t tables = g->only_relr ? 1u
+                    : (g->a64 ? 1u : (uint32_t)((g->rel || !g->rela ? 1 : 0) + (g->rela ? 1 : 0))) +
+                      (g->relr ? 1u : 0u);
     uint32_t i;
     uint64_t total = 0;
 
@@ -129,8 +137,15 @@ static void check_plan(const struct variant *v, const struct gen_out *o,
     for (i = 0; i < plan->nrelocs && i < AAR_LOAD_MAX_RELOCS; i++) {
         const struct aar_load_reloc *r = &plan->reloc[i];
 
-        CHECK(r->entsize == (g->a64 ? 24u : (r->rela ? 12u : 8u)));
-        CHECK(r->size == r->count * r->entsize);
+        if (r->relr) {
+            /* Applied last; its words are fewer than its relocations. */
+            CHECK(i + 1 == plan->nrelocs);
+            CHECK(!r->rela && r->entsize == (g->a64 ? 8u : 4u));
+            CHECK(r->offset == o->relr_off && r->size < r->count * r->entsize);
+        } else {
+            CHECK(r->entsize == (g->a64 ? 24u : (r->rela ? 12u : 8u)));
+            CHECK(r->size == r->count * r->entsize);
+        }
         CHECK(r->offset + r->size <= o->len);
         total += r->count;
     }
@@ -299,7 +314,18 @@ static void test_variant(const struct variant *v)
             CHECK(r.guard_ok);                                             \
             free_run(&r);                                                  \
         } while (0)
-        if (v->g.a64) {
+        if (tab->relr) {
+            uint32_t w = v->g.a64 ? 8u : 4u;
+
+#define PUTW(off, val) (v->g.a64 ? gen_put64(bad, off, val) : gen_put32(bad, off, (uint32_t)(val)))
+            BREAK(PUTW(at, o.span));                                   /* the end of the span */
+            BREAK(PUTW(at, v->g.a64 ? 0xFFFFFFFFFFFFFFF8ull : 0xFFFFFFFCu));
+            BREAK(PUTW(at, o.data_vaddr + 2));                         /* misaligned */
+            BREAK(PUTW(at, 3));                                        /* a bitmap first */
+            /* An address just under the span, then a bitmap past it. */
+            BREAK((PUTW(at, o.span - 2 * w), PUTW(at + w, 0x3u << 1 | 1u)));
+#undef PUTW
+        } else if (v->g.a64) {
             BREAK(gen_put64(bad, at, o.span));                         /* the end of the span */
             BREAK(gen_put64(bad, at, o.span - 4));                     /* half in */
             BREAK(gen_put64(bad, at, 0xFFFFFFFFFFFFFFF8ull));
@@ -686,6 +712,67 @@ static void test_dynamic_and_targets(void)
     }
 }
 
+/* Spec 2.2 rule 5 for RELR (minor 8): the tags, the minor, the first word,
+ * and targets outside every table, the RELR table included. */
+static void test_relr_rules(void)
+{
+    uint32_t p;
+
+    for (p = 0; p < 2; p++) {
+        struct gen g;
+        struct gen_out o;
+        uint8_t b[GEN_CAP];
+        struct aar_load_plan plan;
+        const char *why;
+        uint64_t w = p ? 8u : 4u;
+
+#define PUTW(off, val) (p ? gen_put64(b, off, val) : gen_put32(b, off, (uint32_t)(val)))
+#define REFUSED(stmt, text)                                                \
+        do {                                                               \
+            gen_image(b, &g, &o);                                          \
+            stmt;                                                          \
+            why = NULL;                                                    \
+            CHECK(plan_of(b, o.len, &plan, &why) == AAR_E_INVAL);          \
+            CHECK(why != NULL && strstr(why, text) != NULL);               \
+        } while (0)
+        memset(&g, 0, sizeof(g));
+        g.a64 = (int)p;
+        g.relr = 1;
+        gen_image(b, &g, &o);
+        CHECK(plan_of(b, o.len, &plan, &why) == AAR_OK);
+        REFUSED(gen_put32(b, o.minor_off, 7), "api_minor_required 8");
+        REFUSED(PUTW(o.relrent_off, 12 - w), "wrong entry size");
+        REFUSED(PUTW(o.relr_off, 3), "starts with a bitmap");
+        REFUSED(PUTW(o.relr_off, o.relr_vaddr), "inside a relocation table");
+        REFUSED(PUTW(o.relr_off, o.relr_vaddr + 2 * w), "inside a relocation table");
+        /* An address at the start of the data segment (the dynamic table, a
+         * fine target), then a bitmap whose one bit names the first word of
+         * the RELR table. */
+        REFUSED((PUTW(o.relr_off, o.data_vaddr),
+                 PUTW(o.relr_off + w, 1u | ((uint64_t)1 << ((o.relr_vaddr - o.data_vaddr) / w)))),
+                "inside a relocation table");
+        gen_image(b, &g, &o);
+        PUTW(o.relr_off, o.data_vaddr);
+        PUTW(o.relr_off + w, 1u | 2u);
+        CHECK(plan_of(b, o.len, &plan, &why) == AAR_OK);
+        /* The REL or RELA table's first target in the RELR table. */
+        g.first_target = 0;
+        gen_image(b, &g, &o);
+        g.first_target = o.relr_vaddr + w;
+        REFUSED((void)0, "inside a relocation table");
+        g.first_target = 0;
+        /* A RELR target in the REL or RELA table, which precedes it. */
+        REFUSED(PUTW(o.relr_off, o.relr_vaddr - w), "inside a relocation table");
+        /* The RELR table must be a multiple of its entry size and aligned. */
+        g.only_relr = 1;
+        gen_image(b, &g, &o);
+        CHECK(plan_of(b, o.len, &plan, &why) == AAR_OK);
+        REFUSED(PUTW(o.relrent_off - (p ? 16u : 8u), 3 * w - 2), "multiple of the entry size");
+#undef REFUSED
+#undef PUTW
+    }
+}
+
 static void test_clang_fixture(const char *path)
 {
     const uint64_t app_base = 0x20000000u;
@@ -749,6 +836,7 @@ int main(int argc, char **argv)
     test_note_words();
     test_stack_words();
     test_dynamic_and_targets();
+    test_relr_rules();
     test_clang_fixture(argv[1]);
     return finish("place_test");
 }

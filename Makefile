@@ -131,9 +131,11 @@ check: check-tool check-debug-tools check-abi check-fp-codegen $(CHECK_TARGETS) 
 	check-expect-note check-mode-switch check-freestanding-guard check-cxx-ld \
 	check-cxx-guard check-cxx-build check-conf-catalogue
 
-# The checker's tests: synthetic images for both profiles and a Clang A32 image.
+# The checker's tests: synthetic images for both profiles and a Clang A32 image;
+# and the relocation packer's, on synthetic images of both profiles.
 check-tool:
 	$(PYTHON) $(AAR_SDK)/tests/aar_check_test.py
+	$(PYTHON) $(AAR_SDK)/tests/aar_pack_relocs_test.py
 
 # tools/aar-symbolize and tools/aar-profile, on synthetic images and on the fault
 # template of every profile (named by its symbol aar_main, with addr2line of the

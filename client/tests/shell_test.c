@@ -647,7 +647,7 @@ static void test_probe(void)
         CHECK(v_query(&q) == AAR_OK && q.api_minor == 6u);
         info.size = sizeof(info);
         CHECK(v_probe_file("Work:good.elf", &info) == AAR_OK);
-        CHECK(info.api_minor_required == AAR_API_MINOR && info.api_minor_required > q.api_minor);
+        CHECK(info.api_minor_required == AAR_API_MINOR_APP && info.api_minor_required > q.api_minor);
         refplat.api_minor = 0u;
     }
 }

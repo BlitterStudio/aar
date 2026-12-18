@@ -962,7 +962,9 @@ error. `aar-check` applies the rules the runtime applies at load:
 - There is no `PT_INTERP` and no `DT_NEEDED`, there are at most four `PT_LOAD`,
   and none is both writable and executable.
 - Relocations come from the dynamic segment and are `R_ARM_RELATIVE` (A32) or
-  `R_AARCH64_RELATIVE` (A64) only, with no symbol.
+  `R_AARCH64_RELATIVE` (A64) only, with no symbol, in a `REL` or `RELA` table
+  or, from API minor 8, a `RELR` table. No relocation targets a word of a
+  relocation table.
 - The entry point is inside an executable segment.
 - Exactly one AAR note is present and valid. The stack size is checked as
   far as every platform agrees (see [The note](#the-note)), not against a
@@ -972,6 +974,34 @@ error. `aar-check` applies the rules the runtime applies at load:
   image may have `PT_TLS`.
 
 `--no-libc` checks the link map of a freestanding build.
+
+### Packed relocations
+
+Every pointer in initialized data, every C++ vtable and every entry of a
+dispatch table is a relocation, and GNU ld writes each one as an 8-byte `REL`
+entry on A32 (24-byte `RELA` on A64). A large port carries megabytes of them:
+the full FBNeo image has about a million, an 8 MB table that the platform reads
+and walks at every load. A `RELR` table (spec 2.2) names the same words in
+about one bit each. GNU ld for `arm-none-eabi` cannot write one, so the SDK
+packs the table after the link:
+
+```text
+tools/aar-pack-relocs [--profile a32|a64] [-o OUT] app.elf
+```
+
+With make, set `AAR_PACK_RELOCS=1`; with CMake, configure with
+`-DAAR_PACK_RELOCS=ON`. The tool rewrites the image in place (or to `OUT`),
+checks the result with `aar-check`, and compares its relocations and addends
+with those of the input. The SDK's linker scripts put the relocation table at
+the end of the read-execute segment, so the file also gets shorter by whole
+pages. Virtual addresses do not change, so symbols, link maps and crash
+addresses stay valid.
+
+A packed image requires API minor 8: the tool raises the note's
+`api_minor_required` to 8 when it is lower. A runtime of minor 7 or older
+refuses such an image as malformed; `aar-run` on an `aar.library` of minor 8
+reports that the platform's API is too old instead. Keep the default
+(`AAR_PACK_RELOCS=0`) for an app that must also run on older runtimes.
 
 ## Freestanding apps
 
@@ -1835,9 +1865,11 @@ still 0. A compatible minor appends calls without changing the offsets,
 signatures or semantics of any slot available to an older accepted minor.
 The first 30 slots (`exit` through `msg_wait`) can stay stable without a
 note flag, but preserving those slots alone does not make an older minor
-compatible. The current draft accepts API 0.6 and 0.7. Minor 7 only appends
-slots, groups, constants and `aar_info` fields, so a 0.6 app runs unchanged on
-a 0.7 runtime.
+compatible. The current draft accepts API 0.6, 0.7 and 0.8. Minor 7 only
+appends slots, groups, constants and `aar_info` fields, and minor 8 only adds
+the `RELR` relocation table to the image rules ([Packed
+relocations](#packed-relocations)), so a 0.6 app runs unchanged on a 0.8
+runtime.
 
 Gate every appended slot with `AAR_API_COVERS` and a non-NULL function pointer.
 `libaar` already does this and returns `AAR_E_NOSYS` when a slot is missing. A
@@ -1851,7 +1883,11 @@ API release.
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
 minor falls outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
-In this draft the floor is 6 and the ceiling 7. An app that uses the minor 7
+In this draft the floor is 6 and the ceiling 8. `AAR_NOTE()` declares
+`AAR_API_MINOR_APP`, the newest minor that added calls, groups, constants or
+fields (7), not the header's minor, so an unpacked app built with the minor 8
+header loads on a runtime of minor 7. An image with a `RELR` table declares
+minor 8. An app that uses the minor 7
 calls only after testing that the table covers them can declare minor 6 with
 `AAR_NOTE_EX` and run on runtimes of both minors. A release can keep the old floor if it
 preserves the full ABI for every accepted minor, including structure layouts

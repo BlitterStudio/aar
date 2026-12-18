@@ -237,6 +237,8 @@ int main(int argc, char **argv)
     static const struct gen gens[] = {
         { .rel = 1 }, { .rela = 1 }, { .rel = 1, .rela = 1, .bss_target = 1 },
         { .a64 = 1 }, { .a64 = 1, .bss_target = 1 },
+        { .rel = 1, .relr = 1, .bss_target = 1 }, { .only_relr = 1 },
+        { .a64 = 1, .relr = 1 }, { .a64 = 1, .only_relr = 1, .bss_target = 1 },
     };
 
     if ((env = getenv("AAR_FUZZ_ITER")) != NULL)

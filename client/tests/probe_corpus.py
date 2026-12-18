@@ -11,7 +11,8 @@ an image without section headers, as the loader does, and aar-check does not;
 loader_corpus.py keeps the strict verdict of aar-check as well. The corpus has
   - every image that tests/aar_check_test.py builds (the accept and refuse
     rules of spec 2.2 to 2.4, both profiles), and
-  - mutations of four valid images: every byte of the file set to 0x00, 0xFF,
+  - mutations of six valid images (two with a RELR table): every byte of the
+    file set to 0x00, 0xFF,
     itself xor 1, itself xor 0x80 and 8 in turn. A mutation that turns a header
     or table field into garbage is the test that the C probe reads nothing out
     of range and decides as the oracle does.
@@ -170,6 +171,10 @@ def mutations():
         ("a32 rela", corpus.build("a32", reloc_kind="rela", reloc_count=2)),
         ("a64 stack", corpus.build("a64", reloc_count=3, note=corpus.note_bytes(
             "a64", stack=64 << 10, heap=4, req=0x9, opt=0x6))),
+        # RELR (minor 8): an address, a bitmap, an address beside a REL table.
+        ("a32 relr", corpus.build("a32", reloc_count=1, relr=[
+            ("addr", 4), ("bits", 1, 4), ("addr", 32)])),
+        ("a64 relr", corpus.build("a64", relr=[("addr", 0), ("bits", 2), ("addr", 40)])),
     ]
     for label, blob in bases:
         for at in range(len(blob)):

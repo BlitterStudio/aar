@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR API reference (0.7)
+# AAR API reference (0.8)
 
 The public contract of `include/aar/app.h`, `note.h`, `gl.h` and
 `ext_zz9000.h`. The transport headers for platform implementers are covered in
@@ -13,10 +13,11 @@ and run an app is in the [developer guide](aar-developer-guide.md). The Amiga
 side, `aar.library`, which a launcher uses to load, start and serve an app, is
 in [aar-client-api.md](aar-client-api.md).
 
-`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 7. Each entry's "Minimum minor"
+`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 8. Each entry's "Minimum minor"
 gives the version that introduced it. Compatibility starts at the first
-shipped baseline; this draft accepts API 0.6 and 0.7. Minor 7 only appends,
-so an app built for 0.6 runs on a runtime of 0.7.
+shipped baseline; this draft accepts API 0.6, 0.7 and 0.8. Minors 7 and 8 only
+append (minor 8 adds the `RELR` relocation table of spec 2.2 and no call), so
+an app built for 0.6 runs on a runtime of 0.8.
 
 ## How an app reaches the runtime
 
@@ -124,7 +125,8 @@ structurally valid image declares a different API major.
 
 ### AAR_API_MINOR
 
-`7u`. Increments for each release that adds table slots, constants or groups.
+`8u`. Increments for each release that adds table slots, constants, groups or
+image features (minor 8 adds the `RELR` relocation table of spec 2.2).
 Compatible releases preserve the values of constants and the layouts and
 meanings of structures used by accepted older minors. The runtime returns
 `AAR_E_VERSION` if a structurally valid image needs a minor above this value
@@ -139,8 +141,18 @@ if it preserves the offsets, signatures and semantics of every slot available
 to every accepted older minor. An incompatible release raises the floor
 unless it implements the older ABI. `AAR_NOTE_EX` rejects a minor outside
 the supported range at compile time. Minor 7 only appends slots, groups,
-constants and `aar_info` fields, so the floor stays 6 and an image that
-requires 0.6 still loads. Minimum minor: 6.
+constants and `aar_info` fields, and minor 8 only adds an image feature, so
+the floor stays 6 and an image that requires 0.6 still loads. Minimum minor: 6.
+
+### AAR_API_MINOR_APP
+
+`7u`. The newest minor that added something an app's code can use: a slot, a
+group, a constant or a structure field. `AAR_NOTE()` declares it, so an app
+rebuilt with a header of minor 8 still loads on a runtime of minor 7. A minor
+that only adds an image feature leaves it: minor 8 adds the `RELR` relocation
+table, and `tools/aar-pack-relocs` raises the note of an image it packs to 8.
+A minor that adds slots, groups, constants or fields moves it to that minor.
+Minimum minor: 8.
 
 ### AAR_API_VERSION
 
@@ -471,8 +483,9 @@ AAR_NOTE(stack_bytes, min_heap_mib, groups_required, groups_optional)
 Declared by `aar/note.h`. Write it once at file scope, without a trailing
 semicolon. It emits the note into section `.note.aar`, and the linker script
 must place that section in a `PT_NOTE` segment. It declares
-`api_minor_required` as `AAR_API_MINOR`, the minor of the header the app was
-built with. The profile word comes from the compiler (`AAR_PROFILE_A64` when
+`api_minor_required` as `AAR_API_MINOR_APP`, the newest minor whose calls,
+groups, constants or fields the app's code can use with the header it was
+built with (7 in a header of minor 8). The profile word comes from the compiler (`AAR_PROFILE_A64` when
 `__aarch64__` is defined, else `AAR_PROFILE_A32`) and `api_major` is
 `AAR_API_MAJOR`. All arguments must be integer constant expressions.
 

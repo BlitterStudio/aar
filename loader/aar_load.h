@@ -22,8 +22,9 @@
  * the code, and starts the app.
  *
  * Only RELATIVE relocations exist (R_ARM_RELATIVE as REL or RELA on A32,
- * R_AARCH64_RELATIVE as RELA on A64), and they come from PT_DYNAMIC. Section
- * headers may be absent (spec 2.2 rule 4); this loader never reads them.
+ * R_AARCH64_RELATIVE as RELA on A64, and from API minor 8 packed in a RELR
+ * table on both), and they come from PT_DYNAMIC. Section headers may be
+ * absent (spec 2.2 rule 4); this loader never reads them.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -72,12 +73,15 @@ struct aar_load_segment {
 
 /*
  * A relocation table, as aar_load_place applies it. `offset` and `size` are the
- * table's bytes in the image (inside the image), `count` the number of entries,
- * `entsize` the entry size (8: A32 REL, 12: A32 RELA, 24: A64 RELA) and `rela`
- * 1 for a RELA table (the addend is in the entry) and 0 for a REL table (the
- * addend is the word at the target). Every entry is RELATIVE with symbol 0, the
- * target is aligned (4 bytes on A32, 8 on A64), and the target lies inside a
- * segment. An image may have no table.
+ * table's bytes in the image (inside the image), `count` the number of
+ * relocations it makes, `entsize` the entry size (8: A32 REL, 12: A32 RELA,
+ * 24: A64 RELA, 4 and 8: an A32 and A64 RELR table), `rela` 1 for a RELA
+ * table (the addend is in the entry) and 0 otherwise (the addend is the word
+ * at the target), and `relr` 1 for a RELR table, whose entries are addresses
+ * and bitmaps of the words to relocate (spec 2.2 rule 5). Every relocation is
+ * RELATIVE with symbol 0, the target is aligned (4 bytes on A32, 8 on A64),
+ * and the target lies inside a segment and in no table. The tables come in
+ * the order they are applied: REL, RELA, RELR. An image may have no table.
  */
 struct aar_load_reloc {
     uint64_t offset;
@@ -85,6 +89,7 @@ struct aar_load_reloc {
     uint64_t count;
     uint32_t entsize;
     uint32_t rela;
+    uint32_t relr;
 };
 
 struct aar_load_plan {

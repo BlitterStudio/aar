@@ -24,7 +24,7 @@
 
 #include "conf_util.h"
 
-#define ELF_IDS 44
+#define ELF_IDS 46
 #define IMAGE_TIMEOUT_TICKS (10UL * CONF_TICKS_PER_SECOND)
 
 /* The codes a load may answer with (spec 5.2), as a mask. */
@@ -459,7 +459,8 @@ static void run_corpus(void)
 
 /* ---- The tests ------------------------------------------------------------------- */
 
-/* C-ELF.1 to C-ELF.38, C-ELF.40, C-ELF.41, C-ELF.42: the outcome of the corpus. */
+/* C-ELF.1 to C-ELF.38, C-ELF.40 to C-ELF.42, C-ELF.45, C-ELF.46: the outcome of
+ * the corpus. */
 static void t_row(int idx)
 {
     const char *id = conf_tests[idx].id;
@@ -516,6 +517,7 @@ static const struct conf_r_test tests[] = {
     { "C-ELF.34", t_row },  { "C-ELF.35", t_row },  { "C-ELF.36", t_row },
     { "C-ELF.37", t_row },  { "C-ELF.38", t_row },  { "C-ELF.39", t_max_image },
     { "C-ELF.40", t_row },  { "C-ELF.41", t_row },  { "C-ELF.42", t_row },
+    { "C-ELF.45", t_row },  { "C-ELF.46", t_row },
 };
 
 const struct conf_area conf_area_elf = {

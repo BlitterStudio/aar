@@ -1,9 +1,10 @@
 /*
  * A builder of small AAR app images for the loader tests: A32 with a REL and/or
- * a RELA table, A64 with a RELA table, no section headers (spec 2.2 rule 4
- * lets an image have none). It describes where every relocation target is and
- * what it must hold after the load, so a test can check a placed image
- * without a second ELF reader.
+ * a RELA table, A64 with a RELA table, either with a RELR table too (or only
+ * a RELR table), no section headers (spec 2.2 rule 4 lets an image have
+ * none). It describes where every relocation target is and what it must hold
+ * after the load, so a test can check a placed image without a second ELF
+ * reader.
  *
  * Layout: a read-execute segment at vaddr 0 (headers, the note, 32 bytes of
  * code) and a read-write segment at `data_vaddr` (default 0x4000) that holds the
@@ -37,6 +38,10 @@ struct gen {
     uint32_t text_extra;  /* added to the memsz of the text segment */
     int no_note_segment;  /* no PT_NOTE: the image must be refused */
     uint64_t first_target; /* when not 0: where the first relocation lands, instead of its slot */
+    int relr;             /* a RELR table after the others: an address, two bitmaps
+                           * (the second past a full bitmap span), and with
+                           * bss_target one more address into the bss */
+    int only_relr;        /* the RELR table alone (implies relr) */
 };
 
 struct gen_slot {
@@ -55,6 +60,10 @@ struct gen_out {
     uint64_t span;        /* end of the data segment's memsz */
     uint32_t nslots;
     struct gen_slot slot[GEN_MAX_SLOTS];
+    uint64_t relr_off;    /* file offset of the RELR table (0: none) */
+    uint64_t relr_vaddr;
+    uint64_t relrent_off; /* file offset of the DT_RELRENT value */
+    uint64_t minor_off;   /* file offset of the note's api_minor_required */
 };
 
 static inline void gen_put16(uint8_t *b, uint64_t off, uint32_t v)
@@ -99,8 +108,13 @@ static inline uint64_t gen_addend(int a64, uint32_t slot)
 static inline void gen_image(uint8_t *b, const struct gen *g, struct gen_out *o)
 {
     const int a64 = g->a64;
-    const int rela = a64 || g->rela;
-    const int rel = !a64 && (g->rel || !g->rela);
+    const int relr = g->relr || g->only_relr;
+    const int rela = !g->only_relr && (a64 || g->rela);
+    const int rel = !g->only_relr && !a64 && (g->rel || !g->rela);
+    const uint32_t w = a64 ? 8u : 4u, span_words = a64 ? 63u : 31u;
+    /* RELR words: an address, a bitmap of bits 2 and 3, a bitmap of bit 1
+     * (one full span later), and an address into the bss. */
+    const uint32_t nrw = relr ? 3u + (g->bss_target ? 1u : 0u) : 0u;
     const uint32_t ehsz = a64 ? 64u : 52u, phsz = a64 ? 56u : 32u, dsz = a64 ? 16u : 8u;
     const uint32_t nrel = g->nrel ? g->nrel : 3u;
     const uint32_t bss = g->bss ? g->bss : 0x800u;
@@ -110,16 +124,19 @@ static inline void gen_image(uint8_t *b, const struct gen *g, struct gen_out *o)
     uint32_t code_off = (note_off + 56u + 15u) & ~15u;
     uint32_t text_end = code_off + 32u;
     uint32_t doff = (text_end + 15u) & ~15u;
-    uint32_t ntab = (uint32_t)(rel ? 1 : 0) + (uint32_t)(rela ? 1 : 0);
+    uint32_t ntab = (uint32_t)(rel ? 1 : 0) + (uint32_t)(rela ? 1 : 0) +
+                    (uint32_t)(relr ? 1 : 0);
     uint32_t last_extra = g->bss_target ? 1u : 0u;
     uint32_t dynsz = (ntab * 3u + 1u) * dsz;
     uint32_t t0 = (dynsz + 7u) & ~7u;
     uint32_t n_rel = rel ? nrel + (rela ? 0u : last_extra) : 0u;
     uint32_t n_rela = rela ? nrel + last_extra : 0u;
     uint32_t t1 = (t0 + n_rel * relent + 7u) & ~7u;
-    uint32_t words = (t1 + n_rela * relaent + 7u) & ~7u;
+    uint32_t t2 = (t1 + n_rela * relaent + 7u) & ~7u;
+    uint32_t words = (t2 + nrw * w + 7u) & ~7u;
     uint32_t slots = (n_rel + n_rela);
-    uint32_t dfile = words + 8u * slots;
+    uint32_t r0 = words + 8u * slots; /* the RELR region: span_words + 2 words */
+    uint32_t dfile = relr ? r0 + (span_words + 2u) * w : words + 8u * slots;
     uint32_t i, k, ph = ehsz, d;
     uint32_t type_rel = a64 ? 1027u : 23u;
 
@@ -222,6 +239,19 @@ static inline void gen_image(uint8_t *b, const struct gen *g, struct gen_out *o)
             gen_put32(b, d, 9), gen_put32(b, d + 4, relaent), d += 8;
         }
     }
+    if (relr) {
+        if (a64) {
+            gen_put64(b, d, 36), gen_put64(b, d + 8, dv + t2), d += 16;
+            gen_put64(b, d, 35), gen_put64(b, d + 8, nrw * w), d += 16;
+            o->relrent_off = d + 8;
+            gen_put64(b, d, 37), gen_put64(b, d + 8, w), d += 16;
+        } else {
+            gen_put32(b, d, 36), gen_put32(b, d + 4, dv + t2), d += 8;
+            gen_put32(b, d, 35), gen_put32(b, d + 4, nrw * w), d += 8;
+            o->relrent_off = d + 4;
+            gen_put32(b, d, 37), gen_put32(b, d + 4, w), d += 8;
+        }
+    }
     /* DT_NULL is the zero entry that memset left. */
     /* Slots and the entries that point at them. The last entry of the last
      * table aims into the bss when asked. */
@@ -264,6 +294,51 @@ static inline void gen_image(uint8_t *b, const struct gen *g, struct gen_out *o)
         o->slot[o->nslots].width = a64 ? 8u : 4u;
         o->nslots++;
     }
+    if (relr) {
+        /* The words of the region in order: 0 (the address), 2 and 3 (bits 2
+         * and 3 of the first bitmap), span_words + 1 (bit 1 of the second).
+         * The other words keep their canary bytes. */
+        const uint32_t at[4] = { 0u, 2u, 3u, span_words + 1u };
+        const uint64_t tab = (uint64_t)doff + t2;
+        uint32_t j;
+
+        memset(b + doff + r0, 0x5A, (size_t)(span_words + 2u) * w);
+        if (a64) {
+            gen_put64(b, tab, (uint64_t)dv + r0);
+            gen_put64(b, tab + 8, 1u | (1u << 2) | (1u << 3));
+            gen_put64(b, tab + 16, 1u | (1u << 1));
+            if (g->bss_target)
+                gen_put64(b, tab + 24, (uint64_t)dv + dfile + 16u);
+        } else {
+            gen_put32(b, tab, dv + r0);
+            gen_put32(b, tab + 4, 1u | (1u << 2) | (1u << 3));
+            gen_put32(b, tab + 8, 1u | (1u << 1));
+            if (g->bss_target)
+                gen_put32(b, tab + 12, dv + dfile + 16u);
+        }
+        for (j = 0; j < 4u; j++) {
+            uint64_t addend = (a64 && j == 1u) ? 0x100000020ull : 0x2000u + 0x40u * j;
+            uint64_t vaddr = (uint64_t)dv + r0 + (uint64_t)at[j] * w;
+
+            if (a64)
+                gen_put64(b, doff + r0 + at[j] * w, addend);
+            else
+                gen_put32(b, doff + r0 + at[j] * w, (uint32_t)addend);
+            o->slot[o->nslots].vaddr = vaddr;
+            o->slot[o->nslots].addend = addend;
+            o->slot[o->nslots].width = w;
+            o->nslots++;
+        }
+        if (g->bss_target) {
+            o->slot[o->nslots].vaddr = (uint64_t)dv + dfile + 16u;
+            o->slot[o->nslots].addend = 0;
+            o->slot[o->nslots].width = w;
+            o->nslots++;
+        }
+        o->relr_off = tab;
+        o->relr_vaddr = (uint64_t)dv + t2;
+    }
+    o->minor_off = note_off + 32u;
     o->len = (size_t)doff + dfile;
     o->entry = code_off;
     o->text_end = text_end;

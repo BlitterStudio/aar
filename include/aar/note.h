@@ -20,7 +20,11 @@
  * api_minor_required
  *                 the lowest API minor that has every call the app needs, from
  *                 AAR_API_MINOR_OLDEST to AAR_API_MINOR (a static assert).
- *                 AAR_NOTE() declares AAR_API_MINOR, the minor of this header.
+ *                 AAR_NOTE() declares AAR_API_MINOR_APP: the newest minor that
+ *                 added something an app's code can use (a slot, group,
+ *                 constant or structure field). A minor that only adds an
+ *                 image feature does not move it (minor 8, the RELR table,
+ *                 which tools/aar-pack-relocs declares in the note it packs).
  *
  * The profile word comes from the compiler: AAR_PROFILE_A64 when
  * __aarch64__ is defined, AAR_PROFILE_A32 for __arm__. The api_major word is
@@ -93,7 +97,7 @@
                    min_heap_mib, groups_required, groups_optional)
 
 #define AAR_NOTE(stack_bytes, min_heap_mib, groups_required, groups_optional) \
-    AAR_NOTE_EX(AAR_API_MINOR, stack_bytes, min_heap_mib, groups_required,    \
+    AAR_NOTE_EX(AAR_API_MINOR_APP, stack_bytes, min_heap_mib, groups_required, \
                 groups_optional)
 
 #else

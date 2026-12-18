@@ -44,7 +44,8 @@ typedef int (*aar_image_read_fn)(void *user, uint64_t offset, void *dst,
                                  uint32_t count);
 
 #define AAR_IMAGE_MAX_LOADS  4u /* spec 2.2 rule 3: at most 4 PT_LOAD */
-#define AAR_IMAGE_MAX_TABLES 2u /* a DT_REL table and a DT_RELA table (A32) */
+/* A DT_REL table (A32), a DT_RELA table and a DT_RELR table (minor 8) */
+#define AAR_IMAGE_MAX_TABLES 3u
 
 /* aar_image_check flags */
 
@@ -70,17 +71,23 @@ struct aar_image_load {
 };
 
 /*
- * One RELATIVE relocation table named by PT_DYNAMIC. It lies inside the image
- * (file offset `offset`), `size` is a multiple of `entsize`, and every one of
- * the `count` entries is RELATIVE with symbol 0, aligned, and targets a
- * PT_LOAD.
+ * One RELATIVE relocation table named by PT_DYNAMIC. It lies inside the file
+ * bytes of a PT_LOAD (file offset `offset`), `size` is a multiple of
+ * `entsize`, and every one of the `count` relocations it makes is RELATIVE
+ * with symbol 0 and targets an aligned word in the memory of a PT_LOAD that
+ * no relocation table overlaps. A REL or RELA table makes one relocation per
+ * entry. A RELR table (spec 2.2 rule 5, minor 8) packs them: an entry is an
+ * address or a bitmap, `count` is the number of relocations it makes, and
+ * the addend is the target word, as in a REL table.
  */
 struct aar_image_table {
     uint64_t offset;
     uint64_t size;
     uint64_t count;
-    uint32_t entsize; /* 8 (A32 REL), 12 (A32 RELA) or 24 (A64 RELA) */
-    uint32_t rela;    /* 1 for RELA (addend in the entry), 0 for REL (in the target word) */
+    uint32_t entsize; /* 8 (A32 REL), 12 (A32 RELA), 24 (A64 RELA), or the
+                       * word size of a RELR table: 4 (A32), 8 (A64) */
+    uint32_t rela;    /* 1 for RELA (addend in the entry), 0 for REL and RELR (in the target word) */
+    uint32_t relr;    /* 1 for a RELR table */
 };
 
 /* What an accepted image says. */
@@ -98,9 +105,10 @@ struct aar_image_info {
     struct aar_image_load load[AAR_IMAGE_MAX_LOADS];
     uint32_t ntables;            /* 0 to AAR_IMAGE_MAX_TABLES */
     struct aar_image_table table[AAR_IMAGE_MAX_TABLES];
-    /* The virtual ranges DT_REL/DT_RELSZ and DT_RELA/DT_RELASZ name, as the
-     * tags say (0 bytes: none); no relocation targets a word inside one. */
-    uint64_t reloc_vaddr[2], reloc_bytes[2];
+    /* The virtual ranges DT_REL/DT_RELSZ, DT_RELA/DT_RELASZ and
+     * DT_RELR/DT_RELRSZ name, as the tags say (0 bytes: none); no relocation
+     * targets a word inside one. */
+    uint64_t reloc_vaddr[AAR_IMAGE_MAX_TABLES], reloc_bytes[AAR_IMAGE_MAX_TABLES];
 };
 
 /*

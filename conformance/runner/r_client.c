@@ -233,7 +233,7 @@ static LONG set_tag(AARHandle *h, ULONG tag, ULONG data)
 static int info_matches(const AARImageInfo *ii, ULONG bytes, char *d)
 {
     if (ii->profile != conf_g.profile_value || ii->api_major != AAR_API_MAJOR ||
-        ii->api_minor_required != AAR_API_MINOR || ii->note_version != 1UL) {
+        ii->api_minor_required != AAR_API_MINOR_APP || ii->note_version != 1UL) {
         conf_detailf(d, "profile %lu, API %lu.%lu, note version %lu",
                      (unsigned long)ii->profile, (unsigned long)ii->api_major,
                      (unsigned long)ii->api_minor_required, (unsigned long)ii->note_version);

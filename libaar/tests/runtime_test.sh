@@ -12,7 +12,9 @@
 # alone. tests/atexit_test.c registers 300 atexit handlers and
 # tests/cxx_atexit_test.cpp has 40 objects with static storage duration, more
 # than newlib's static block of 32 exit handlers: every handler and destructor
-# must run at exit, in reverse order.
+# must run at exit, in reverse order. runtime_test and cxx_atexit_test also run
+# packed by tools/aar-pack-relocs (AAR_PACK_RELOCS=1): their relocations come
+# from a RELR table, applied by the reference loader.
 #
 #   libaar/tests/runtime_test.sh <SDK directory> <a32|a64>
 #
@@ -47,10 +49,10 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/root"
 cd "$SDK"
 
-build() { # app source freestanding
+build() { # app source freestanding [pack]
   make -s -f "$SDK/mk/aar.mk" AAR_SDK="$SDK" AAR_PROFILE="$PROFILE" \
     CROSS="$CROSS" APP="$1" SRCS="$2" BUILD="$WORK/build" \
-    AAR_FREESTANDING="$3" all
+    AAR_FREESTANDING="$3" AAR_PACK_RELOCS="${4:-0}" all
 }
 
 build runtime_test libaar/tests/runtime_test.c 0
@@ -61,6 +63,34 @@ fi
 build freestanding_test libaar/tests/freestanding_test.c 1
 build atexit_test libaar/tests/atexit_test.c 0
 build cxx_atexit_test libaar/tests/cxx_atexit_test.cpp 0
+build runtime_test_relr libaar/tests/runtime_test.c 0 1
+build cxx_atexit_test_relr libaar/tests/cxx_atexit_test.cpp 0 1
+for app in runtime_test_relr cxx_atexit_test_relr; do
+  python3 "$SDK/tools/aar-check" --profile "$PROFILE" "$WORK/build/$app.elf" >/dev/null
+  "${CROSS}readelf" -dW "$WORK/build/$app.elf" | grep -q '(RELR)' || {
+    "${CROSS}readelf" -dW "$WORK/build/$app.elf"; echo "runtime test ($PROFILE): $app has no DT_RELR"; exit 1; }
+done
+# AAR_NOTE() declares AAR_API_MINOR_APP (7), so an unpacked app loads on a
+# runtime of minor 7; the packer raises the note to 8, the minor of RELR.
+note_minor() { # elf
+  python3 - "$SDK/tools/aar-check" "$1" <<'EOF'
+import importlib.machinery, importlib.util, struct, sys
+loader = importlib.machinery.SourceFileLoader("aar_check_tool", sys.argv[1])
+spec = importlib.util.spec_from_loader("aar_check_tool", loader)
+tool = importlib.util.module_from_spec(spec)
+loader.exec_module(tool)
+img = tool.Image(open(sys.argv[2], "rb").read())
+img.parse_tables()
+print(struct.unpack_from("<I", tool.find_aar_notes(img)[0][5], 16)[0])
+EOF
+}
+for pair in runtime_test:7 cxx_atexit_test:7 runtime_test_relr:8 cxx_atexit_test_relr:8; do
+  got=$(note_minor "$WORK/build/${pair%%:*}.elf")
+  if [ "$got" != "${pair#*:}" ]; then
+    echo "runtime test ($PROFILE): ${pair%%:*} declares api minor $got, want ${pair#*:}"; exit 1
+  fi
+done
+echo "runtime test ($PROFILE): unpacked apps declare api minor 7, packed ones 8"
 # shellcheck disable=SC2086
 "$HOSTCC" -static $LOADER_FLAGS -O1 -Wall -Wextra -Werror -I"$SDK/include" \
   "$SDK/libaar/tests/loader.c" "$SDK/loader/aar_load.c" "$SDK/loader/aar_image.c" -o "$WORK/loader"
@@ -102,6 +132,11 @@ run "300 atexit handlers" "atexit_test PASS" "$QEMU" "$WORK/loader" \
   "$WORK/build/atexit_test.elf"
 run "40 C++ static destructors" "cxx_atexit_test PASS" "$QEMU" "$WORK/loader" \
   "$WORK/build/cxx_atexit_test.elf"
+# shellcheck disable=SC2086
+run "libc flavour, relocations in a RELR table" "runtime_test PASS" $TENV "$QEMU" \
+  "$WORK/loader" "$WORK/build/runtime_test_relr.elf"
+run "40 C++ static destructors, relocations in a RELR table" "cxx_atexit_test PASS" \
+  "$QEMU" "$WORK/loader" "$WORK/build/cxx_atexit_test_relr.elf"
 
 run_fails() { # label status expected-text env... -- app
   label=$1; status=$2; want=$3; shift 3

@@ -40,12 +40,21 @@ extern "C" {
 /* ---- Versioning (spec 3.6) ------------------------------------------------ */
 
 #define AAR_API_MAJOR 0u
-#define AAR_API_MINOR 7u
+#define AAR_API_MINOR 8u
 /* The oldest minor whose table layout this header describes. Before 1.0 a
  * minor may move slots (0.6 did), so a runtime built from this header refuses
  * a note with an api_minor_required below this value as well as one above
- * AAR_API_MINOR (spec 3.6). Minor 7 only appends, so 0.6 apps still load. */
+ * AAR_API_MINOR (spec 3.6). Minors 7 and 8 only append (8 adds the RELR
+ * relocation table of spec 2.2 and no slot), so 0.6 apps still load. */
 #define AAR_API_MINOR_OLDEST 6u
+/* The newest minor that added something an app's code can use: a slot, a
+ * group, a constant or a structure field. AAR_NOTE() declares it, so an app
+ * rebuilt with this header still loads on every runtime that has what its code
+ * can reach. A minor that only adds an image feature (8: the RELR relocation
+ * table of spec 2.2) leaves it; the tool that writes the feature raises the
+ * image's note itself (tools/aar-pack-relocs). A minor that adds slots,
+ * groups, constants or fields moves it to that minor (spec 2.3, 3.6). */
+#define AAR_API_MINOR_APP 7u
 #define AAR_API_VERSION ((AAR_API_MAJOR << 16) | AAR_API_MINOR)
 
 /* True when the table names a runtime of this major and at least `minor`. The

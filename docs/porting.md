@@ -301,7 +301,7 @@ most 256 MiB.
 | `span`, `align` | the bytes the app needs from its base, up to the end of the last segment including its BSS (not rounded to a page), and the alignment of the base (the largest power-of-two `p_align`, or 1). A platform that maps pages rounds `span` up and uses at least its page size as alignment. The standard bounds neither number: compare `span` with the memory you offer |
 | `entry_offset` | the entry point as an offset from the base, inside an executable segment, even on A32 |
 | `nsegments`, `seg[]` | up to 4 segments, each with `offset`, `filesz`, `memsz`, `vaddr` (relative to the base) and `flags` (`AAR_LOAD_R`, `AAR_LOAD_W`, `AAR_LOAD_X`). Every segment is readable, none is writable and executable, none overlaps another |
-| `nrelocs`, `reloc[]` | up to 2 relocation tables (`offset`, `size`, `count`, `entsize`, `rela`); every entry is RELATIVE, so `aar_load_place` applies them and the platform need not |
+| `nrelocs`, `reloc[]` | up to 3 relocation tables in the order they apply, `REL`, `RELA` and `RELR` (`offset`, `size`, `count`, `entsize`, `rela`, `relr`; `count` is the number of relocations, which for a `RELR` table is more than its entries); every relocation is RELATIVE, so `aar_load_place` applies them and the platform need not. A platform with its own loader that applies the tables where they lie in memory can rely on the plan: no target is a word of any table |
 | the note | `note_version`, `api_major`, `api_minor_required`, `stack_bytes` (0 is the default of 1 MiB), `min_heap_mib`, `groups_required`, `groups_optional` |
 
 `profiles` is the set of `AAR_PROFILE_*` values the platform runs, or-ed

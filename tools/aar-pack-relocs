@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Pack the relocations of an AAR app image into a RELR table (spec 2.2).
+
+  aar-pack-relocs [--profile a32|a64] [-o OUT] app.elf
+
+GNU ld for arm-none-eabi does not write DT_RELR (it ignores
+-z pack-relative-relocs), so a linked A32 image carries one 8-byte REL entry
+per pointer the loader relocates. A RELR table names the same words in about
+one bit each. This tool rewrites a linked image:
+
+  1. It checks the image with tools/aar-check (spec 2.2 to 2.4) and refuses
+     one that fails, or one that already has a RELR table.
+  2. It takes every relocation of the image's one REL or RELA table and
+     writes a RELR table at the table's address. A REL relocation keeps its
+     addend in the target word. A RELA relocation writes its addend into the
+     target word; one whose word lies in the bss with an addend other than
+     the word's zero stays RELA, in a shorter RELA table in front of the RELR
+     table.
+  3. It replaces the table's DT_ tags with DT_RELR, DT_RELRSZ and DT_RELRENT
+     (and the tags of the RELA table that stays), drops DT_RELCOUNT and
+     DT_RELACOUNT, and turns the section into .relr.dyn.
+  4. It raises the note's api_minor_required to 8 when it is lower: an image
+     with a RELR table requires minor 8 (spec 2.2 rule 5).
+  5. When the table ends the file bytes of its segment, as the SDK's linker
+     scripts place it, the segment ends at the new tables and the rest of the
+     file moves down by a multiple of the largest p_align after it: every
+     virtual address stays, and every p_offset stays congruent to its p_vaddr.
+     Otherwise the file keeps its size and the old table's tail is zero.
+  6. It checks the result with aar-check, compares it with the input
+     (relocation targets and addends, and the bytes of every segment), and
+     writes it to OUT (default: over the input).
+
+Exit status: 0 packed, or nothing to pack (no relocation, or none that a RELR
+table can hold: the file is written unchanged); 1 the image cannot be packed;
+2 usage error.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader(
+    "aar_check_tool", os.path.join(HERE, "aar-check"))
+_spec = importlib.util.spec_from_loader("aar_check_tool", _loader)
+tool = importlib.util.module_from_spec(_spec)
+_loader.exec_module(tool)
+
+DT_RELACOUNT = 0x6FFFFFF9
+DT_RELCOUNT = 0x6FFFFFFA
+RELOC_TAGS = (tool.DT_REL, tool.DT_RELSZ, tool.DT_RELENT, tool.DT_RELA,
+              tool.DT_RELASZ, tool.DT_RELAENT, DT_RELCOUNT, DT_RELACOUNT)
+RELR_SECTION = ".relr.dyn"
+
+# Unsigned forms of the ELF structures that the tool writes.
+# "pfield": the indexes of p_offset, p_filesz and p_memsz in a program header.
+FORMS = {
+    "a32": {"phdr": struct.Struct("<IIIIIIII"), "pfield": (1, 4, 5),
+            "shdr": struct.Struct("<IIIIIIIIII"),
+            "dyn": struct.Struct("<II"), "word": "<I",
+            "shoff": (32, "<I"), "shnum": 48},
+    "a64": {"phdr": struct.Struct("<IIQQQQQQ"), "pfield": (2, 5, 6),
+            "shdr": struct.Struct("<IIQQQQIIQQ"),
+            "dyn": struct.Struct("<QQ"), "word": "<Q",
+            "shoff": (40, "<Q"), "shnum": 60},
+}
+USAGE = "usage: aar-pack-relocs [--profile a32|a64] [-o OUT] ELF\n"
+
+
+class PackError(Exception):
+    pass
+
+
+def align_up(value, to):
+    return (value + to - 1) // to * to
+
+
+def relr_encode(targets, word):
+    """The RELR words for sorted, distinct, aligned targets: an address, then
+    as many bitmaps as the following targets fill."""
+    bits = 8 * word - 1
+    out = []
+    i, n = 0, len(targets)
+    while i < n:
+        out.append(targets[i])
+        where = targets[i] + word
+        i += 1
+        while True:
+            bitmap = 0
+            while i < n and targets[i] - where < bits * word:
+                bitmap |= 1 << ((targets[i] - where) // word)
+                i += 1
+            if not bitmap:
+                break
+            out.append((bitmap << 1) | 1)
+            where += bits * word
+    return out
+
+
+def validate(blob, profile):
+    """The image after every rule of aar-check, and its PT_LOAD segments."""
+    try:
+        img = tool.Image(blob, profile)
+        img.check_header()
+        img.parse_tables()
+        loads = tool.check_segments(img)
+        tool.check_dynamic(img, loads)
+        tool.check_section_relocs(img, loads)
+        tool.check_entry(img, loads)
+        tool.check_note(img, loads)
+    except tool.CheckError as exc:
+        raise PackError("aar-check: %s" % exc)
+    return img, loads
+
+
+def memory_word(blob, loads, target, word):
+    """The word at `target` after the segments are placed: file bytes, and
+    zero past p_filesz."""
+    at = file_offset(loads, target, word)
+    if at is not None:
+        return int.from_bytes(blob[at:at + word], "little")
+    for vaddr, off, filesz, memsz, _ in loads:
+        if vaddr <= target and target + word <= vaddr + memsz:
+            raw = bytearray(word)
+            for k in range(word):
+                if target + k < vaddr + filesz:
+                    raw[k] = blob[off + target + k - vaddr]
+            return int.from_bytes(bytes(raw), "little")
+    raise PackError("relocation target 0x%x is outside every PT_LOAD" % target)
+
+
+def file_offset(loads, target, word):
+    """The file offset of the word at `target` when all of it is file bytes."""
+    for vaddr, off, filesz, _, _ in loads:
+        if vaddr <= target and target + word <= vaddr + filesz:
+            return off + target - vaddr
+    return None
+
+
+def relocations(img, loads):
+    """{target: addend} of every relocation, the addend as the loader adds it
+    to the base: the word for REL and RELR, the entry's addend for RELA."""
+    blob, word = img.blob, img.lay["align"]
+    dyn = [p for p in img.phdrs if p[0] == tool.PT_DYNAMIC][0]
+    tags = dict(tool.read_dynamic(img, dyn[2], dyn[4]))
+    out = {}
+
+    def add(target, addend):
+        if target in out:
+            raise PackError("two relocations of the word at 0x%x" % target)
+        out[target] = addend
+
+    for kind, tag, size_tag in (("rel", tool.DT_REL, tool.DT_RELSZ),
+                                ("rela", tool.DT_RELA, tool.DT_RELASZ),
+                                ("relr", tool.DT_RELR, tool.DT_RELRSZ)):
+        if tag not in tags:
+            continue
+        off = tool.vaddr_to_off(loads, tags[tag], tags[size_tag])
+        data = blob[off:off + tags[size_tag]]
+        if kind == "relr":
+            for _n, target in tool.relr_targets(data, word):
+                add(target, memory_word(blob, loads, target, word))
+            continue
+        st = img.lay[kind]
+        for n in range(len(data) // st.size):
+            fields = st.unpack_from(data, n * st.size)
+            target = fields[0]
+            add(target, fields[2] & ((1 << (8 * word)) - 1) if kind == "rela"
+                else memory_word(blob, loads, target, word))
+    return out
+
+
+def find_note_minor(img):
+    """The file offset of the note's api_minor_required word."""
+    for p_type, _, off, _, filesz, _, align in img.phdrs:
+        if p_type != tool.PT_NOTE:
+            continue
+        pad = 8 if (img.cls == tool.ELFCLASS64 and align == 8) else 4
+        for pos, name, namesz, _t, _d, _desc in tool.parse_notes(img, off, filesz, pad):
+            if name.split(b"\x00")[0] == b"AAR":
+                return pos + 12 + tool.align_up(namesz, pad) + 16
+    raise PackError("no AAR note")
+
+
+def pack(blob, profile=None):
+    """(packed image, report lines), or (None, report) when nothing packs."""
+    img, loads = validate(blob, profile)
+    profile = img.profile
+    form = FORMS[profile]
+    word = img.lay["align"]
+    if img.relr:
+        raise PackError("the image already has a RELR table")
+    kinds = [k for k, _ in img.reloc_counts]
+    if not kinds:
+        return None, ["no relocation table: nothing to pack"]
+    if len(kinds) > 1:
+        raise PackError("the image has a REL and a RELA table; "
+                        "aar-pack-relocs packs an image with one")
+    kind = kinds[0]
+    dyn_ph = [p for p in img.phdrs if p[0] == tool.PT_DYNAMIC][0]
+    dsz = form["dyn"].size
+    entries = tool.read_dynamic(img, dyn_ph[2], dyn_ph[4])
+    tags = dict(entries)
+    addr_tag, size_tag, ent_tag = ((tool.DT_REL, tool.DT_RELSZ, tool.DT_RELENT)
+                                   if kind == "rel" else
+                                   (tool.DT_RELA, tool.DT_RELASZ, tool.DT_RELAENT))
+    tab_addr, tab_size = tags[addr_tag], tags[size_tag]
+    tab_off = tool.vaddr_to_off(loads, tab_addr, tab_size)
+
+    before = relocations(img, loads)
+    out = bytearray(blob)
+    packed, kept = [], []
+    st = img.lay[kind]
+    for n in range(tab_size // st.size):
+        fields = st.unpack_from(blob, tab_off + n * st.size)
+        target = fields[0]
+        if kind == "rel":
+            packed.append(target)
+            continue
+        # A64 RELA addends are signed; the word that holds one is not.
+        addend = fields[2] & ((1 << (8 * word)) - 1)
+        at = file_offset(loads, target, word)
+        if at is not None:
+            struct.pack_into(form["word"], out, at, addend)
+            packed.append(target)
+        elif memory_word(blob, loads, target, word) == addend:
+            packed.append(target)
+        else:
+            kept.append(fields)
+    if not packed:
+        return None, ["no relocation can go into a RELR table: nothing to pack"]
+    packed.sort()
+
+    rela_bytes = b"".join(st.pack(*f) for f in kept)
+    relr_addr = align_up(tab_addr + len(rela_bytes), word)
+    relr_words = relr_encode(packed, word)
+    relr_bytes = b"".join(struct.pack(form["word"], w) for w in relr_words)
+    new_end = relr_addr + len(relr_bytes)
+    if new_end > tab_addr + tab_size:
+        return None, ["a RELR table would not be smaller: nothing to pack"]
+    new_tables = bytearray(new_end - tab_addr)
+    new_tables[:len(rela_bytes)] = rela_bytes
+    new_tables[relr_addr - tab_addr:] = relr_bytes
+    out[tab_off:tab_off + tab_size] = bytes(new_tables) + bytes(tab_size - len(new_tables))
+
+    # The dynamic table: the RELR tags where the old table's were.
+    new_dyn = []
+    for tag, val in entries:
+        if tag not in RELOC_TAGS:
+            new_dyn.append((tag, val))
+        elif not any(t == tool.DT_RELR for t, _ in new_dyn):
+            if kept:
+                new_dyn += [(tool.DT_RELA, tab_addr), (tool.DT_RELASZ, len(rela_bytes)),
+                            (tool.DT_RELAENT, st.size)]
+            new_dyn += [(tool.DT_RELR, relr_addr), (tool.DT_RELRSZ, len(relr_bytes)),
+                        (tool.DT_RELRENT, word)]
+    capacity = dyn_ph[4] // dsz
+    if len(new_dyn) + 1 > capacity:
+        raise PackError("PT_DYNAMIC has room for %d entries, the packed image needs %d"
+                        % (capacity, len(new_dyn) + 1))
+    dyn_bytes = b"".join(form["dyn"].pack(t, v) for t, v in new_dyn)
+    out[dyn_ph[2]:dyn_ph[2] + dyn_ph[4]] = dyn_bytes + bytes(dyn_ph[4] - len(dyn_bytes))
+
+    report = []
+    minor_at = find_note_minor(img)
+    minor, = struct.unpack_from("<I", blob, minor_at)
+    if minor < tool.RELR_MINOR:
+        struct.pack_into("<I", out, minor_at, tool.RELR_MINOR)
+        report.append("api_minor_required %d raised to %d (a RELR table needs it)"
+                      % (minor, tool.RELR_MINOR))
+
+    # Section headers: the table's section becomes .relr.dyn, or keeps the
+    # RELA entries that stay and a new .relr.dyn follows the headers.
+    shdr = form["shdr"]
+    sections = [list(s) for s in img.shdrs]
+    names = bytearray(img.names)
+    name_at = names.find(b"\x00" + RELR_SECTION.encode() + b"\x00")
+    if name_at >= 0:
+        name_at += 1
+    else:
+        name_at = len(names)
+        names += RELR_SECTION.encode() + b"\x00"
+    relr_off = tab_off + relr_addr - tab_addr
+    relr_section = [name_at, tool.SHT_RELR, tool.SHF_ALLOC, relr_addr, relr_off,
+                    len(relr_bytes), 0, 0, word, word]
+    table_index = None
+    for i, s in enumerate(sections):
+        if s[1] in (tool.SHT_REL, tool.SHT_RELA) and s[3] == tab_addr and s[5] == tab_size:
+            table_index = i
+    if table_index is not None and kept:
+        sections[table_index][5] = len(rela_bytes)
+        sections.append(relr_section)
+    elif table_index is not None:
+        relr_section[2] = sections[table_index][2]
+        sections[table_index] = relr_section
+    else:
+        sections.append(relr_section)
+
+    # The segment that holds the table, and whether the table ends its file bytes.
+    seg_index = None
+    for i, (p_type, _f, off, vaddr, filesz, _m, _a) in enumerate(img.phdrs):
+        if p_type == tool.PT_LOAD and vaddr <= tab_addr and \
+                tab_addr + tab_size <= vaddr + filesz:
+            seg_index = i
+    _t, flags, seg_off, seg_vaddr, seg_filesz, seg_memsz, _a = img.phdrs[seg_index]
+    phdrs = [list(p) for p in img.phdrs]
+    old_file_end = seg_off + seg_filesz
+    cut = 0
+    if tab_addr + tab_size == seg_vaddr + seg_filesz:
+        new_filesz = new_end - seg_vaddr
+        new_file_end = seg_off + new_filesz
+        later = [p[6] for p in img.phdrs if p[2] >= old_file_end and p[6] > 1]
+        step = max(later) if later else 1
+        cut = (old_file_end - new_file_end) // step * step
+        phdrs[seg_index][4] = new_filesz
+        if seg_memsz == seg_filesz:
+            phdrs[seg_index][5] = new_filesz
+        for i, p in enumerate(phdrs):
+            if i != seg_index and p[2] >= old_file_end:
+                p[2] -= cut
+        for i, s in enumerate(sections):
+            if s[4] >= old_file_end:
+                s[4] -= cut
+            elif s[4] > new_file_end and s[1] == 8 and i != table_index:  # SHT_NOBITS
+                s[4] = new_file_end
+            elif new_file_end <= s[4] < old_file_end and s[5] and i != table_index:
+                raise PackError("section %s lies in the table's file bytes"
+                                % img.sname(s[0]))
+        out[new_file_end:old_file_end] = bytes(old_file_end - new_file_end)
+        del out[old_file_end - cut:old_file_end]
+        if cut:
+            report.append("the segment at 0x%x ends at 0x%x; the file is %d bytes "
+                          "shorter" % (seg_vaddr, seg_vaddr + new_filesz, cut))
+        else:
+            report.append("the segment at 0x%x ends at 0x%x; the table shrank by "
+                          "less than a page, so the file keeps its size"
+                          % (seg_vaddr, seg_vaddr + new_filesz))
+    else:
+        report.append("the table does not end its segment's file bytes, so the "
+                      "file keeps its size (the SDK's linker scripts put it last)")
+
+    # The program headers: offsets and sizes only, the rest as it was.
+    phoff = img.phoff - (cut if img.phoff >= old_file_end else 0)
+    f_off, f_filesz, f_memsz = form["pfield"]
+    for i, p in enumerate(phdrs):
+        at = phoff + i * img.phentsize
+        row = list(form["phdr"].unpack_from(out, at))
+        row[f_off], row[f_filesz], row[f_memsz] = p[2], p[4], p[5]
+        form["phdr"].pack_into(out, at, *row)
+    # The section names and headers go to the end of the file. The old
+    # header table, and the old name table before it, are dropped when they
+    # end the file (as GNU ld writes them).
+    names_index = img.shstrndx
+    end = len(out)
+    shoff = img.shoff - (cut if img.shoff >= old_file_end else 0)
+    if shoff + img.shnum * img.shentsize == end:
+        end = shoff
+    names_off = sections[names_index][4]
+    if names_off + len(img.names) <= end and not any(out[names_off + len(img.names):end]):
+        end = names_off
+    del out[end:]
+    sections[names_index][4] = len(out)
+    sections[names_index][5] = len(names)
+    out += names
+    shoff = align_up(len(out), word)
+    out += bytes(shoff - len(out))
+    for s in sections:
+        out += shdr.pack(*s) + bytes(img.shentsize - shdr.size)
+    struct.pack_into(form["shoff"][1], out, form["shoff"][0], shoff)
+    struct.pack_into("<H", out, form["shnum"], len(sections))
+
+    packed_img = bytes(out)
+    check_result(img, packed_img, before,
+                 [(tab_addr, tab_size), (dyn_ph[3], dyn_ph[4])],
+                 [(minor_at, 4), (0, img.lay["ehdr"].size),
+                  (img.phoff, img.phnum * img.phentsize)])
+    report.insert(0, "%d %s relocations: %d in a RELR table of %d bytes%s"
+                  % (len(before), kind.upper(), len(packed), len(relr_bytes),
+                     ", %d stay RELA" % len(kept) if kept else ""))
+    return packed_img, report
+
+
+def check_result(img, packed, before, rewritten, rewritten_file):
+    """The packed image passes aar-check, makes the same relocations with the
+    same addends, and its segments hold the input's bytes apart from the
+    `rewritten` (vaddr, size) ranges (the relocation tables and PT_DYNAMIC),
+    the relocated words (whose values the relocations compare) and the
+    `rewritten_file` (input file offset, size) ranges (the note's minor, and
+    the ELF and program headers when a segment holds them)."""
+    new_img, new_loads = validate(packed, img.profile)
+    after = relocations(new_img, new_loads)
+    if after != before:
+        lost = len(set(before) - set(after))
+        extra = len(set(after) - set(before))
+        raise PackError("internal error: the packed image relocates differently "
+                        "(%d targets lost, %d added)" % (lost, extra))
+    if len(new_img.phdrs) != len(img.phdrs):
+        raise PackError("internal error: the program headers changed")
+    word = img.lay["align"]
+    targets = sorted(before)
+    for i, (old, new) in enumerate(zip(img.phdrs, new_img.phdrs)):
+        if old[0] != new[0] or old[1] != new[1] or old[3] != new[3] or old[6] != new[6]:
+            raise PackError("internal error: program header %d moved" % i)
+        if old[0] != tool.PT_LOAD:
+            continue
+        vaddr, length = old[3], min(old[4], new[4])
+        b = packed[new[2]:new[2] + length]
+        want = bytearray(img.blob[old[2]:old[2] + length])
+        for start, size in rewritten:
+            lo = max(0, start - vaddr)
+            hi = min(length, start + size - vaddr)
+            if lo < hi:
+                want[lo:hi] = b[lo:hi]
+        for start, size in rewritten_file:
+            lo = max(0, start - old[2])
+            hi = min(length, start + size - old[2])
+            if lo < hi:
+                want[lo:hi] = b[lo:hi]
+        for target in targets:
+            at = target - vaddr
+            if 0 <= at and at + word <= length:
+                want[at:at + word] = b[at:at + word]
+        if want != b:
+            raise PackError("internal error: the bytes of the segment at 0x%x "
+                            "changed" % vaddr)
+
+
+def main(argv):
+    args = argv[1:]
+    profile, out_path, files = None, None, []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--profile", "-o"):
+            if i + 1 >= len(args):
+                sys.stderr.write(USAGE)
+                return 2
+            if arg == "-o":
+                out_path = args[i + 1]
+            else:
+                profile = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--profile="):
+            profile = arg[len("--profile="):]
+        elif arg.startswith("-"):
+            sys.stderr.write(USAGE)
+            return 2
+        else:
+            files.append(arg)
+        i += 1
+    if len(files) != 1 or (profile is not None and profile not in FORMS):
+        sys.stderr.write(USAGE)
+        return 2
+    path = files[0]
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        packed, report = pack(blob, profile)
+    except (OSError, PackError) as exc:
+        sys.stderr.write("%s: %s\n" % (path, exc))
+        return 1
+    result = blob if packed is None else packed
+    target = out_path or path
+    tmp = target + ".tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(result)
+        os.replace(tmp, target)
+    except OSError as exc:
+        sys.stderr.write("%s: %s\n" % (target, exc))
+        return 1
+    sys.stdout.write("%s: %s, %d bytes (was %d)\n"
+                     % (target, "; ".join(report), len(result), len(blob)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

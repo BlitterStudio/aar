@@ -210,8 +210,8 @@ static void test_table(void)
         CHECK(AAR_API_COVERS(&t, display_set_menu));
         CHECK(AAR_API_COVERS(&t, block_collect));
         t.version = AAR_API_VERSION;
-        CHECK(AAR_API_AT_LEAST(&t, 7));
-        CHECK(!AAR_API_AT_LEAST(&t, 8));
+        CHECK(AAR_API_AT_LEAST(&t, 8));
+        CHECK(!AAR_API_AT_LEAST(&t, 9));
         t.version = (0u << 16) | 5u;
         CHECK(AAR_API_AT_LEAST(&t, 5));
         CHECK(!AAR_API_AT_LEAST(&t, 6));
@@ -514,9 +514,10 @@ static void test_structures(void)
 static void test_constants(void)
 {
     CHECK_EQ(AAR_API_MAJOR, 0);
-    CHECK_EQ(AAR_API_MINOR, 7);
-    CHECK_EQ(AAR_API_VERSION, 7);
+    CHECK_EQ(AAR_API_MINOR, 8);
+    CHECK_EQ(AAR_API_VERSION, 8);
     CHECK_EQ(AAR_API_MINOR_OLDEST, 6);
+    CHECK_EQ(AAR_API_MINOR_APP, 7);
     CHECK_EQ(AAR_PROFILE_A32, 1);
     CHECK_EQ(AAR_PROFILE_A64, 2);
 
