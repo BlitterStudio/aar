@@ -93,6 +93,9 @@ struct image {
     uint32_t eflags;
     uint32_t etype, machine, phentsize, phnum, shentsize, shnum, shstrndx;
     uint64_t names_off, names_size;
+    /* The virtual ranges DT_REL/DT_RELSZ and DT_RELA/DT_RELASZ name (size 0:
+     * none). No relocation may target a word inside one. */
+    uint64_t table_va[2], table_bytes[2];
     uint64_t win_off;
     uint32_t win_len;
     uint8_t win[WINDOW_BYTES];
@@ -433,8 +436,26 @@ static int vaddr_to_off(const struct image *p, uint64_t vaddr, uint64_t size,
 
 /* ---- Relocations and the dynamic table ------------------------------------------- */
 
+/* The target word [off, off + n) overlaps a relocation table that PT_DYNAMIC
+ * names. A runtime applies the tables where they lie, so a relocation of a
+ * table word would change entries it has yet to read. The table range comes
+ * from the tags and may be anything, so nothing here adds to it. */
+static int in_reloc_table(const struct image *p, uint64_t off, uint32_t n)
+{
+    uint32_t i;
+
+    for (i = 0; i < 2; i++) {
+        uint64_t va = p->table_va[i], bytes = p->table_bytes[i];
+
+        if (bytes != 0 && (off >= va ? off - va < bytes : va - off < n))
+            return 1;
+    }
+    return 0;
+}
+
 /* `rela` is non-zero for a RELA table. Every entry must be RELATIVE with
- * symbol 0, aligned, and target a PT_LOAD. Stores the entry count in *count. */
+ * symbol 0, aligned, target a PT_LOAD and no relocation table. Stores the
+ * entry count in *count. */
 static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int rela,
                              uint64_t *count)
 {
@@ -484,6 +505,8 @@ static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int r
         }
         if (!in_load)
             return refuse(p, "a relocation target is outside every PT_LOAD");
+        if (in_reloc_table(p, r_offset, align))
+            return refuse(p, "a relocation target is inside a relocation table");
     }
     *count = n;
     return AAR_OK;
@@ -582,6 +605,15 @@ static int check_dynamic(struct image *p)
     if (found != 1)
         return refuse(p, "need exactly one PT_DYNAMIC segment");
     TRY(read_dynamic(p, dyn.off, dyn.filesz, &t));
+    /* Both ranges are known before either table is walked. */
+    if (t.has_rel && t.has_relsz) {
+        p->table_va[0] = t.rel;
+        p->table_bytes[0] = t.relsz;
+    }
+    if (t.has_rela && t.has_relasz) {
+        p->table_va[1] = t.rela;
+        p->table_bytes[1] = t.relasz;
+    }
     if (t.has_rel || t.has_relsz || t.has_relent) {
         if (p->a64)
             return refuse(p, "A64 images use DT_RELA, not DT_REL");

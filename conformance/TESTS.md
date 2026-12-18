@@ -67,7 +67,7 @@ and `AARProbeMemory`.
 | C-ELF.20 | 2.2.5 | MUST | core | any | runner | yes | `DT_RELR` refused |
 | C-ELF.21 | 2.2.5 | MUST | core | any | runner | yes | a relocation with symbol index other than 0 refused |
 | C-ELF.22 | 2.2.5 | MUST | core | any | runner | yes | a relocation with a misaligned target refused |
-| C-ELF.23 | 2.2.5 | MUST | core | any | runner | yes | a relocation target outside the memory (`p_memsz`) of every `PT_LOAD` is refused: in a gap between segments, at the end of the memory, or without room for a full word; a target in the bss tail loads and runs [spec question 61] |
+| C-ELF.23 | 2.2.5 | MUST | core | any | runner | yes | a relocation target outside the memory (`p_memsz`) of every `PT_LOAD` is refused: in a gap between segments, at the end of the memory, or without room for a full word; a target that is a word of a relocation table `PT_DYNAMIC` names is refused; a target in the bss tail loads and runs [spec question 61] |
 | C-ELF.24 | 2.2.6 | MUST | core | any | runner | yes | entry point outside an executable segment refused |
 | C-ELF.25 | 2.2.6 | MUST | core | a32 | runner | yes | entry point with bit 0 set refused |
 | C-ELF.26 | 2.2.7 | MUST | core | any | runner | yes | image with no AAR note refused |

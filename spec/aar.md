@@ -92,7 +92,7 @@ The runtime MUST refuse an image unless all of these hold. The code is `AAR_E_IN
    | Type | `R_ARM_RELATIVE` (23) | `R_AARCH64_RELATIVE` (1027) |
    | Target alignment | 4 | 8 |
 
-   `DT_RELR` and every other type are refused in v1. The target of every relocation (`r_offset`) lies inside the memory of a `PT_LOAD` segment (from `p_vaddr` up to `p_vaddr + p_memsz`), with room for the target word.
+   `DT_RELR` and every other type are refused in v1. The target of every relocation (`r_offset`) lies inside the memory of a `PT_LOAD` segment (from `p_vaddr` up to `p_vaddr + p_memsz`), with room for the target word. No byte of the target word lies inside a relocation table that the `PT_DYNAMIC` tags name (from `DT_REL` up to `DT_REL + DT_RELSZ`, and from `DT_RELA` up to `DT_RELA + DT_RELASZ`): a runtime may apply the tables where they lie, and a relocation of a table word would change entries it has not read yet. Linkers do not write such a relocation.
 6. The entry point `e_entry` is inside an executable segment. For A32 its low bit is 0.
 7. Exactly one AAR note is present (2.3), in a `PT_NOTE` segment.
 

@@ -162,6 +162,7 @@ class Image:
                     want_profile))
         self.profile = want_profile or CLASS_PROFILE[cls]
         self.lay = LAYOUT[self.profile]
+        self.reloc_tables = []  # (address, size) of each, from check_dynamic
         lay = self.lay
         if len(blob) < lay["ehdr"].size:
             fail("truncated ELF header")
@@ -302,7 +303,10 @@ def read_dynamic(img, off, size):
 
 
 def check_reloc_table(img, loads, data, kind):
-    """Every entry of one REL or RELA table must be RELATIVE with symbol 0."""
+    """Every entry of one REL or RELA table must be RELATIVE with symbol 0,
+    target a PT_LOAD and no word of a PT_DYNAMIC relocation table: a runtime
+    applies the tables where they lie, so such a relocation would change
+    entries it has yet to read."""
     lay = img.lay
     st = lay[kind]
     if st is None:
@@ -326,7 +330,17 @@ def check_reloc_table(img, loads, data, kind):
         if not any(v <= r_offset and r_offset + lay["align"] <= v + m
                    for v, _, _, m, _ in loads):
             fail("reloc %d target 0x%x is outside every PT_LOAD" % (n, r_offset))
+        if in_reloc_table(img, r_offset, lay["align"]):
+            fail("reloc %d target 0x%x is inside a relocation table"
+                 % (n, r_offset))
     return count
+
+
+def in_reloc_table(img, target, width):
+    """The target word [target, target + width) overlaps a relocation table
+    that the PT_DYNAMIC tags name (spec 2.2 rule 5)."""
+    return any(size and target < addr + size and addr < target + width
+               for addr, size in img.reloc_tables)
 
 
 def check_dynamic(img, loads):
@@ -337,6 +351,10 @@ def check_dynamic(img, loads):
         fail("%d PT_DYNAMIC segments, need exactly 1" % len(segs))
     _, _, off, _, filesz, _, _ = segs[0]
     tags = dict(read_dynamic(img, off, filesz))
+    # The ranges the tags name, known before either table is walked.
+    img.reloc_tables = [(tags[a], tags[s]) for a, s in
+                        ((DT_REL, DT_RELSZ), (DT_RELA, DT_RELASZ))
+                        if a in tags and s in tags]
     a32 = img.profile == "a32"
     tables = []
     if DT_REL in tags or DT_RELSZ in tags or DT_RELENT in tags:

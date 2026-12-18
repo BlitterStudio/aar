@@ -114,7 +114,9 @@ def build(profile="a32", **o):
     data_off = align(cur, o.get("data_align", 16))  # 4096: the RW segment on its own page
 
     reloc_type = o.get("reloc_type", R_AARCH64_RELATIVE if a64 else R_ARM_RELATIVE)
-    r_off = data_off + o.get("reloc_target", 0)
+    # reloc_in_table: the target as an offset into the relocation table itself.
+    r_off = (rel_off + o["reloc_in_table"] if "reloc_in_table" in o
+             else data_off + o.get("reloc_target", 0))
     rel_blob = b""
     for _ in range(nrel):
         if a64:
@@ -364,6 +366,19 @@ def elf_rules():
         bad("relocation target without room for the whole word [%s]" % profile,
             build(profile, load1_memsz=50 if profile == "a32" else 52,
                   reloc_target=48), "outside every PT_LOAD")
+        # A runtime applies a table where it lies (spec 2.2 rule 5): no target
+        # is a word of a table the tags name. Right after the table is fine.
+        ent = 8 if profile == "a32" else 24
+        word = 4 if profile == "a32" else 8
+        bad("relocation target at the start of its table [%s]" % profile,
+            build(profile, reloc_in_table=0), "inside a relocation table")
+        bad("relocation target at the last word of its table [%s]" % profile,
+            build(profile, reloc_count=2, reloc_in_table=2 * ent - word),
+            "inside a relocation table")
+        ok("relocation target right after its table [%s]" % profile,
+           build(profile, reloc_count=2, reloc_in_table=2 * ent))
+        # A table of several KiB, which a reader with a cache meets in pieces.
+        ok("300 relocations [%s]" % profile, build(profile, reloc_count=300))
         bad("relocation section with a stray name [%s]" % profile,
             build(profile, reloc_section=".rel.plt"),
             "allocated relocation is named .rel.plt")
