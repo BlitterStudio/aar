@@ -4469,6 +4469,7 @@ static void test_file_comments(void)
 static struct {
     int live;
     int locale_known;
+    int locale_calls;
     struct aar_serve_locale loc;
     uint32_t days, minutes, ticks;
     char env_name[16];
@@ -4496,6 +4497,7 @@ static int h_live(void *ctx)
 static int h_locale(void *ctx, struct aar_serve_locale *out)
 {
     (void)ctx;
+    hk.locale_calls++;
     memset(out, 0, sizeof(*out));
     if (hk.locale_known)
         *out = hk.loc;
@@ -4627,11 +4629,31 @@ static void test_host_time_and_locale(void)
     assert(strcmp((const char *)rec + AAR_LOCALE_REC_GROUP_SEPARATOR, "\xC2\xB7") == 0);
     assert(host_call(AAR_OP_LOCALE_INFO, 0, 0, 0, 0, 0, rec, sizeof(rec) - 1u, &d) == AAR_E_INVAL);
     assert(host_call(AAR_OP_LOCALE_INFO, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_E_INVAL);
-    /* no locale.library */
-    hk.locale_known = 0;
+    assert(hk.locale_calls == 2);
+    /* TIME_UNIX reads the locale once in a second of the clock: a change of
+     * the prefs is seen in the next second ... */
+    hk.loc.gmt_west_min = -120;
     assert(host_call(AAR_OP_TIME_UNIX, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_OK);
     us = ((uint64_t)d.out[AAR_R_TIME_UNIX_US_HI] << 32) | d.out[AAR_R_TIME_UNIX_US_LO];
-    assert(us == 1700003600ull * 1000000ull + 500000ull && d.out[AAR_R_TIME_UNIX_FLAGS] == 0u);
+    assert(us == 1700000000ull * 1000000ull + 500000ull && hk.locale_calls == 2);
+    hk.ticks += 50u;
+    assert(host_call(AAR_OP_TIME_UNIX, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_OK);
+    us = ((uint64_t)d.out[AAR_R_TIME_UNIX_US_HI] << 32) | d.out[AAR_R_TIME_UNIX_US_LO];
+    assert(us == 1699996401ull * 1000000ull + 500000ull && hk.locale_calls == 3);
+    assert(host_call(AAR_OP_TIME_UNIX, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_OK);
+    assert(hk.locale_calls == 3);
+    /* ... or at once after LOCALE_INFO has read it */
+    hk.loc.gmt_west_min = -60;
+    assert(host_call(AAR_OP_LOCALE_INFO, 0, 0, 0, 0, 0, rec, sizeof(rec), &d) == AAR_OK);
+    assert(host_call(AAR_OP_TIME_UNIX, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_OK);
+    us = ((uint64_t)d.out[AAR_R_TIME_UNIX_US_HI] << 32) | d.out[AAR_R_TIME_UNIX_US_LO];
+    assert(us == 1700000001ull * 1000000ull + 500000ull && hk.locale_calls == 4);
+    /* no locale.library */
+    hk.locale_known = 0;
+    hk.ticks += 50u;
+    assert(host_call(AAR_OP_TIME_UNIX, 0, 0, 0, 0, 0, NULL, 0, &d) == AAR_OK);
+    us = ((uint64_t)d.out[AAR_R_TIME_UNIX_US_HI] << 32) | d.out[AAR_R_TIME_UNIX_US_LO];
+    assert(us == 1700003602ull * 1000000ull + 500000ull && d.out[AAR_R_TIME_UNIX_FLAGS] == 0u);
     memset(rec, 0x5a, sizeof(rec));
     assert(host_call(AAR_OP_LOCALE_INFO, 0, 0, 0, 0, 0, rec, sizeof(rec), &d) == AAR_OK);
     {

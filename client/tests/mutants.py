@@ -683,7 +683,11 @@ mutant("protection-bits-unchecked", "protect", SC,
 mutant("stat-protection-unmasked", "serve_core", SC,
        ("done->out[AAR_R_STAT_PROTECT] = info.protect & 0xffu;", "done->out[AAR_R_STAT_PROTECT] = info.protect;"))
 mutant("time-offset-has-the-wrong-sign", "time_unix", SC,
-       ("        utc += (int64_t)(loc.gmt_west_min * 60);", "        utc -= (int64_t)(loc.gmt_west_min * 60);"))
+       ("        utc += (int64_t)(h->tz.gmt_west_min * 60);", "        utc -= (int64_t)(h->tz.gmt_west_min * 60);"))
+mutant("time-locale-never-read-again", "serve_core", SC,
+       ("    if (!h->tz.valid || h->tz.second != local) {", "    if (!h->tz.valid) {"))
+mutant("locale-info-leaves-the-time-offset", "serve_core", SC,
+       ("    h->tz.known = known;\n    h->tz.gmt_west_min = known ? loc.gmt_west_min : 0;\n", ""))
 mutant("locale-offset-not-negated", "locale_info", SC,
        ("(uint32_t)(-(int64_t)loc.gmt_west_min));", "(uint32_t)loc.gmt_west_min);"))
 mutant("env-nul-without-room", "env_get", SC,
