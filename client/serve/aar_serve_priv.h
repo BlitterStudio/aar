@@ -469,7 +469,7 @@ struct aar_serve {
         uint32_t beam_frame_us, beam_picture_us;
         int beam_failed;                /* its answers did not show a blank end */
         uint32_t copy_us[AAR_SERVE_COPY_SAMPLES];
-        uint32_t copy_n, copy_next, copy_rows;
+        uint32_t copy_n, copy_next, copy_w, copy_h; /* copy_us are of w x h copies */
         ULONG mode_id;                  /* the DisplayID shown (0 unknown) */
         char title_buf[256];            /* the title of the window or screen, ISO-8859-1 */
         APTR pointer_obj;               /* the custom pointer set, or NULL */

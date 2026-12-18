@@ -245,12 +245,16 @@ The staged copy of an unscaled window is timed against the beam from the second
 frame on. Over one blank the loop reads `blank_in` without sleeping and learns
 the output's frame period and how long its picture lasts; it assumes the
 public screen's rows fill the picture. It also times its last eight copies into
-the window. Each copy then writes every row of the window after the beam's
-pass over it and before the next pass: it starts once the beam has passed the
+the window; a copy of another size starts that record again and waits for the
+blank. Each copy then writes every row of the window after the beam's pass
+over it and before the next pass: it starts once the beam has passed the
 window's first row, late enough that it does not overtake the beam before the
 last row, and early enough that the beam does not come back to a row it has
-not written yet. The board shows that frame whole at the next refresh. Starting
-at the blank instead tears a window near the top of the screen, which the beam
+not written yet. A look at `blank_in` during the blank waits for the blank to
+end, so that the phase is exact. The board shows that frame whole at the next
+refresh, and the flip completes when that refresh reaches the window's first
+row, so the next copy cannot replace a frame before it is shown. Starting at
+the blank instead tears a window near the top of the screen, which the beam
 reaches before the copy. If no start meets both ends, the copy starts right
 behind the beam. Answers that never show a blank end leave the display at the
 blank. The first copy, the scaled display and `p96WritePixelArray` start at

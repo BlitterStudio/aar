@@ -1229,8 +1229,21 @@ mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
        ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
         "        0 || (us && !sleep_us(s, us)))"))
 mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
-       ("    if (!wait_window_start(s, rp, y, h))\n        wait_board_blank(s, rp);",
-        "    wait_board_blank(s, rp);"))
+       ("    beam = wait_window_start(s, rp, y, w, h, &shown);\n    if (!beam)\n        wait_board_blank(s, rp);",
+        "    beam = 0;\n    wait_board_blank(s, rp);"))
+mutant("window-copy-timed-by-another-size", "display_window_beam", SG,
+       ("        !s->gfx.copy_n || s->gfx.copy_w != w || s->gfx.copy_h != h)",
+        "        !s->gfx.copy_n)"))
+mutant("window-copy-guesses-the-phase-in-the-blank", "display_window_beam_blank", SG,
+       ("        if (us || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)",
+        "        if (1 || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)"),
+       ("    if (!us)\n        return 0;\n    if (us > picture + AAR_SERVE_BEAM_GUARD_US) {",
+        "    if (us > picture + AAR_SERVE_BEAM_GUARD_US) {"),
+       ("    phase = picture - (us < picture ? (uint32_t)us : picture);",
+        "    phase = us ? picture - (us < picture ? (uint32_t)us : picture)\n               : picture + (frame - picture) / 2u;"))
+mutant("window-flip-completes-before-it-is-shown", "display_window_beam", SG,
+       ("        if (beam && (int32_t)(shown - t1) > 0)\n            sleep_us(s, shown - t1);",
+        "        (void)beam;"))
 mutant("beam-learnt-every-frame", "display_window_beam", SG,
        ("    if (!s->gfx.beam_frame_us && !learn_beam(s, board))",
         "    if (!learn_beam(s, board))"))
