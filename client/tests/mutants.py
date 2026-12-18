@@ -1238,8 +1238,8 @@ mutant("window-copy-overtakes-the-beam", "serve_core", SC,
        ("    uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;",
         "    uint32_t lo = top + guard;"))
 mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
-       ("    if (end >= copy_max + guard && end - copy_max - guard >= lo &&",
-        "    if (end >= guard && end - guard >= lo &&"))
+       ("                 (copy_max > height ? (int32_t)(copy_max - height) : 0);",
+        "                 0;"))
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
