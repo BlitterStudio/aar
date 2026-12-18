@@ -274,6 +274,7 @@
 #define AAR_SERVE_AHI_BUFFER_COUNT 2u   /* requests in flight: the guide's double buffering */
 #define AAR_SERVE_AHI_BUFFER_BYTES 24576u /* one request: 3/50 s up to 96 kHz stereo */
 #define AAR_SERVE_AHI_RESERVE_BYTES 65536u /* the reserve between the ring and the requests */
+#define AAR_SERVE_COPY_SAMPLES 8u          /* window copies timed to place the next one */
 
 /* One walk over the candidates of a DOS name: GetDeviceProc candidates, or one
  * fixed handler and directory lock (a relative parent, or a candidate pinned
@@ -464,6 +465,12 @@ struct aar_serve {
         uint32_t strip_bytes;
         uint32_t scr_w, scr_h;          /* size of the screen the surface is on */
         int blank_waited;               /* the last present slept until the board's blank */
+        /* The board output's frame period and the picture part of it, learnt
+         * from its blank (0: not yet), and the recent copies into the window. */
+        uint32_t beam_frame_us, beam_picture_us;
+        int beam_failed;                /* its answers did not show a blank end */
+        uint32_t copy_us[AAR_SERVE_COPY_SAMPLES];
+        uint32_t copy_n, copy_next, copy_w, copy_h; /* copy_us are of w x h copies */
         ULONG mode_id;                  /* the DisplayID shown (0 unknown) */
         char title_buf[256];            /* the title of the window or screen, ISO-8859-1 */
         APTR pointer_obj;               /* the custom pointer set, or NULL */

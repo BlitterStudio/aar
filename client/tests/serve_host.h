@@ -466,6 +466,7 @@ struct RastPort {
     struct BitMap *BitMap;
 };
 struct Screen {
+    WORD LeftEdge, TopEdge;
     WORD Width, Height;
     struct RastPort RastPort;
     struct ViewPort ViewPort;
@@ -508,6 +509,7 @@ struct Menu {
 struct Window {
     struct MsgPort *UserPort;
     ULONG Flags;
+    WORD LeftEdge, TopEdge;
     WORD Width, Height;
     struct Screen *WScreen;
     struct RastPort *RPort;
@@ -2656,6 +2658,10 @@ HX_UNUSED static struct {
     ULONG dst_pitch, row_bytes, rows;
 } hx_scale_last, hx_scale_named;
 HX_UNUSED static uint64_t hx_blit_at;   /* hx_now at the last BltBitMapRastPort */
+/* A modelled output instead of hx_blank_us: frames of hx_beam_frame us start at
+ * multiples of it on hx_now, the picture lasts hx_beam_picture us, and each
+ * answer takes 2 us. A blit takes hx_blit_us. */
+HX_UNUSED static uint32_t hx_beam_frame, hx_beam_picture, hx_blit_us;
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
 HX_UNUSED static int hx_exec_mem_in_arena;
@@ -3251,6 +3257,13 @@ HX_UNUSED static LONG hx_scanout_blank_in(const void *board, ULONG *us)
         return hx_blank_rc;
     if ((uintptr_t)board != hx_pub_board_mem_base)
         return AAR_E_NOSYS;
+    if (hx_beam_frame) {
+        uint32_t phase = (uint32_t)(hx_now % hx_beam_frame);
+
+        *us = phase < hx_beam_picture ? hx_beam_picture - phase : 0;
+        hx_now += 2u;
+        return AAR_OK;
+    }
     *us = hx_blank_us;
     return AAR_OK;
 }
@@ -3286,6 +3299,8 @@ HX_UNUSED static void hx_blt_bitmap_rastport(struct BitMap *bm, UWORD sx, UWORD 
 
 HX_UNUSED static void hx_wait_blit(void)
 {
+    if (hx_blit_pending)
+        hx_now += hx_blit_us;
     hx_blit_pending = NULL;
 }
 
@@ -3830,6 +3845,7 @@ HX_UNUSED static void hx_reset(void)
     memset(&hx_scale_last, 0, sizeof(hx_scale_last));
     memset(&hx_scale_named, 0, sizeof(hx_scale_named));
     hx_blit_at = 0;
+    hx_beam_frame = hx_beam_picture = hx_blit_us = 0;
     hx_exec_mem_in_arena = 0;
     hx_arena_mem_live = 0;
     hx_pub_scanout = 0;

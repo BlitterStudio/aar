@@ -3429,6 +3429,40 @@ static void test_display_vblank_is_parked_until_the_blank_or_the_timeout(void)
     fd_features = 0;
 }
 
+/* A 1280 x 1024 output at 60 Hz: 16667 us per frame, 16000 of them picture,
+ * 15.625 us per row. */
+static void test_a_window_copy_starts_where_the_beam_cannot_tear_it(void)
+{
+    /* 640 x 480 at row 22, a copy of about 4 ms, 1 ms into the frame (the beam
+     * is in the window): it waits until the beam is so far down that the copy,
+     * twice its speed, ends behind it ... */
+    assert(aar_serve_window_start_in(16667u, 1000u, 344u, 7500u, 3900u, 4000u, 200u) == 3144u);
+    /* ... starts at once from then, until the beam is back at row 22 ... */
+    assert(aar_serve_window_start_in(16667u, 4144u, 344u, 7500u, 3900u, 4000u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 16811u, 344u, 7500u, 3900u, 4000u, 200u) == 0u);
+    /* ... which includes the next frame's first 144 us, where the copy stays
+     * ahead of the beam; later it waits for 4144 again */
+    assert(aar_serve_window_start_in(16667u, 200u, 344u, 7500u, 3900u, 4000u, 200u) == 3944u);
+    /* the same window at row 524: from 12 ms into a frame to 8 ms into the next */
+    assert(aar_serve_window_start_in(16667u, 16000u, 8188u, 7500u, 3900u, 4000u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 7988u, 8188u, 7500u, 3900u, 4000u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 8000u, 8188u, 7500u, 3900u, 4000u, 200u) == 3988u);
+    /* 1258 x 999 at row 25, a copy of 15.2 to 15.5 ms, about the beam's speed:
+     * any start but the 809 us right around the beam at the first row */
+    assert(aar_serve_window_start_in(16667u, 16000u, 391u, 15609u, 15200u, 15500u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 191u, 391u, 15609u, 15200u, 15500u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 500u, 391u, 15609u, 15200u, 15500u, 200u) == 500u);
+    /* a copy slower than the beam: the beam must not come back to the last
+     * rows first */
+    assert(aar_serve_window_start_in(16667u, 0u, 391u, 15609u, 16500u, 17000u, 200u) == 591u);
+    assert(aar_serve_window_start_in(16667u, 15467u, 391u, 15609u, 16500u, 17000u, 200u) == 0u);
+    assert(aar_serve_window_start_in(16667u, 15500u, 391u, 15609u, 16500u, 17000u, 200u) == 1758u);
+    /* a copy no start can place still starts behind the beam */
+    assert(aar_serve_window_start_in(16667u, 0u, 391u, 15609u, 16500u, 40000u, 200u) == 591u);
+    assert(aar_serve_window_start_in(16667u, 591u, 391u, 15609u, 16500u, 40000u, 200u) == 0u);
+    assert(aar_serve_window_start_in(0u, 5u, 0u, 0u, 0u, 0u, 0u) == 0u);
+}
+
 static void test_the_fit_rectangle_and_the_pointer_position_on_the_surface(void)
 {
     uint32_t x, y, w, h;
@@ -4882,6 +4916,7 @@ int main(void)
     test_display_title_is_converted_to_latin1();
     test_display_pointer_is_checked_and_passed_on();
     test_display_vblank_is_parked_until_the_blank_or_the_timeout();
+    test_a_window_copy_starts_where_the_beam_cannot_tear_it();
     test_the_fit_rectangle_and_the_pointer_position_on_the_surface();
     test_nearest_neighbour_scaling_matches_the_pixel_centre_formula();
     test_wheel_keys_and_text_characters();

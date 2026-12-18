@@ -3103,6 +3103,32 @@ uint32_t aar_serve_display_vblank_wait_us(const struct aar_serve_display *d,
 
 /* ---- Display geometry, pointer and text (pure) -------------------------- */
 
+uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
+                                   uint32_t height, uint32_t copy_min,
+                                   uint32_t copy_max, uint32_t guard)
+{
+    /* Each row must be written after the beam's pass over it and before the
+     * next one, a frame later. The copy and the beam both move linearly, so
+     * the first and the last row bound the start. Earliest: behind the beam
+     * at the first row, and a copy faster than the beam so late that it does
+     * not overtake the beam before the last row. */
+    uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;
+    /* Latest: the first row before the beam is back there, and a copy slower
+     * than the beam so early that the beam does not come back to the last
+     * row first. */
+    int32_t hi = (int32_t)(frame + top) - (int32_t)guard -
+                 (copy_max > height ? (int32_t)(copy_max - height) : 0);
+
+    if (frame == 0u)
+        return 0u;
+    /* Both ends are counted from the same frame start; any phase that is
+     * that far past lo, modulo the frame, starts now. */
+    if (hi >= (int32_t)lo &&
+        (phase % frame + frame - lo % frame) % frame <= (uint32_t)hi - lo)
+        return 0u;
+    return (lo % frame + frame - phase % frame) % frame;
+}
+
 void aar_serve_fit_rect(uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh,
                         uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
 {

@@ -1122,6 +1122,23 @@ uint32_t aar_serve_display_vblank_wait_us(const struct aar_serve_display *d,
 
 /* ---- Display geometry, pointer and text (pure) -------------------------- */
 
+/* When to start copying a frame into a window, so that the board's output
+ * shows each frame whole. All times in microseconds and below 65536: frame is
+ * the output's frame period; phase how far it is into the current frame,
+ * counted from its first picture line; top and height where the window's rows
+ * are shown, counted the same way; copy_min and copy_max the shortest and the
+ * longest recent copies into the window; guard the margin on each side. The
+ * copy runs top down and writes each row after the beam's pass over it and
+ * before the next pass, so the output shows the frame whole one refresh
+ * later: it starts once the beam has passed the window's first row, late
+ * enough that it does not overtake the beam before the last row, and early
+ * enough that the beam does not come back to a row before the copy has
+ * written it. Returns the microseconds until the earliest such start, 0 when
+ * the phase is one. When no start is early enough, the copy starts right
+ * behind the beam, which is the least torn. */
+uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
+                                   uint32_t height, uint32_t copy_min,
+                                   uint32_t copy_max, uint32_t guard);
 /* The largest rectangle of the aspect of sw x sh that fits in dw x dh, centred
  * in it. All sizes 1 to 65535; no 64-bit arithmetic. */
 void aar_serve_fit_rect(uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh,

@@ -3774,6 +3774,7 @@ static void test_a_vsync_window_display_draws_at_the_boards_blank(void)
 {
     struct comp c;
     uint64_t t0;
+    unsigned long calls;
 
     setup("display_window_board_blank");
     hx_enable_zz9000_window_blit();
@@ -3790,21 +3791,25 @@ static void test_a_vsync_window_display_draws_at_the_boards_blank(void)
      * flip does not wait for the chipset's as well */
     CHECK(canvas_px4(4 + 10, 11 + 5) == 0x0A050000u);
     CHECK(hx_blank_calls == 1 && hx_tof_calls == 0 && hx_blit_at - t0 >= 7000u);
-    /* in the blank already: drawn at once */
+    /* answers that never show a blank end (always in the blank): the output's
+     * timing cannot be learnt, and every copy waits for the blank as the first */
     hx_blank_us = 0;
     t0 = hx_now;
     flip_once(22);
-    CHECK(hx_blank_calls == 2 && hx_tof_calls == 0 && hx_blit_at - t0 < 7000u);
+    CHECK(hx_tof_calls == 0 && hx_blit_at - t0 < 7000u);
+    calls = hx_blank_calls;
+    flip_once(23);
+    CHECK(hx_blank_calls == calls + 1 && hx_tof_calls == 0);
     /* the card cannot tell, or answers more than a frame: WaitTOF paces it */
     hx_blank_rc = AAR_E_NOSYS;
-    flip_once(23);
-    CHECK(hx_blank_calls == 3 && hx_tof_calls == 1);
+    flip_once(24);
+    CHECK(hx_blank_calls == calls + 2 && hx_tof_calls == 1);
     hx_blank_rc = AAR_OK;
     hx_blank_us = 60000;
     t0 = hx_now;
-    flip_once(24);
-    CHECK(hx_blank_calls == 4 && hx_tof_calls == 2 && hx_blit_at - t0 < 7000u);
-    CHECK(call(AAR_OP_DISPLAY_CLOSE, 25, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    flip_once(25);
+    CHECK(hx_blank_calls == calls + 3 && hx_tof_calls == 2 && hx_blit_at - t0 < 7000u);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 26, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
 
     /* p96WritePixelArray, when the card refuses the copy, waits the same way */
     hx_blank_us = 3000;
@@ -3812,24 +3817,128 @@ static void test_a_vsync_window_display_draws_at_the_boards_blank(void)
     CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
           c.result == AAR_OK);
     fill_surface(&c, 4);
-    flip_once(26);
-    CHECK(hx_pwa_calls == 1 && hx_blank_calls == 5 && hx_tof_calls == 2);
-    CHECK(call(AAR_OP_DISPLAY_CLOSE, 27, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    flip_once(27);
+    CHECK(hx_pwa_calls == 1 && hx_blank_calls == calls + 4 && hx_tof_calls == 2);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 28, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
     hx_zz9000_copy_fail = false;
 
     /* a library that predates the call */
     hx_surface_ext = 4;
     CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
           c.result == AAR_OK);
-    flip_once(28);
-    CHECK(hx_blank_calls == 5 && hx_tof_calls == 3);
-    CHECK(call(AAR_OP_DISPLAY_CLOSE, 29, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    flip_once(29);
+    flip_once(30);
+    CHECK(hx_blank_calls == calls + 4 && hx_tof_calls == 4);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 31, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
     hx_surface_ext = 0;
 
     /* without AAR_DISPLAY_VSYNC the flip waits for neither */
     CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW) && c.result == AAR_OK);
-    flip_once(30);
-    CHECK(hx_blank_calls == 5 && hx_tof_calls == 3);
+    flip_once(32);
+    flip_once(33);
+    CHECK(hx_blank_calls == calls + 4 && hx_tof_calls == 4);
+    finish();
+}
+
+/* A 640 x 480 public screen on an output of 16667 us frames, 16000 us of them
+ * picture: 33.3 us per row. The window's 32 rows start at row 11 (366 us) and
+ * a copy takes 3 ms, longer than the beam takes over them: once the output's
+ * timing is learnt and a copy of the window's size timed, each copy starts
+ * 500 us behind the beam at row 11 (866 us), or at once when the beam is far
+ * enough past it, and early enough that the beam does not come back to its
+ * last row before it (14599 us). The flip completes when the refresh that
+ * shows the frame reaches the window (366 us into the next frame), so the
+ * next copy cannot overwrite a frame that was never shown. */
+static void test_a_vsync_window_copy_starts_behind_the_beam(void)
+{
+    struct comp c;
+    uint64_t blit;
+    uint32_t phase;
+    unsigned long calls;
+
+    setup("display_window_beam");
+    hx_enable_zz9000_window_blit();
+    hx_pub_rgb = RGBFB_B8G8R8A8;
+    hx_blank_rc = AAR_OK;
+    hx_beam_frame = 16667;
+    hx_beam_picture = 16000;
+    hx_blit_us = 3000;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
+          c.result == AAR_OK);
+    fill_surface(&c, 4);
+    /* the first copy is not timed yet: at the blank */
+    flip_once(21);
+    CHECK(hx_blit_at % 16667u >= 16000u && hx_tof_calls == 0);
+    /* the second learns the timing over one blank, then starts at 866 us,
+     * and its flip completes 16167 us later, when the next refresh is at row 11 */
+    flip_once(22);
+    phase = (uint32_t)(hx_blit_at % 16667u);
+    CHECK(phase >= 866u && phase < 900u);
+    CHECK(canvas_px4(4 + 10, 11 + 5) == 0x0A050000u);
+    CHECK(hx_now - hx_blit_at >= 16167u && hx_now - hx_blit_at < 16667u);
+    /* the third comes about 1 ms into that refresh, between 866 and 14599 us
+     * less the loop's 1 ms: it starts at most one refresh after the second,
+     * with one look at the blank and no second learning */
+    calls = hx_blank_calls;
+    blit = hx_blit_at;
+    flip_once(23);
+    CHECK(hx_blank_calls == calls + 1);
+    CHECK(hx_blit_at - blit >= 16667u && hx_blit_at - blit < 2u * 16667u);
+    phase = (uint32_t)(hx_blit_at % 16667u);
+    CHECK(phase >= 866u && phase <= 14599u);
+    /* a frame drawn after 14599 us waits for the next frame */
+    hx_now += 16667u - (uint32_t)(hx_now % 16667u) + 15000u;
+    flip_once(24);
+    phase = (uint32_t)(hx_blit_at % 16667u);
+    CHECK(phase >= 866u && phase < 900u && hx_tof_calls == 0);
+    /* a narrower window: the copies timed were of another size, so this one
+     * waits for the blank and is timed itself; the next is placed again */
+    S->gfx.win->Width = (WORD)(S->gfx.win->Width - 10);
+    flip_once(25);
+    CHECK(hx_blit_at % 16667u >= 16000u);
+    flip_once(26);
+    phase = (uint32_t)(hx_blit_at % 16667u);
+    CHECK(phase >= 866u && phase <= 14599u);
+    /* and a lower one */
+    S->gfx.win->Height = (WORD)(S->gfx.win->Height - 10);
+    flip_once(27);
+    CHECK(hx_blit_at % 16667u >= 16000u);
+    finish();
+}
+
+/* An output of 20000 us frames with a 4000 us blank. The window's 200 rows
+ * start at row 15 (500 us) and take the beam 6667 us; a copy takes 17 ms, so
+ * it may start only between 1000 and 9667 us into a frame. The blank answers 0
+ * wherever in the blank the beam is: a present that looks during the blank
+ * waits for the picture to start and then for 1000 us. Taking the middle of the
+ * blank instead would start at 19000 us, and the beam would come back to the
+ * window's last rows before the copy. */
+static void test_a_vsync_window_copy_does_not_guess_the_phase_in_the_blank(void)
+{
+    struct comp c;
+    uint32_t phase;
+
+    setup("display_window_beam_blank");
+    hx_enable_zz9000_window_blit();
+    hx_pub_rgb = RGBFB_B8G8R8A8;
+    hx_blank_rc = AAR_OK;
+    hx_beam_frame = 20000;
+    hx_beam_picture = 16000;
+    hx_blit_us = 17000;
+    make_serve();
+    hx_canvas_bpp = 4u;
+    CHECK(call(AAR_OP_DISPLAY_OPEN, 20, 64u, 200u, AAR_FMT_BGRA8888,
+               AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC, 0, 0, &c) &&
+          c.result == AAR_OK);
+    S->gfx.win->TopEdge = 4;
+    flip_once(21);
+    flip_once(22);
+    /* the present looks 100 us into the blank */
+    hx_now += 20000u - (uint32_t)(hx_now % 20000u) + 16100u;
+    flip_once(23);
+    phase = (uint32_t)(hx_blit_at % 20000u);
+    CHECK(phase >= 1000u && phase < 1100u);
     finish();
 }
 
@@ -5697,6 +5806,8 @@ static const struct {
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),
     T(test_a_vsync_window_display_draws_at_the_boards_blank),
+    T(test_a_vsync_window_copy_starts_behind_the_beam),
+    T(test_a_vsync_window_copy_does_not_guess_the_phase_in_the_blank),
     T(test_a_window_display_uses_a_non_zz9000_surface_binding),
     T(test_a_window_that_the_public_screen_cannot_show_falls_back_to_a_screen),
     T(test_the_window_surface_is_the_platforms_allocation_in_the_apps_format),
