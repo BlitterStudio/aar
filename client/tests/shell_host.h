@@ -337,6 +337,32 @@ HX_UNUSED static long hx_file_read(struct hx_file *f, void *dst, uint32_t n)
     return (long)n;
 }
 
+/* Buffers a call takes for itself and gives back before it returns. */
+unsigned long hx_bufs_live;
+int hx_fail_buf;                 /* the next buffer allocation fails */
+
+HX_UNUSED static void *hx_buf_alloc(uint32_t bytes)
+{
+    void *p;
+
+    if (hx_fail_buf) {
+        hx_fail_buf = 0;
+        return NULL;
+    }
+    p = malloc(bytes);
+    if (p)
+        hx_bufs_live++;
+    return p;
+}
+
+HX_UNUSED static void hx_buf_free(void *p)
+{
+    if (!hx_bufs_live)
+        HX_FAIL("free of a buffer that is not allocated");
+    hx_bufs_live--;
+    free(p);
+}
+
 HX_UNUSED static void hx_file_close(struct hx_file *f)
 {
     if (!f->open)
@@ -499,6 +525,8 @@ HX_UNUSED static uint32_t hx_wait(uint32_t mask)
 #define X_FILE_SEEK(f, off) (((f)->pos = (uint32_t)(off)), 1)
 #define X_FILE_READ(f, dst, n) hx_file_read((f), (void *)(uintptr_t)(dst), (n))
 #define X_FILE_CLOSE(f) hx_file_close(f)
+#define X_BUF_ALLOC(bytes) hx_buf_alloc(bytes)
+#define X_BUF_FREE(p) hx_buf_free(p)
 #define X_CTRL_C() (hx_ctrl_c != 0)
 #define X_NEXT_TAG(listp) hx_next_tag((struct TagItem **)(listp))
 #define X_TASK_LOOKUP(task, st) hx_task_lookup((task), (st))

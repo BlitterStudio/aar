@@ -131,11 +131,11 @@ static int in_range(const struct image *p, uint64_t off, uint64_t n)
     return off <= p->len && n <= p->len - off;
 }
 
-/* Copies 1 <= n <= WINDOW_BYTES bytes at off into dst, through a window of
- * the file that is read in one call and serves the walks over headers and
- * tables. AAR_OK, AAR_E_INVAL for a range outside the image, AAR_E_IO when the
- * source fails. */
-static int rd(struct image *p, uint64_t off, void *dst, uint32_t n)
+/* Points *at to 1 <= n <= WINDOW_BYTES bytes at off in a window of the file
+ * that is read in one call and serves the walks over headers and tables. The
+ * bytes stay valid until the next call. AAR_OK, AAR_E_INVAL for a range
+ * outside the image, AAR_E_IO when the source fails. */
+static int rd_window(struct image *p, uint64_t off, uint32_t n, const uint8_t **at)
 {
     if (!in_range(p, off, n))
         return refuse(p, "truncated image");
@@ -150,8 +150,19 @@ static int rd(struct image *p, uint64_t off, void *dst, uint32_t n)
         p->win_off = off;
         p->win_len = want;
     }
-    memcpy(dst, p->win + (size_t)(off - p->win_off), n);
+    *at = p->win + (size_t)(off - p->win_off);
     return AAR_OK;
+}
+
+/* The same, copied into dst. */
+static int rd(struct image *p, uint64_t off, void *dst, uint32_t n)
+{
+    const uint8_t *at;
+    int rc = rd_window(p, off, n, &at);
+
+    if (rc == AAR_OK)
+        memcpy(dst, at, n);
+    return rc;
 }
 
 #define TRY(call)                                                        \
@@ -433,13 +444,109 @@ static int vaddr_to_off(const struct image *p, uint64_t vaddr, uint64_t size,
 
 /* ---- Relocations and the dynamic table ------------------------------------------- */
 
+/* The targets from *lo to *hi put a word of n bytes inside relocation table i
+ * (0 DT_REL, 1 DT_RELA) as PT_DYNAMIC names it; 0 when the table is empty. A
+ * runtime applies the tables where they lie, so a relocation of a table word
+ * would change entries it has yet to read. The range comes from the tags and
+ * may be anything: nothing here wraps. */
+static int reloc_table_targets(const struct image *p, uint32_t i, uint32_t n,
+                               uint64_t *lo, uint64_t *hi)
+{
+    uint64_t va = p->out->reloc_vaddr[i], bytes = p->out->reloc_bytes[i];
+
+    if (bytes == 0)
+        return 0;
+    *lo = va >= n ? va - (n - 1u) : 0;
+    *hi = bytes - 1u > ~(uint64_t)0 - va ? ~(uint64_t)0 : va + (bytes - 1u);
+    return 1;
+}
+
+/* The targets a relocation table may have: inside one of `nl` ranges (the
+ * PT_LOAD segments with room for a word) and inside none of `nt` (the
+ * relocation tables), each from lo to hi. */
+struct targets {
+    uint32_t nl, nt;
+    uint64_t lo[MAX_LOADS + 2], hi[MAX_LOADS + 2]; /* the loads, then the tables */
+};
+
+/* The same, in 32 bits for A32, whose targets are 32-bit words: a range that
+ * starts above 2^32 - 1 is left out and one that ends above it is cut. */
+struct targets32 {
+    uint32_t nl, nt;
+    uint32_t lo[MAX_LOADS + 2], hi[MAX_LOADS + 2];
+};
+
+/* Judges `take` bytes of A32 entries at b. A table can hold a million
+ * entries and the probe runs on a 68000-class CPU, so this walk keeps to
+ * 32-bit arithmetic. *hit is the load range of the last target, tried first. */
+static int walk_a32(struct image *p, const uint8_t *b, uint32_t take, uint32_t ent,
+                    const struct targets32 *t, uint32_t *hit)
+{
+    const uint8_t *end = b + take;
+    uint32_t i, h = *hit;
+
+    for (; b < end; b += ent) {
+        uint32_t r = le32(b);
+
+        if (le32(b + 4) != R_ARM_RELATIVE) /* the type, and symbol 0 */
+            return refuse(p, "a relocation is not RELATIVE with symbol 0");
+        if (r & 3u)
+            return refuse(p, "a relocation target is not aligned");
+        if (h >= t->nl || r < t->lo[h] || r > t->hi[h]) {
+            for (h = 0; h < t->nl; h++)
+                if (r >= t->lo[h] && r <= t->hi[h])
+                    break;
+            if (h == t->nl)
+                return refuse(p, "a relocation target is outside every PT_LOAD");
+        }
+        for (i = t->nl; i < t->nl + t->nt; i++)
+            if (r >= t->lo[i] && r <= t->hi[i])
+                return refuse(p, "a relocation target is inside a relocation table");
+    }
+    *hit = h;
+    return AAR_OK;
+}
+
+/* The same for A64 entries. */
+static int walk_a64(struct image *p, const uint8_t *b, uint32_t take,
+                    const struct targets *t, uint32_t *hit)
+{
+    const uint8_t *end = b + take;
+    uint32_t i, h = *hit;
+
+    for (; b < end; b += 24u) {
+        uint64_t r = le64(b);
+
+        /* r_info is 64 bits: the type is the low word, the symbol the high. */
+        if (le32(b + 8) != R_AARCH64_RELATIVE || le32(b + 12) != 0)
+            return refuse(p, "a relocation is not RELATIVE with symbol 0");
+        if (r & 7u)
+            return refuse(p, "a relocation target is not aligned");
+        if (h >= t->nl || r < t->lo[h] || r > t->hi[h]) {
+            for (h = 0; h < t->nl; h++)
+                if (r >= t->lo[h] && r <= t->hi[h])
+                    break;
+            if (h == t->nl)
+                return refuse(p, "a relocation target is outside every PT_LOAD");
+        }
+        for (i = t->nl; i < t->nl + t->nt; i++)
+            if (r >= t->lo[i] && r <= t->hi[i])
+                return refuse(p, "a relocation target is inside a relocation table");
+    }
+    *hit = h;
+    return AAR_OK;
+}
+
 /* `rela` is non-zero for a RELA table. Every entry must be RELATIVE with
- * symbol 0, aligned, and target a PT_LOAD. Stores the entry count in *count. */
+ * symbol 0, aligned, target a PT_LOAD and no relocation table. Stores the
+ * entry count in *count. */
 static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int rela,
                              uint64_t *count)
 {
-    uint32_t ent, align;
+    uint32_t ent, align, block, i, k, hit = 0;
     uint64_t pos, n = 0;
+    struct targets t;
+    struct targets32 t32;
 
     if (p->a64 && !rela)
         return refuse(p, "A64 images use RELA tables only");
@@ -451,39 +558,43 @@ static int check_reloc_table(struct image *p, uint64_t off, uint64_t size, int r
         return refuse(p, "a relocation table is larger than the image");
     if (!multiple_of(size, ent))
         return refuse(p, "relocation table size is not a multiple of the entry size");
-    for (pos = 0; pos < size; pos += ent, n++) {
-        uint8_t b[24];
-        uint64_t r_offset;
-        uint32_t r_type, r_sym, r_info, i;
-        int in_load = 0;
+    /* Each end is below 2^64 (check_segments). */
+    t.nl = t.nt = 0;
+    for (i = 0; i < p->out->nloads; i++) {
+        const struct aar_image_load *l = &p->out->load[i];
 
-        TRY(rd(p, off + pos, b, ent));
-        if (p->a64) {
-            /* r_info is 64 bits: the type is the low word, the symbol the high. */
-            r_offset = le64(b);
-            r_type = le32(b + 8);
-            r_sym = le32(b + 12);
-        } else {
-            r_offset = le32(b);
-            r_info = le32(b + 4);
-            r_type = r_info & 0xFFu;
-            r_sym = r_info >> 8;
+        if (l->memsz >= align) {
+            t.lo[t.nl] = l->vaddr;
+            t.hi[t.nl] = l->vaddr + (l->memsz - align);
+            t.nl++;
         }
-        if (r_type != (p->a64 ? R_AARCH64_RELATIVE : R_ARM_RELATIVE) || r_sym != 0)
-            return refuse(p, "a relocation is not RELATIVE with symbol 0");
-        if (r_offset & (align - 1u))
-            return refuse(p, "a relocation target is not aligned");
-        for (i = 0; i < p->out->nloads; i++) {
-            const struct aar_image_load *l = &p->out->load[i];
+    }
+    for (i = 0; i < 2; i++)
+        t.nt += (uint32_t)reloc_table_targets(p, i, align, &t.lo[t.nl + t.nt],
+                                              &t.hi[t.nl + t.nt]);
+    t32.nl = t32.nt = 0;
+    for (i = 0; i < t.nl + t.nt; i++) {
+        if (t.lo[i] > 0xFFFFFFFFu)
+            continue;
+        k = t32.nl + t32.nt;
+        t32.lo[k] = (uint32_t)t.lo[i];
+        t32.hi[k] = t.hi[i] > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)t.hi[i];
+        if (i < t.nl)
+            t32.nl++;
+        else
+            t32.nt++;
+    }
+    /* The entries are judged where they lie in the read window, a window's
+     * worth at a time. */
+    block = WINDOW_BYTES - WINDOW_BYTES % ent;
+    for (pos = 0; pos < size;) {
+        const uint8_t *b;
+        uint32_t take = size - pos < block ? (uint32_t)(size - pos) : block;
 
-            if (l->vaddr <= r_offset && r_offset - l->vaddr <= l->memsz &&
-                l->memsz - (r_offset - l->vaddr) >= align) {
-                in_load = 1;
-                break;
-            }
-        }
-        if (!in_load)
-            return refuse(p, "a relocation target is outside every PT_LOAD");
+        TRY(rd_window(p, off + pos, take, &b));
+        TRY(p->a64 ? walk_a64(p, b, take, &t, &hit) : walk_a32(p, b, take, ent, &t32, &hit));
+        pos += take;
+        n += take / ent;
     }
     *count = n;
     return AAR_OK;
@@ -582,6 +693,15 @@ static int check_dynamic(struct image *p)
     if (found != 1)
         return refuse(p, "need exactly one PT_DYNAMIC segment");
     TRY(read_dynamic(p, dyn.off, dyn.filesz, &t));
+    /* Both ranges are known before either table is walked. */
+    if (t.has_rel && t.has_relsz) {
+        p->out->reloc_vaddr[0] = t.rel;
+        p->out->reloc_bytes[0] = t.relsz;
+    }
+    if (t.has_rela && t.has_relasz) {
+        p->out->reloc_vaddr[1] = t.rela;
+        p->out->reloc_bytes[1] = t.relasz;
+    }
     if (t.has_rel || t.has_relsz || t.has_relent) {
         if (p->a64)
             return refuse(p, "A64 images use DT_RELA, not DT_REL");

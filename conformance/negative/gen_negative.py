@@ -260,6 +260,10 @@ def corpus(p):
     add("reloc-memsz-end", img(p, reloc_target=48), ["C-ELF.23"], REFUSE)
     add("reloc-straddle", img(p, load1_memsz=52 if a64 else 50, reloc_target=48),
         ["C-ELF.23"], REFUSE)
+    # Nor is it a word of a relocation table that PT_DYNAMIC names: a runtime that
+    # applies the table where it lies would change entries it has not read yet.
+    add("reloc-in-table", img(p, reloc_count=2, reloc_in_table=24 if a64 else 8),
+        ["C-ELF.23"], REFUSE)
     add("ok-reloc-bss", reloc_img(p, reloc_kind="rela", reloc_target=32), ["C-ELF.23"],
         "OK", "ok")
 

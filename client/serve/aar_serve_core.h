@@ -915,6 +915,15 @@ struct aar_serve_host {
     uint32_t wr_unit;
     uint32_t wr_type;
     int wr_active;
+    /* TIME_UNIX's offset from locale.library, read again when the clock is in
+     * another second: a change of the locale prefs is seen within a second,
+     * and a burst of calls opens the locale once. LOCALE_INFO refreshes it. */
+    struct {
+        int valid;
+        int known;
+        int32_t gmt_west_min;
+        uint32_t second;    /* the local clock in seconds when it was read */
+    } tz;
 };
 
 void aar_serve_host_init(struct aar_serve_host *h, const struct aar_serve_host_ops *ops,

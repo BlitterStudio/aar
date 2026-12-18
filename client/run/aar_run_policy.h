@@ -205,6 +205,33 @@ static inline int aar_run_net_arg(const char *arg)
     return rest && !*rest;
 }
 
+/* The bare ABS switch of a Shell start, matched without regard to case: the
+ * ABS ToolType, app paths may name a volume or an assign. */
+static inline int aar_run_abs_arg(const char *arg)
+{
+    const char *rest = aar_run_key_value(arg, "ABS");
+
+    return rest && !*rest;
+}
+
+/* ROOT=<dir> of a Shell start, the ROOT ToolType: the directory of the app's
+ * relative paths, copied into root (cap bytes). An empty value keeps the
+ * default, the current directory. A value of cap characters or more is
+ * AAR_RUN_ARG_BAD and leaves root as it was. */
+static inline int aar_run_root_arg(const char *arg, char *root, size_t cap)
+{
+    const char *value = aar_run_key_value(arg, "ROOT=");
+    size_t n;
+
+    if (!value)
+        return AAR_RUN_ARG_OTHER;
+    n = strlen(value);
+    if (n >= cap)
+        return AAR_RUN_ARG_BAD;
+    memcpy(root, value, n + 1);
+    return AAR_RUN_ARG_TAKEN;
+}
+
 /* WEIGHT is the app's CPU share. It goes to the library as AAR_TAG_WEIGHT
  * before the load; the platform keeps it for the claim. The tag takes 1 up
  * to AARInfo.weight_max; a launch without WEIGHT leaves it out, which the

@@ -505,7 +505,9 @@ counts minutes west of GMT, so
 - UTC is the `DateStamp` as Unix seconds (it counts from 1978-01-01, 2922 days
   after 1970-01-01) plus the minutes west times 60.
 - `TIME_UNIX` answers Unix microseconds (the ticks are fiftieths of a second)
-  and `AAR_LOCALEF_OFFSET_KNOWN` when `locale.library` gave the offset.
+  and `AAR_LOCALEF_OFFSET_KNOWN` when `locale.library` gave the offset. It
+  reads the offset once in a second of the clock, so a change of the locale
+  prefs shows within a second, or at once after a `LOCALE_INFO`.
 - `FILE_STAT` mtime and `FILE_SET_DATE` use the same conversion, so a date that
   was set reads back the same. An unset stamp is mtime 0. A time before 1978-01-01
   on the user's clock, or after 2106, is `AAR_E_INVAL` for `FILE_SET_DATE`.

@@ -587,8 +587,14 @@ mutant("tags-applied-as-walked", "tag_list", SHELL,
 mutant("bad-tag-before-bad-handle", "owner_stale", SHELL,
        ("    rc = aar_core_check(&g_base->core, h);\n    if (rc != AAR_OK)\n        return rc;\n    aar_core_tags_init(&t);", "    aar_core_tags_init(&t);"))
 mutant("probe-file-left-open", "probe", SHELL,
-       ("    rc = aar_probe_source(file_read, &r, (uint32_t)size, info, NULL);\n    X_FILE_CLOSE(r.file);",
-        "    rc = aar_probe_source(file_read, &r, (uint32_t)size, info, NULL);"))
+       ("        X_BUF_FREE(cache);\n    X_FILE_CLOSE(r.file);",
+        "        X_BUF_FREE(cache);"))
+mutant("probe-cache-kept", "probe", SHELL,
+       ("    if (cache)\n        X_BUF_FREE(cache);\n", ""))
+mutant("probe-without-cache", "probe", SHELL,
+       ("    rc = aar_probe_source(file_read, &r, (uint32_t)size, cache,\n"
+        "                          cache ? AAR_PROBE_CACHE_BYTES : 0u, info, NULL);",
+        "    rc = aar_probe_source(file_read, &r, (uint32_t)size, NULL, 0u, info, NULL);"))
 mutant("ext-without-platform", "ext", SHELL,
        ("    if (ensure_dispatcher(g_base) != AAR_OK)\n        return (APTR)0;\n", ""))
 mutant("tombstone-kept-after-last-close", "rename", SHELL,
@@ -677,7 +683,11 @@ mutant("protection-bits-unchecked", "protect", SC,
 mutant("stat-protection-unmasked", "serve_core", SC,
        ("done->out[AAR_R_STAT_PROTECT] = info.protect & 0xffu;", "done->out[AAR_R_STAT_PROTECT] = info.protect;"))
 mutant("time-offset-has-the-wrong-sign", "time_unix", SC,
-       ("        utc += (int64_t)(loc.gmt_west_min * 60);", "        utc -= (int64_t)(loc.gmt_west_min * 60);"))
+       ("        utc += (int64_t)(h->tz.gmt_west_min * 60);", "        utc -= (int64_t)(h->tz.gmt_west_min * 60);"))
+mutant("time-locale-never-read-again", "serve_core", SC,
+       ("    if (!h->tz.valid || h->tz.second != local) {", "    if (!h->tz.valid) {"))
+mutant("locale-info-leaves-the-time-offset", "serve_core", SC,
+       ("    h->tz.known = known;\n    h->tz.gmt_west_min = known ? loc.gmt_west_min : 0;\n", ""))
 mutant("locale-offset-not-negated", "locale_info", SC,
        ("(uint32_t)(-(int64_t)loc.gmt_west_min));", "(uint32_t)loc.gmt_west_min);"))
 mutant("env-nul-without-room", "env_get", SC,
@@ -934,8 +944,10 @@ mutant("log-hook-ignored", "hooks", SL,
 mutant("hook-table-size-unchecked", "hooks_size", "client/serve/aar_serve_priv.h",
        ("     (s)->cfg.hooks->size >= offsetof(aar_serve_hooks, field) +               \\\n                             sizeof((s)->cfg.hooks->field) &&                 \\\n", ""))
 mutant("dos-wait-leaves-the-heartbeat-unarmed", "heartbeat_after_locate", "client/serve/aar_serve_dos.c",
-       ("    if (!s->closing && !s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n    if (check_live && !claim_live(s)) {", "    if (check_live && !claim_live(s)) {"),
-       loop_case="test_the_heartbeat_runs_after_a_call_made_outside_the_loop")
+       ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n", ""),
+       loop_case="test_the_heartbeat_is_armed_after_an_abandoned_locate")
+mutant("pending-timer-never-shortened", "timer_shorten", SL,
+       ("        if (s->tm.armed_us <= us)\n            return;\n", "        return;\n"))
 mutant("destroy-lets-a-dos-wait-arm-the-timer", "heartbeat_after_locate", SL,
        ("    s->closing = 1; /* the DOS waits below must not arm the timer again */\n", ""),
        loop_case="test_the_heartbeat_runs_after_a_call_made_outside_the_loop")
@@ -976,7 +988,16 @@ mutant("drawer-icon-path-keeps-the-slash", "run_policy", "client/run/aar_run_pol
        ("    while (n > 0 && dir[n - 1] == '/')\n        n--;\n    if (n == 0 || n + 1 > cap)",
         "    if (n == 0 || n + 1 > cap)"))
 mutant("dos-wait-in-a-step-arms-the-timer", "timer_ops", "client/serve/aar_serve_dos.c",
-       ("    if (!s->closing && !s->in_step)", "    if (!s->closing)"))
+       ("    else if (!s->in_step)\n        timer_arm_for(s, timed_wake_us(s));\n",
+        "    else\n        timer_arm_for(s, 1u);\n"))
+mutant("dos-wait-takes-the-heartbeat-back", "timer_ops", "client/serve/aar_serve_dos.c",
+       ("    own_tick = !s->tm.pending;\n    timer_arm(s);",
+        "    timer_reap(s);\n    own_tick = !s->tm.pending;\n    timer_arm(s);"))
+mutant("kept-heartbeat-checks-the-claim", "timer_claim_check", "client/serve/aar_serve_dos.c",
+       ("            if (own_tick && aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {",
+        "            if (aar_serve_packet_abandoned(0, claim_check(s)) && check_live) {"))
+mutant("own-tick-never-checks-the-claim", "timer_claim_check", "client/serve/aar_serve_dos.c",
+       ("            own_tick = 1;\n        }", "        }"))
 mutant("ahi-dry-not-counted", "ahi_gaps", "client/serve/aar_serve_ahi.c",
        ("            s->ahi.gaps++;", "            ;"))
 mutant("ahi-end-of-a-sound-counted-as-dry", "ahi_audio", "client/serve/aar_serve_ahi.c",

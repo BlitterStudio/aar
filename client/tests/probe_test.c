@@ -10,7 +10,8 @@
  * the Python tool. The test checks that the C probe
  *   - decides the same on every image, from memory and through a read
  *     callback that hands out at most the bytes asked for and never reads
- *     outside the image,
+ *     outside the image, without a cache and with caches of several sizes,
+ *     whose reads are at most half the cache and few,
  *   - returns the same fields for an accepted image from both sources,
  *   - refuses every prefix of an accepted image that cuts into what the rules
  *     read, and accepts the prefix without the section headers,
@@ -61,16 +62,27 @@ static uint32_t get_u32(const uint8_t *p)
 struct reader {
     const uint8_t *data;
     uint32_t len;
+    uint32_t max;       /* the largest read the probe may ask for */
     unsigned long calls;
     int bad_use;
 };
+
+static void reader_init(struct reader *r, const uint8_t *data, uint32_t len,
+                        uint32_t max)
+{
+    r->data = data;
+    r->len = len;
+    r->max = max;
+    r->calls = 0;
+    r->bad_use = 0;
+}
 
 static int checked_read(void *user, uint32_t offset, void *dst, uint32_t count)
 {
     struct reader *r = (struct reader *)user;
 
     r->calls++;
-    if (count == 0 || count > 512 || offset > r->len || count > r->len - offset) {
+    if (count == 0 || count > r->max || offset > r->len || count > r->len - offset) {
         r->bad_use = 1;
         return AAR_E_IO;
     }
@@ -115,12 +127,18 @@ static void check_fields(const struct image *img, const AARImageInfo *info)
     CHECK(info->reserved[0] == 0 && info->reserved[1] == 0);
 }
 
+/* Cache sizes for the cached runs: the smallest, one whose half is no
+ * multiple of any entry size, and the library's. */
+static const uint32_t cache_sizes[] = { AAR_PROBE_CACHE_MIN, 3000u, 0x20000u };
+static uint8_t cache_mem[0x20000u];
+
 static void run_image(const struct image *img)
 {
     AARImageInfo mem, cb, before;
     struct reader rd;
     const char *why = "unset";
     int rc_mem, rc_cb;
+    unsigned k;
 
     fill_pattern(&mem);
     before = mem;
@@ -138,12 +156,9 @@ static void run_image(const struct image *img)
                img->expect_rc);
 
     /* Through the callback: same decision, same fields, sane reads. */
-    rd.data = img->data;
-    rd.len = img->len;
-    rd.calls = 0;
-    rd.bad_use = 0;
+    reader_init(&rd, img->data, img->len, 512u);
     fill_pattern(&cb);
-    rc_cb = aar_probe_source(checked_read, &rd, img->len, &cb, NULL);
+    rc_cb = aar_probe_source(checked_read, &rd, img->len, NULL, 0u, &cb, NULL);
     CHECK(rc_cb == img->expect_rc);
     if (rc_cb != img->expect_rc)
         printf("  case: %s (reader probe %d, want %d)\n", img->name, rc_cb,
@@ -153,6 +168,30 @@ static void run_image(const struct image *img)
     /* The reader is only asked for what the image has, and sequentially
      * cached: a full probe of an image reads far less than a call per byte. */
     CHECK(rd.calls <= img->len + 1);
+    /* A cache too small to use reads as without one. */
+    reader_init(&rd, img->data, img->len, 512u);
+    fill_pattern(&cb);
+    CHECK(aar_probe_source(checked_read, &rd, img->len, cache_mem,
+                           AAR_PROBE_CACHE_MIN - 1u, &cb, NULL) == img->expect_rc);
+    CHECK(!rd.bad_use);
+    /* With a cache: the same answer, reads of at most half of it, and about
+     * one read per half of the file: the head once, then each piece. */
+    for (k = 0; k < sizeof(cache_sizes) / sizeof(cache_sizes[0]); k++) {
+        uint32_t half = cache_sizes[k] / 2u;
+
+        memset(cache_mem, 0x5A, sizeof(cache_mem));
+        reader_init(&rd, img->data, img->len, half);
+        fill_pattern(&cb);
+        rc_cb = aar_probe_source(checked_read, &rd, img->len, cache_mem,
+                                 cache_sizes[k], &cb, NULL);
+        CHECK(rc_cb == img->expect_rc);
+        if (rc_cb != img->expect_rc)
+            printf("  case: %s (cache %u probe %d, want %d)\n", img->name,
+                   (unsigned)cache_sizes[k], rc_cb, img->expect_rc);
+        CHECK(!rd.bad_use);
+        CHECK(same_info(&cb, &mem));
+        CHECK(rd.calls <= img->len / half + 8u);
+    }
 }
 
 /* Every prefix shorter than what the runtime rules read is refused. The bytes
@@ -174,11 +213,12 @@ static void run_truncations(const struct image *img)
         CHECK(aar_probe_memory(img->data, n, &info) == want);
         if (want == AAR_OK)
             CHECK(info.image_bytes == n);
-        rd.data = img->data;
-        rd.len = n;
-        rd.calls = 0;
-        rd.bad_use = 0;
-        CHECK(aar_probe_source(checked_read, &rd, n, &info, NULL) == want);
+        reader_init(&rd, img->data, n, 512u);
+        CHECK(aar_probe_source(checked_read, &rd, n, NULL, 0u, &info, NULL) == want);
+        CHECK(!rd.bad_use);
+        reader_init(&rd, img->data, n, AAR_PROBE_CACHE_MIN / 2u);
+        CHECK(aar_probe_source(checked_read, &rd, n, cache_mem, AAR_PROBE_CACHE_MIN,
+                               &info, NULL) == want);
         CHECK(!rd.bad_use);
     }
 }
@@ -218,10 +258,12 @@ static void run_size_rules(const struct image *img)
     CHECK(aar_probe_memory(NULL, 0, &info) == AAR_E_INVAL);
     CHECK(aar_probe_memory(NULL, 10, &info) == AAR_E_INVAL);
     CHECK(aar_probe_memory(img->data, img->len, NULL) == AAR_E_INVAL);
-    CHECK(aar_probe_source(NULL, NULL, 10, &info, NULL) == AAR_E_INVAL);
+    CHECK(aar_probe_source(NULL, NULL, 10, NULL, 0u, &info, NULL) == AAR_E_INVAL);
     /* A reader that fails is an I/O error, not a verdict on the image. */
     fill_pattern(&info);
-    CHECK(aar_probe_source(failing_read, NULL, img->len, &info, NULL) == AAR_E_IO);
+    CHECK(aar_probe_source(failing_read, NULL, img->len, NULL, 0u, &info, NULL) == AAR_E_IO);
+    CHECK(aar_probe_source(failing_read, NULL, img->len, cache_mem, sizeof(cache_mem),
+                           &info, NULL) == AAR_E_IO);
 }
 
 /* ---- The corpus ------------------------------------------------------------------------ */

@@ -1315,6 +1315,56 @@ static void test_cd32_argument_and_tooltype(void)
     assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "CD32") == 0);
 }
 
+/* ROOT=<dir> and ABS of a Shell start fill what the ToolTypes of the same
+ * names fill, so the launch after them is the same. */
+static void test_shell_root_and_abs(void)
+{
+    static const char *const tool[] = {"ROOT", "Work:My Games", "ABS", "", NULL};
+    struct aar_run_tt_chain chain = chain_of(NULL, tool);
+    struct aar_run_settings s;
+    const char *bad = NULL;
+    char root[256];
+    char longest[257];
+    char word[300];
+
+    assert(aar_run_tt_settings(&chain, &s, &bad));
+    memset(root, 'x', sizeof(root));
+    assert(aar_run_root_arg("ROOT=Work:My Games", root, sizeof(root)) == AAR_RUN_ARG_TAKEN);
+    assert(strcmp(root, s.root) == 0);
+    assert(aar_run_abs_arg("ABS") == s.abs_paths);
+    assert(aar_run_abs_arg("abs") && aar_run_abs_arg("Abs"));
+    assert(aar_run_root_arg("root=DH0:", root, sizeof(root)) == AAR_RUN_ARG_TAKEN &&
+           strcmp(root, "DH0:") == 0);
+    /* An empty value keeps the default, as an empty ToolType does. */
+    assert(aar_run_root_arg("ROOT=", root, sizeof(root)) == AAR_RUN_ARG_TAKEN && root[0] == 0);
+    /* The longest value the ToolType takes (255 characters), and one more,
+     * which both refuse. */
+    memset(longest, 'a', sizeof(longest) - 1);
+    longest[sizeof(longest) - 1] = 0;
+    longest[sizeof(longest) - 2] = 0;
+    snprintf(word, sizeof(word), "ROOT=%s", longest);
+    assert(aar_run_root_arg(word, root, sizeof(root)) == AAR_RUN_ARG_TAKEN &&
+           strlen(root) == sizeof(root) - 1);
+    longest[sizeof(longest) - 2] = 'a';
+    snprintf(word, sizeof(word), "ROOT=%s", longest);
+    strcpy(root, "kept");
+    assert(aar_run_root_arg(word, root, sizeof(root)) == AAR_RUN_ARG_BAD &&
+           strcmp(root, "kept") == 0);
+    {
+        const char *tt_long[] = {"ROOT", longest, NULL};
+
+        chain = chain_of(NULL, tt_long);
+        assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "ROOT") == 0);
+    }
+    /* Other words are the app's. */
+    assert(aar_run_root_arg("ROOT", root, sizeof(root)) == AAR_RUN_ARG_OTHER);
+    assert(aar_run_root_arg("ROOTS=x", root, sizeof(root)) == AAR_RUN_ARG_OTHER);
+    assert(aar_run_root_arg("-ROOT=x", root, sizeof(root)) == AAR_RUN_ARG_OTHER);
+    assert(aar_run_root_arg(NULL, root, sizeof(root)) == AAR_RUN_ARG_OTHER);
+    assert(!aar_run_abs_arg("ABS=1") && !aar_run_abs_arg("ABSOLUTE") &&
+           !aar_run_abs_arg("AB") && !aar_run_abs_arg("") && !aar_run_abs_arg(NULL));
+}
+
 static void test_tooltypes_without_a_project_icon(void)
 {
     static const char *const tool[] = {"ABS", "", "MAXMEM", "128", "CD32", "3", "MODE", "", NULL};
@@ -1821,6 +1871,7 @@ int main(void)
     test_claim_loss_does_not_look_like_a_clean_exit();
     test_load_break_consumed_by_packet_returns_warn();
     test_cd32_argument_and_tooltype();
+    test_shell_root_and_abs();
     puts("run_policy_test: ok");
     return 0;
 }

@@ -41,6 +41,7 @@ reloc-outside a32 C-ELF.23 PROFILE|INVAL refuse
 reloc-gap a32 C-ELF.23 PROFILE|INVAL refuse
 reloc-memsz-end a32 C-ELF.23 PROFILE|INVAL refuse
 reloc-straddle a32 C-ELF.23 PROFILE|INVAL refuse
+reloc-in-table a32 C-ELF.23 PROFILE|INVAL refuse
 ok-reloc-bss a32 C-ELF.23 OK ok
 entry-outside a32 C-ELF.24 PROFILE|INVAL refuse
 entry-in-data a32 C-ELF.24 PROFILE|INVAL refuse
@@ -126,6 +127,7 @@ reloc-outside a64 C-ELF.23 PROFILE|INVAL refuse
 reloc-gap a64 C-ELF.23 PROFILE|INVAL refuse
 reloc-memsz-end a64 C-ELF.23 PROFILE|INVAL refuse
 reloc-straddle a64 C-ELF.23 PROFILE|INVAL refuse
+reloc-in-table a64 C-ELF.23 PROFILE|INVAL refuse
 ok-reloc-bss a64 C-ELF.23 OK ok
 entry-outside a64 C-ELF.24 PROFILE|INVAL refuse
 entry-in-data a64 C-ELF.24 PROFILE|INVAL refuse

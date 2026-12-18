@@ -2725,6 +2725,26 @@ static void test_the_heartbeat_runs_after_a_call_made_outside_the_loop(void)
     finish();
 }
 
+/* The claim is revoked while a locate outside the loop waits for its packet:
+ * the heartbeat that finds it is not armed again in that wait, and with a
+ * missing name there is no lock to release, so this wait is the last one. The
+ * loop's timer must be armed after it, or the loop sleeps until some other
+ * signal comes. */
+static void test_the_heartbeat_is_armed_after_an_abandoned_locate(void)
+{
+    char full[128];
+
+    setup("heartbeat_after_locate");
+    data_dir();
+    make_serve();
+    hx_vol_delay_us = 5000; /* the heartbeat comes during the wait */
+    hx_sched(500, revoke_notice_cb, NULL);
+    CHECK(aar_serve_locate(S, root_lock, "missing.txt", full, sizeof(full)) == AAR_E_NOENT);
+    CHECK(S->tm.pending);
+    CHECK(ticks(5) == AAR_SERVE_LOST);
+    finish();
+}
+
 /* The runtime drops a log record when the SQ is full and counts it in the
  * control block; the launcher's own console queue counts separately. The
  * result reports both, and keeps the runtime's count once the claim is gone. */
@@ -2817,9 +2837,9 @@ static void test_ahi_that_runs_dry_is_counted_and_buffered_again(void)
     finish();
 }
 
-/* A request that needs several DOS packets: the timer is armed once per packet
- * by the wait itself and aborted once; the end-of-wait arm is only for calls
- * made outside the loop (aar_serve_locate). */
+/* A request that needs several DOS packets: the heartbeat that is already
+ * armed serves every packet's wait, and none of them takes it back (an abort
+ * and a new request per packet cost more than a RAM: packet on the A4000). */
 static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
 {
     struct comp c;
@@ -2841,7 +2861,47 @@ static void test_a_multi_packet_read_costs_one_timer_abort_per_packet(void)
     CHECK(c.result == AAR_OK && c.out[AAR_R_FILE_COUNT] == sizeof(big));
     CHECK(hx_packets_by[5] - packets == 3u);
     printf("  timer aborts for 3 packets: %lu\n", hx_timer_aborts - before);
-    CHECK(hx_timer_aborts - before <= 3);
+    CHECK(hx_timer_aborts - before == 0);
+    finish();
+}
+
+/* A heartbeat armed before a DOS packet comes at any point of its wait (in a
+ * step, every poll_us of the step's work): it does not read the claim's status,
+ * a library call that costs about as much as the packet on the A4000. A tick
+ * the wait armed itself does, so a long wait still sees a lost claim. */
+static void test_a_kept_heartbeat_does_not_check_the_claim_in_a_short_packet(void)
+{
+    struct comp c;
+    unsigned long before, quiet, ticked, slow;
+
+    setup("timer_claim_check");
+    data_dir();
+    make_serve(); /* the heartbeat comes in poll_us, 1 ms */
+    put_str(0x100, "hello.txt");
+    /* a stat whose packets end before the heartbeat */
+    hx_vol_delay_us = 100;
+    CHECK(post(AAR_OP_FILE_STAT, 1, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    quiet = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK && S->tm.pending);
+    /* the same with the heartbeat coming in its first packet */
+    hx_run_for(950u - hx_now);
+    hx_vol_delay_us = 200;
+    CHECK(post(AAR_OP_FILE_STAT, 2, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    ticked = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK && hx_now > 1000u);
+    CHECK(ticked == quiet);
+    /* packets of several ticks each: the wait's own ticks check */
+    hx_vol_delay_us = 2500;
+    CHECK(post(AAR_OP_FILE_STAT, 3, 0, 0, 0, 0, 0x100, 10) == AAR_OK);
+    before = hx_status_reads;
+    CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    slow = hx_status_reads - before;
+    CHECK(next_comp(&c) && c.result == AAR_OK);
+    CHECK(slow > quiet);
     finish();
 }
 
@@ -3324,6 +3384,45 @@ static void test_a_completion_backlog_is_flushed_without_a_heartbeat(void)
     }
     CHECK(got == sent && got_read == 1);
     CHECK(t99 - t < 100000u); /* the held completion, not the rest of the requests */
+    finish();
+}
+
+/* The 250 ms watchdog is pending when a completion finds the CQ full: the 1 ms
+ * wake the backlog needs replaces it, or the completion waits for the
+ * watchdog. */
+static void test_a_backlog_shortens_the_pending_watchdog(void)
+{
+    struct comp c;
+    unsigned sent = 0, got = 0, guard;
+    uint64_t t;
+
+    setup("timer_shorten");
+    cfg.poll_us = 0;
+    make_serve();
+    CHECK(S->tm.pending);
+    t = hx_now;
+    /* passes the app's signal would start: no time goes by */
+    for (guard = 0; guard < 50 && !S->reply_n; guard++) {
+        while (post(AAR_OP_TIME_UNIX, 100 + sent, 0, 0, 0, 0, 0, 0) == AAR_OK)
+            sent++;
+        CHECK(aar_serve_step(S, 0) == AAR_SERVE_CONTINUE);
+    }
+    CHECK(S->reply_n > 0 && hx_now == t);
+    while (next_comp(&c))
+        got++;
+    t = hx_now;
+    hx_run_for(2000);
+    CHECK((hx_sig & (1UL << S->tm.port->mp_SigBit)) != 0);
+    tick();
+    CHECK(hx_now == t + 2000u && next_comp(&c));
+    got++;
+    for (guard = 0; guard < 400 && got < sent; guard++) {
+        while (next_comp(&c))
+            got++;
+        if (got < sent)
+            tick();
+    }
+    CHECK(got == sent);
     finish();
 }
 
@@ -5527,11 +5626,13 @@ static const struct {
     T(test_a_tall_screen_that_opens_too_short_is_not_used),
     T(test_a_completion_of_a_held_request_waits_for_a_full_cq),
     T(test_the_heartbeat_runs_after_a_call_made_outside_the_loop),
+    T(test_the_heartbeat_is_armed_after_an_abandoned_locate),
     T(test_aborting_the_timer_clears_its_signal),
     T(test_the_result_counts_the_logs_the_runtime_dropped),
     T(test_workbench_project_uses_dostrue_from_name_from_lock),
     T(test_ahi_that_runs_dry_is_counted_and_buffered_again),
     T(test_a_multi_packet_read_costs_one_timer_abort_per_packet),
+    T(test_a_kept_heartbeat_does_not_check_the_claim_in_a_short_packet),
     T(test_a_sixty_ms_loop_stall_does_not_starve_ahi),
     T(test_a_real_time_ring_gets_whole_requests_and_no_gap),
     T(test_a_replacement_display_is_recorded_and_completable),
@@ -5544,6 +5645,7 @@ static const struct {
     T(test_a_revoked_claim_is_noticed_without_a_heartbeat),
     T(test_a_nil_write_is_delivered_without_a_heartbeat),
     T(test_a_completion_backlog_is_flushed_without_a_heartbeat),
+    T(test_a_backlog_shortens_the_pending_watchdog),
     T(test_the_timer_is_in_the_mask_without_a_heartbeat),
     T(test_a_replacement_display_that_pans),
     T(test_a_replacement_console_without_an_error_hook),

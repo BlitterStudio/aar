@@ -92,11 +92,11 @@ The runtime MUST refuse an image unless all of these hold. The code is `AAR_E_IN
    | Type | `R_ARM_RELATIVE` (23) | `R_AARCH64_RELATIVE` (1027) |
    | Target alignment | 4 | 8 |
 
-   `DT_RELR` and every other type are refused in v1. The target of every relocation (`r_offset`) lies inside the memory of a `PT_LOAD` segment (from `p_vaddr` up to `p_vaddr + p_memsz`), with room for the target word.
+   `DT_RELR` and every other type are refused in v1. The target of every relocation (`r_offset`) lies inside the memory of a `PT_LOAD` segment (from `p_vaddr` up to `p_vaddr + p_memsz`), with room for the target word. No byte of the target word lies inside a relocation table that the `PT_DYNAMIC` tags name (from `DT_REL` up to `DT_REL + DT_RELSZ`, and from `DT_RELA` up to `DT_RELA + DT_RELASZ`): a runtime may apply the tables where they lie, and a relocation of a table word would change entries it has not read yet. Linkers do not write such a relocation.
 6. The entry point `e_entry` is inside an executable segment. For A32 its low bit is 0.
 7. Exactly one AAR note is present (2.3), in a `PT_NOTE` segment.
 
-Non-normative: stock GNU ld `-pie --no-dynamic-linker` output and the linker script `libaar/a32/aar.ld` (with `.rel.dyn`, `.dynamic`, the note and a `/DISCARD/` of unwind tables) satisfy these rules for A32; `libaar/a64/aar.ld` does the same for A64 with `.rela.dyn`. The portable C loader in [`loader/`](../loader) (MIT) implements these rules and 2.3 for both profiles: `aar_load_plan` checks an image and plans its segments, and `aar_load_place` copies and relocates it. A runtime may use it instead of writing its own; [`docs/porting.md`](../docs/porting.md) describes how.
+Non-normative: stock GNU ld `-pie --no-dynamic-linker` output and the linker script `libaar/a32/aar.ld` (with `.rel.dyn`, `.dynamic`, the note and a `/DISCARD/` of unwind tables) satisfy these rules for A32; `libaar/a64/aar.ld` does the same for A64 with `.rela.dyn`. The SDK scripts put the note and `.dynamic` first in the executable segment, right after the program headers, so a probe (9.2) finds them in the first block of the file, and the relocation tables at the end of that segment; the rules allow these anywhere in a `PT_LOAD`. The portable C loader in [`loader/`](../loader) (MIT) implements these rules and 2.3 for both profiles: `aar_load_plan` checks an image and plans its segments, and `aar_load_place` copies and relocates it. A runtime may use it instead of writing its own; [`docs/porting.md`](../docs/porting.md) describes how.
 
 ### 2.3 The AAR note
 

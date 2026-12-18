@@ -1732,31 +1732,35 @@ void aar_serve_host_close(struct aar_serve_host *h)
  * by the user's offset, and the flag says so. */
 static int32_t host_time(struct aar_serve_host *h, struct aar_serve_done *done)
 {
-    struct aar_serve_locale loc;
     uint32_t days = 0;
     uint32_t minutes = 0;
     uint32_t ticks = 0;
-    int known;
     uint32_t local;
     int64_t utc;
     uint64_t us;
 
     if (!h->ops.live(h->ops.ctx))
         return AAR_E_IO;
-    memset(&loc, 0, sizeof(loc));
     h->ops.datestamp(h->ops.ctx, &days, &minutes, &ticks);
-    known = h->ops.locale(h->ops.ctx, &loc);
     /* 32-bit arithmetic: the 68000 family has no 64-bit multiply or divide
      * without a library call, and the clock is a 32-bit count of seconds
      * until 2106. */
     local = days * 86400u + minutes * 60u + ticks / 50u;
+    if (!h->tz.valid || h->tz.second != local) {
+        struct aar_serve_locale loc;
+
+        h->tz.known = h->ops.locale(h->ops.ctx, &loc);
+        h->tz.gmt_west_min = h->tz.known ? loc.gmt_west_min : 0;
+        h->tz.second = local;
+        h->tz.valid = 1;
+    }
     utc = (int64_t)AAR_SERVE_UNIX_DELTA + (int64_t)local;
-    if (known)
-        utc += (int64_t)(loc.gmt_west_min * 60);
+    if (h->tz.known)
+        utc += (int64_t)(h->tz.gmt_west_min * 60);
     us = (uint64_t)(uint32_t)utc * 1000000u + (uint64_t)((ticks % 50u) * 20000u);
     done->out[AAR_R_TIME_UNIX_US_HI] = (uint32_t)(us >> 32);
     done->out[AAR_R_TIME_UNIX_US_LO] = (uint32_t)us;
-    done->out[AAR_R_TIME_UNIX_FLAGS] = known ? AAR_LOCALEF_OFFSET_KNOWN : 0u;
+    done->out[AAR_R_TIME_UNIX_FLAGS] = h->tz.known ? AAR_LOCALEF_OFFSET_KNOWN : 0u;
     return AAR_OK;
 }
 
@@ -1795,6 +1799,9 @@ static int32_t host_locale_info(struct aar_serve_host *h, const struct aar_serve
         return AAR_E_IO;
     memset(&loc, 0, sizeof(loc));
     known = h->ops.locale(h->ops.ctx, &loc);
+    /* TIME_UNIX uses what was just read for the rest of its second. */
+    h->tz.known = known;
+    h->tz.gmt_west_min = known ? loc.gmt_west_min : 0;
     memset(rec, 0, AAR_LOCALE_REC_BYTES);
     aar_serve_put_be32(rec + AAR_LOCALE_REC_UTC_OFFSET_MIN,
                        (uint32_t)(-(int64_t)loc.gmt_west_min));

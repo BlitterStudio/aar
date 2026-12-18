@@ -27,6 +27,23 @@ PHDRS {
 SECTIONS {
 	. = 0;
 
+	/*
+	 * The note and the dynamic table come first, right after the ELF and
+	 * program headers, so a launcher that checks an image before it loads it
+	 * (AARProbeFile) finds them in the first block of the file. The
+	 * relocation tables end the segment, where a packer can cut them off.
+	 */
+	.note.aar : {
+		KEEP(*(.note.aar))
+	} :text :note
+
+	.dynamic : { *(.dynamic) } :text :dyn
+
+	.dynsym : { *(.dynsym) } :text
+	.dynstr : { *(.dynstr) } :text
+	.hash : { *(.hash) } :text
+	.gnu.hash : { *(.gnu.hash) } :text
+
 	.text : {
 		*(.text.aar_start)
 		*(.text .text.*)
@@ -53,11 +70,6 @@ SECTIONS {
 	} :text
 	/* cxx-unwind-end */
 
-	.dynsym : { *(.dynsym) } :text
-	.dynstr : { *(.dynstr) } :text
-	.hash : { *(.hash) } :text
-	.gnu.hash : { *(.gnu.hash) } :text
-
 	/*
 	 * Keep either GNU ld's .rel.dyn or a toolchain's .rela.dyn so
 	 * --gc-sections cannot drop the loader-visible relocation records.
@@ -68,12 +80,6 @@ SECTIONS {
 		KEEP(*(.rela.dyn))
 		KEEP(*(.rela.plt))
 	} :text
-
-	.dynamic : { *(.dynamic) } :text :dyn
-
-	.note.aar : {
-		KEEP(*(.note.aar))
-	} :text :note
 
 	. = ALIGN(4096);
 
