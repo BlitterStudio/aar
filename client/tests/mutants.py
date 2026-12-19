@@ -801,8 +801,9 @@ mutant("palette-sync-loaded-after-the-pan", "serve_core", SC,
        ("        palette_apply(d, &d->pal[d->pal_held]);\n        d->ops.pan(d->ops.ctx, next);",
         "        d->ops.pan(d->ops.ctx, next);\n        palette_apply(d, &d->pal[d->pal_held]);"))
 mutant("palette-sync-loaded-after-present", "serve_core", SC,
-       ("    palette_apply(d, &d->pal[d->pal_held]);\n    if (d->ops.present)\n        d->ops.present(d->ops.ctx);",
-        "    if (d->ops.present)\n        d->ops.present(d->ops.ctx);\n    palette_apply(d, &d->pal[d->pal_held]);"))
+       ("\n    palette_apply(d, &d->pal[d->pal_held]);", ""),
+       ("        d->ops.present(d->ops.ctx);",
+        "        d->ops.present(d->ops.ctx);\n    palette_apply(d, &d->pal[d->pal_held]);"))
 mutant("palette-sync-queued-flip-takes-later-colours", "serve_core", SC,
        ("            d->pal_held ^= 1u;\n", ""))
 mutant("palette-sync-queued-flip-loads-nothing", "serve_core", SC,
