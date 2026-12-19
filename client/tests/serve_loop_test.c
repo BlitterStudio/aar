@@ -4224,6 +4224,13 @@ static void test_a_vsync_window_copy_does_not_guess_the_phase_in_the_blank(void)
     flip_once(23);
     phase = (uint32_t)(hx_blit_at % 20000u);
     CHECK(phase >= 1000u && phase < 1100u);
+    /* Preempt the task for longer than the blank before its first read.
+     * The same 100 us into blank must not trigger the untimed fallback. */
+    hx_now = next_beam_frame() + 11100u;
+    hx_blank_delay_us = 5000u;
+    flip_once(24);
+    phase = (uint32_t)(hx_blit_at % 20000u);
+    CHECK(phase >= 1000u && phase < 1100u);
     finish();
 }
 
