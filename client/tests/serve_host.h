@@ -2678,7 +2678,7 @@ HX_UNUSED static struct {
 HX_UNUSED static uint64_t hx_blit_at;   /* hx_now at the last BltBitMapRastPort */
 /* A modelled output instead of hx_blank_us: frames of hx_beam_frame us start at
  * multiples of it on hx_now, the picture lasts hx_beam_picture us, and each
- * answer takes 2 us. A blit takes hx_blit_us. */
+ * answer takes 2 us. A blit or a direct copy takes hx_blit_us. */
 HX_UNUSED static uint32_t hx_beam_frame, hx_beam_picture, hx_blit_us;
 /* AllocMem answers memory in the arena, which AARSharedToken names: a platform
  * that shares Amiga RAM. The blocks live until FreeMem. */
@@ -3270,6 +3270,7 @@ HX_UNUSED static LONG hx_surface_copy(const void *src, ULONG src_pitch, void *ds
         if (hx_zz9000_copy_fail || hx_pub_fault == HX_PUB_COPY_FAIL)
             return AAR_E_INVAL;
         hx_direct_at = hx_now;
+        hx_now += hx_blit_us;
     } else {
         if (dst != bm->Planes[0])
             HX_FAIL("surface copy outside the staging bitmap");

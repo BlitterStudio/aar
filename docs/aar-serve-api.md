@@ -249,25 +249,24 @@ the board shows the window and the picture tears. When the `surface` table has
 on `timer.device` until the board's output starts its vertical blank, draws the
 frame then, and does not call `WaitTOF`. Any other answer keeps `WaitTOF`.
 
-The visible copy of an accelerated window is timed against the beam from the second
-frame on. Over one blank the loop reads `blank_in` without sleeping and learns
-the output's frame period and how long its picture lasts; it assumes the
-public screen's rows fill the picture. It also times its last eight copies into
-the window. A change of size or a switch between direct and staged copies
-starts that record again and waits for the blank. Each copy then writes
-every row of the window after the beam's pass
-over it and before the next pass: it starts once the beam has passed the
-window's first row, late enough that it does not overtake the beam before the
-last row, and early enough that the beam does not come back to a row it has
-not written yet. A look at `blank_in` during the blank waits for the blank to
-end, so that the phase is exact. The board shows that frame whole at the next
-refresh, and the flip completes when that refresh reaches the window's first
-row, so the next copy cannot replace a frame before it is shown. Starting at
-the blank instead tears a window near the top of the screen, which the beam
-reaches before the copy. If no start meets both ends, the copy starts right
-behind the beam. Answers that never show a blank end leave the display at the
-blank. The first copy, the scaled display and `p96WritePixelArray` start at
-the blank as above.
+For accelerated windows, the loop samples `blank_in` over one blank to learn
+the frame period and picture time. It assumes the public screen's rows fill
+the picture. It times the last eight copies and starts a new record whenever
+the size changes or the path switches between direct and staged copies.
+
+The loop aims to write each row after the beam passes it and before it comes
+back. A direct ZZ9000 copy can spend several milliseconds preparing the
+destination before writing the first pixel. The loop allows for that delay
+from the bitmap pitch and window height, and checks when the last row will
+finish separately. For the first direct copy it estimates the transfer time
+from the number of pixel bytes. The first staged copy starts at the blank.
+
+A flip timed against the beam waits until the next refresh reaches the first
+row before it completes. If no start meets both deadlines, the loop favours
+staying behind the beam. Timing is approximate. A late wakeup or a change
+in copy speed can still cause tearing. If the loop cannot learn when blank
+ends, it keeps using the blank wait. Scaled displays and `p96WritePixelArray`
+also use that wait.
 
 A scaled display on a screen of its own can be drawn by the platform. When
 the `surface` table has `scale_target`, the loop calls it before it answers

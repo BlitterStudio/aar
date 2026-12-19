@@ -3107,7 +3107,7 @@ uint32_t aar_serve_display_vblank_wait_us(const struct aar_serve_display *d,
 
 uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
                                    uint32_t height, uint32_t copy_min,
-                                   uint32_t copy_max, uint32_t guard)
+                                   uint32_t copy_max, uint32_t first_max, uint32_t guard)
 {
     /* Each row must be written after the beam's pass over it and before the
      * next one, a frame later. The copy and the beam both move linearly, so
@@ -3115,11 +3115,12 @@ uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
      * at the first row, and a copy faster than the beam so late that it does
      * not overtake the beam before the last row. */
     uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;
-    /* Latest: the first row before the beam is back there, and a copy slower
-     * than the beam so early that the beam does not come back to the last
-     * row first. */
+    /* The beam returns to the first row after one frame, and the last
+     * row height us later. Preparation delays the first store but is
+     * already included in the measured time to finish. */
+    uint32_t last = copy_max > height ? copy_max - height : 0u;
     int32_t hi = (int32_t)(frame + top) - (int32_t)guard -
-                 (copy_max > height ? (int32_t)(copy_max - height) : 0);
+                 (int32_t)(first_max > last ? first_max : last);
 
     if (frame == 0u)
         return 0u;

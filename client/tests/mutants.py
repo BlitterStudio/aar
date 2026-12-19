@@ -1254,15 +1254,15 @@ mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
        ("    beam = wait_window_start(s, rp, y, w, h, shown);\n    if (!beam)\n        wait_board_blank(s, rp);",
         "    beam = 0;\n    wait_board_blank(s, rp);"))
 mutant("window-copy-timed-by-another-size", "display_window_beam", SG,
-       ("        !s->gfx.copy_n || s->gfx.copy_w != w || s->gfx.copy_h != h)",
-        "        !s->gfx.copy_n)"))
+       ("    if (s->gfx.copy_direct != direct || s->gfx.copy_w != w || s->gfx.copy_h != h) {",
+        "    if (s->gfx.copy_direct != direct) {"))
 mutant("window-copy-guesses-the-phase-in-the-blank", "display_window_beam_blank", SG,
        ("        if (us || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)",
         "        if (1 || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)"),
        ("    if (!us)\n        return 0;\n    if (us > picture + AAR_SERVE_BEAM_GUARD_US) {",
         "    if (us > picture + AAR_SERVE_BEAM_GUARD_US) {"),
-       ("    phase = picture - (us < picture ? (uint32_t)us : picture);",
-        "    phase = us ? picture - (us < picture ? (uint32_t)us : picture)\n               : picture + (frame - picture) / 2u;"))
+       ("    *phase = picture - (us < picture ? (uint32_t)us : picture);",
+        "    *phase = us ? picture - (us < picture ? (uint32_t)us : picture)\n                : picture + (frame - picture) / 2u;"))
 mutant("window-flip-completes-before-it-is-shown", "display_window_beam", SG,
        ("        if (beam && (int32_t)(shown - t1) > 0)\n            sleep_us(s, shown - t1);",
         "        (void)beam;"))
@@ -1272,9 +1272,12 @@ mutant("beam-learnt-every-frame", "display_window_beam", SG,
 mutant("window-copy-overtakes-the-beam", "serve_core", SC,
        ("    uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;",
         "    uint32_t lo = top + guard;"))
+mutant("window-copy-ignores-first-store-delay", "serve_core", SC,
+       ("                 (int32_t)(first_max > last ? first_max : last);",
+        "                 (int32_t)last;"))
 mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
-       ("                 (copy_max > height ? (int32_t)(copy_max - height) : 0);",
-        "                 0;"))
+       ("    uint32_t last = copy_max > height ? copy_max - height : 0u;",
+        "    uint32_t last = 0u;"))
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
