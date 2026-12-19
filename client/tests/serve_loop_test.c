@@ -3823,6 +3823,11 @@ static void obscure_window(void *arg)
     clip->obscured = 1;
 }
 
+static uint64_t next_beam_frame(void)
+{
+    return hx_now + hx_beam_frame - hx_now % hx_beam_frame;
+}
+
 static void test_a_visible_window_copies_to_the_screen_at_its_current_layer_position(void)
 {
     struct comp c;
@@ -3832,13 +3837,16 @@ static void test_a_visible_window_copies_to_the_screen_at_its_current_layer_posi
 
     setup("display_window_direct");
     hx_blank_rc = AAR_OK;
-    hx_blank_us = 7000;
+    hx_beam_frame = 16667;
+    hx_beam_picture = 16000;
     open_layer_window(&c, &layer, &clip, AAR_DISPLAY_VSYNC);
     fill_surface(&c, 4);
     hx_blit_pending = &hx_pub_screen.bm; /* the bitmap is not safe to lock yet */
-    start = hx_now;
+    start = next_beam_frame();
     flip_window(&c, 21, 0);
-    CHECK(hx_blank_calls == 1 && !hx_tof_calls && hx_direct_at >= start + 7000u);
+    /* The first direct copy learns over the blank and fits before row 11. */
+    CHECK(hx_blank_calls > 1 && !hx_tof_calls);
+    CHECK(hx_direct_at >= start && hx_direct_at < start + 2200u);
     CHECK(screen_px4(12, 17) == 0 && screen_px4(22, 22) == 0x0A050000u);
     CHECK(screen_px4(75, 48) == 0x3F1F0000u);
     CHECK(screen_px4(11, 17) == 0xCDCDCDCDu && screen_px4(12, 16) == 0xCDCDCDCDu);
@@ -3847,20 +3855,80 @@ static void test_a_visible_window_copies_to_the_screen_at_its_current_layer_posi
     /* Move the layer, not the Window fields, and present the other page. */
     layer.bounds = (struct Rectangle){24, 14, 95, 60};
     clip.bounds = layer.bounds;
-    hx_blank_us = 0;
     put_be(surface_mem(&c), 0x6BD4573Cu);
     flip_window(&c, 22, AAR_FLIPF_ASYNC);
     CHECK(screen_px4(28, 25) == 0x6BD4573Cu && screen_px4(12, 17) == 0);
     CHECK(!hx_blit_at && !hx_pwa_calls && hx_zz9000_copy_attempts == 2);
     CHECK(!hx_locked_layer && !hx_p96_locked && !hx_p96_frees);
 
-    /* Another window can cover the destination during the wait for blank. */
-    hx_blank_us = 7000;
-    hx_sched(1000, obscure_window, &clip);
+    /* The beam is inside the window. Cover it after the probe but before
+     * the beam clears the last row, while the layer is unlocked. */
+    start = hx_direct_at;
+    hx_now = next_beam_frame() + 2500u;
+    hx_sched(2000, obscure_window, &clip);
     put_be(surface_mem(&c), 0x11223344u);
     flip_window(&c, 23, 0);
-    CHECK(clip.obscured && screen_px4(28, 25) == 0x6BD4573Cu);
+    CHECK(clip.obscured && hx_direct_at == start && screen_px4(28, 25) == 0x6BD4573Cu);
     CHECK(canvas_px4(4, 11) == 0x11223344u && hx_blit_at && !hx_pwa_calls);
+    finish();
+}
+
+static void test_a_direct_window_copy_leaves_time_for_the_first_store(void)
+{
+    struct comp c;
+    struct BitMap *bm = &hx_pub_screen.bm;
+    struct ClipRect clip = {NULL, 0, {12, 24, 171, 203}};
+    struct Layer layer = {&clip, {8, 13, 175, 207}};
+    uint64_t frame;
+
+    setup("display_window_direct_first_store");
+    hx_enable_zz9000_window_blit();
+    hx_blank_rc = AAR_OK;
+    hx_beam_frame = 16667;
+    hx_beam_picture = 16000;
+    hx_blit_us = 4000;
+    hx_pub_w = 320;
+    hx_pub_h = 240;
+    make_serve();
+    CHECK(call(AAR_OP_DISPLAY_OPEN, 20, 160u, 180u, AAR_FMT_BGRA8888,
+               AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC, 0, 0, &c) && c.result == AAR_OK);
+    CHECK(c.out[AAR_R_DISPLAY_OPEN_BACK] && hx_p96_allocs == 1);
+    hx_cur_window->LeftEdge = layer.bounds.MinX;
+    hx_cur_window->TopEdge = layer.bounds.MinY;
+    hx_cur_window->RPort->Layer = &layer;
+    /* A 320-pixel viewport on a 1280-pixel-wide bitmap. Preparing the
+     * pitched span before the first store takes about 1.7 ms, even though
+     * only 160 pixels per row are written. Row 24 returns after 1.6 ms. */
+    bm->hx_width = 1280;
+    bm->BytesPerRow = bm->hx_width * 4u;
+    bm->Planes[0] = hx_alloc(bm->BytesPerRow * bm->Rows, 0);
+    frame = next_beam_frame();
+    put_be(surface_mem(&c), 21);
+    flip_window(&c, 21, 0);
+    CHECK(screen_px4(12, 24) == 21);
+    CHECK(hx_direct_at >= frame + 13600u && hx_direct_at < frame + hx_beam_picture);
+
+    /* Pull the screen down: the first row is now at 3.2 ms. With 1.5 ms
+     * left, even a measured copy must wait for the beam to pass. */
+    hx_pub_screen.TopEdge = 24;
+    frame = next_beam_frame();
+    hx_now = frame + 1700u;
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 24) == 22);
+    /* Only 2 ms of the 4 ms call can be counted on for the next copy.
+     * Starting before 13.2 ms could catch the beam at the last row. */
+    CHECK(hx_direct_at >= frame + 13200u && hx_direct_at < frame + 15200u);
+
+    /* With 2.7 ms left the same copy can start before the beam returns. */
+    frame = next_beam_frame();
+    hx_now = frame + 500u;
+    put_be(surface_mem(&c), 23);
+    flip_window(&c, 23, 0);
+    CHECK(screen_px4(12, 24) == 23);
+    CHECK(hx_direct_at >= frame && hx_direct_at < frame + 1500u);
+    CHECK(!hx_tof_calls && !hx_blit_at && !hx_pwa_calls);
+    hx_free(bm->Planes[0]);
     finish();
 }
 
@@ -6023,6 +6091,7 @@ static const struct {
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
     T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
+    T(test_a_direct_window_copy_leaves_time_for_the_first_store),
     T(test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused),
     T(test_a_window_keeps_one_surface_when_the_second_allocation_fails),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),

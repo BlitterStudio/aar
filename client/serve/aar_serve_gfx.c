@@ -313,32 +313,31 @@ static int learn_beam(struct aar_serve *s, const void *board)
     return 1;
 }
 
-/* A VSYNC window's copy of w x h pixels to window row y, once the output's
- * timing is known and a copy of this size was timed: sleeps until the beam
- * cannot tear it (aar_serve_window_start_in), and sets *shown to when the beam
- * reaches the window's first row in the refresh that shows the copy. 0 when it
- * cannot tell; the caller then waits for the blank. */
-static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t y,
-                             uint32_t w, uint32_t h, uint32_t *shown)
+/* Only the built-in ZZ9000 adapter copies directly. Cache maintenance
+ * walks the destination span, including pitch gaps, before the first
+ * store. On the A4000 it took up to 6.2 ms for 5.1 MB. Allow 1 us per
+ * 768 bytes plus half a millisecond for the fixed cost. The call's
+ * measured total bounds this estimate on cards without that walk. */
+static uint32_t direct_setup_us(struct aar_serve *s, struct BitMap *bm,
+                                uint32_t row_bytes, uint32_t h)
 {
-    struct Window *win = s->gfx.win;
-    const void *board;
-    ULONG us = 0;
-    uint32_t frame, picture, phase, lo = ~0u, hi = 0, i, wait, t = 0, start, top_us;
-    int32_t top;
+    uint32_t pitch = (uint32_t)X_P96_BITMAP_ATTR(s, bm, P96BMA_BYTESPERROW);
 
-    if (!(s->core.display.flags & AAR_DISPLAY_VSYNC) || !s->surfaces->blank_in ||
-        !rp->BitMap || !win || !s->gfx.pub || !s->gfx.scr_h || s->gfx.beam_failed ||
-        !s->gfx.copy_n || s->gfx.copy_w != w || s->gfx.copy_h != h)
-        return 0;
-    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, rp->BitMap, P96BMA_BOARDMEMBASE);
-    if (!s->gfx.beam_frame_us && !learn_beam(s, board))
-        return 0;
-    frame = s->gfx.beam_frame_us;
-    picture = s->gfx.beam_picture_us;
-    /* In the blank the answer is 0 wherever the blank is: wait for its end,
-     * the first picture line, so that the phase is exact. */
-    start = now_us(s);
+    if (!pitch)
+        pitch = bm->BytesPerRow;
+    if (pitch < row_bytes || pitch > 32767u)
+        pitch = row_bytes;
+    return 500u + ((h - 1u) * pitch + row_bytes + 767u) / 768u;
+}
+
+static int window_beam_phase(struct aar_serve *s, const void *board,
+                             uint32_t *phase, uint32_t *at)
+{
+    uint32_t frame = s->gfx.beam_frame_us, picture = s->gfx.beam_picture_us;
+    uint32_t i, t = 0, start = now_us(s);
+    ULONG us = 0;
+
+    /* A zero only says we are somewhere in blank. Wait for line zero. */
     for (i = 0; i < AAR_SERVE_BEAM_POLLS; i++) {
         if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
             us >= AAR_SERVE_BLANK_MAX_US)
@@ -350,11 +349,37 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
     if (!us)
         return 0;
     if (us > picture + AAR_SERVE_BEAM_GUARD_US) {
-        /* Not the timing learnt: the mode changed. Learn it at the next frame. */
+        /* The mode changed. Learn it at the next frame. */
         s->gfx.beam_frame_us = 0;
         return 0;
     }
-    phase = picture - (us < picture ? (uint32_t)us : picture);
+    *phase = picture - (us < picture ? (uint32_t)us : picture);
+    *at = t;
+    return 1;
+}
+
+/* Sleep before locking the window. *shown is the next pass over its
+ * first row. If the clock is unavailable the caller waits for blank. */
+static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t y,
+                             uint32_t w, uint32_t h, uint32_t *shown)
+{
+    struct Window *win = s->gfx.win;
+    const void *board;
+    uint32_t frame, picture, phase, lo = ~0u, hi = 0, i, wait, t, top_us;
+    uint32_t first = 0, height_us;
+    int32_t top;
+
+    if (!(s->core.display.flags & AAR_DISPLAY_VSYNC) || !s->surfaces->blank_in ||
+        !rp->BitMap || !win || !s->gfx.pub || !s->gfx.scr_h || s->gfx.beam_failed ||
+        (!s->gfx.copy_n && !s->gfx.copy_direct))
+        return 0;
+    if (s->gfx.copy_direct)
+        first = direct_setup_us(s, rp->BitMap, w * s->gfx.surf_bpp, h);
+    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, rp->BitMap, P96BMA_BOARDMEMBASE);
+    if (!s->gfx.beam_frame_us && !learn_beam(s, board))
+        return 0;
+    frame = s->gfx.beam_frame_us;
+    picture = s->gfx.beam_picture_us;
     /* The screen's rows fill the picture; the window's are shown from top. */
     top = (int32_t)s->gfx.pub->TopEdge + win->TopEdge + (int32_t)y;
     if (top < 0)
@@ -369,30 +394,52 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
         if (s->gfx.copy_us[i] > hi)
             hi = s->gfx.copy_us[i];
     }
-    lo = lo > AAR_SERVE_COPY_CALL_US ? lo - AAR_SERVE_COPY_CALL_US : 0u;
+    if (s->gfx.copy_n) {
+        /* Direct timings also include the layer and bitmap locks. On
+         * the A4000 the next copy can finish a millisecond earlier than
+         * the first sample predicts, even after the call allowance. */
+        uint32_t overhead = AAR_SERVE_COPY_CALL_US + (s->gfx.copy_direct ? 1000u : 0u);
+
+        lo = lo > overhead ? lo - overhead : 0u;
+        if (first > hi)
+            first = hi;
+    } else {
+        /* First direct copy: allow a faster writer than the measured
+         * 5 MB in 9 ms, without counting on any preparation delay. */
+        lo = w * h * s->gfx.surf_bpp / 640u;
+    }
     top_us = (uint32_t)top * picture / s->gfx.scr_h;
-    wait = aar_serve_window_start_in(frame, phase, top_us, h * picture / s->gfx.scr_h,
-                                     lo, hi, AAR_SERVE_BEAM_GUARD_US);
-    if (wait && !sleep_us(s, wait))
+    height_us = h * picture / s->gfx.scr_h;
+    if (!window_beam_phase(s, board, &phase, &t))
         return 0;
-    /* Every row is written after the beam's pass and before the next one, so
-     * the next pass over the first row is the refresh that shows it. */
-    phase = (phase + wait) % frame;
-    *shown = t + wait + (top_us + frame - 1u - phase) % frame + 1u;
+    /* A delayed wake can miss the whole interval. Read the card again
+     * before taking the locks, with at most one corrective sleep. */
+    for (i = 0; i < 2u; ++i) {
+        uint32_t before = t;
+
+        wait = aar_serve_window_start_in(frame, phase, top_us, height_us, lo, hi,
+                                         first, AAR_SERVE_BEAM_GUARD_US);
+        if (!wait)
+            break;
+        if (!sleep_us(s, wait))
+            return 0;
+        if (!s->gfx.copy_direct) {
+            phase = (phase + wait) % frame;
+            t += wait;
+            break;
+        }
+        if (!window_beam_phase(s, board, &phase, &t))
+            return 0;
+        if (t - before <= wait + AAR_SERVE_BEAM_GUARD_US)
+            break;
+    }
+    *shown = t + (top_us + frame - 1u - phase) % frame + 1u;
     s->gfx.blank_waited = 1;
     return 1;
 }
 
-/* How long a copy of w x h pixels into the window took. Copies of another
- * size start the record again. */
-static void note_copy(struct aar_serve *s, uint32_t w, uint32_t h, uint32_t us)
+static void note_copy(struct aar_serve *s, uint32_t us)
 {
-    if (w != s->gfx.copy_w || h != s->gfx.copy_h) {
-        s->gfx.copy_w = w;
-        s->gfx.copy_h = h;
-        s->gfx.copy_n = 0;
-        s->gfx.copy_next = 0;
-    }
     s->gfx.copy_us[s->gfx.copy_next] = us;
     s->gfx.copy_next = (s->gfx.copy_next + 1u) % AAR_SERVE_COPY_SAMPLES;
     if (s->gfx.copy_n < AAR_SERVE_COPY_SAMPLES)
@@ -466,9 +513,11 @@ static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t 
 {
     int beam;
 
-    if (s->gfx.copy_direct != direct) {
+    if (s->gfx.copy_direct != direct || s->gfx.copy_w != w || s->gfx.copy_h != h) {
         s->gfx.copy_n = s->gfx.copy_next = 0;
         s->gfx.copy_direct = direct;
+        s->gfx.copy_w = w;
+        s->gfx.copy_h = h;
     }
     beam = wait_window_start(s, rp, y, w, h, shown);
     if (!beam)
@@ -510,7 +559,7 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
     if (timed) {
         uint32_t t1 = now_us(s);
 
-        note_copy(s, w, h, t1 - t0);
+        note_copy(s, t1 - t0);
         /* The flip completes once the refresh that shows its frame begins,
          * so the next frame's copy cannot overwrite it before it is shown. */
         if (beam && (int32_t)(shown - t1) > 0)
