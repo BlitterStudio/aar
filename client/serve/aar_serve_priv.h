@@ -42,6 +42,7 @@
 #include <devices/timer.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <graphics/clip.h>
 #include <graphics/gfxbase.h>
 #include <graphics/modeid.h>
 #include <intuition/intuition.h>
@@ -215,6 +216,8 @@
     ({ struct Library *P96Base = (s)->gfx.p96; p96LockBitMap(bm, (UBYTE *)(ri), sizeof(*(ri))); })
 #define X_P96_UNLOCK_BITMAP(s, bm, lock) \
     ({ struct Library *P96Base = (s)->gfx.p96; p96UnlockBitMap(bm, lock); })
+#define X_LOCK_LAYER(layer) LockLayerRom(layer)
+#define X_UNLOCK_LAYER(layer) UnlockLayerRom(layer)
 #define X_BLT_BITMAP_RASTPORT(...) BltBitMapRastPort(__VA_ARGS__)
 #define X_WAIT_BLIT() WaitBlit()
 #define X_P96_RECT_FILL(s, rp, x0, y0, x1, y1, argb) \
@@ -473,6 +476,7 @@ struct aar_serve {
         int beam_failed;                /* its answers did not show a blank end */
         uint32_t copy_us[AAR_SERVE_COPY_SAMPLES];
         uint32_t copy_n, copy_next, copy_w, copy_h; /* copy_us are of w x h copies */
+        int copy_direct;                /* screen writes and clipped blits have different costs */
         ULONG mode_id;                  /* the DisplayID shown (0 unknown) */
         char title_buf[256];            /* the title of the window or screen, ISO-8859-1 */
         APTR pointer_obj;               /* the custom pointer set, or NULL */

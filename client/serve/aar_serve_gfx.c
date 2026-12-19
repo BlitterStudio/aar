@@ -237,7 +237,7 @@ static int sleep_us(struct aar_serve *s, ULONG us)
  * that board's output starts a vertical blank, if the platform can say when
  * that is: the beam is then below the window. WaitTOF follows the chipset, not
  * the board, so the flip then skips it (gfx.blank_waited). Called once per
- * present, before the drawing that the beam can see, unless a staged window
+ * present, before the drawing that the beam can see, unless a window
  * copy is timed against the beam (wait_window_start). */
 static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 {
@@ -257,7 +257,7 @@ static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 /* Margin of a window copy's start against the beam, both ways: the time the
  * task takes to wake and reach the card. */
 #define AAR_SERVE_BEAM_GUARD_US 500u
-/* aar-run times the whole BltBitMapRastPort; the card's copy itself is up to
+/* aar-run times the visible transfer call; the card's copy itself is up to
  * this much shorter (about 0.5 ms on an A4000/060 with a ZZ9000). For the earliest
  * start, which a shorter copy moves later, the copy counts as that short. */
 #define AAR_SERVE_COPY_CALL_US 1000u
@@ -407,37 +407,106 @@ static void drop_window_blit(struct aar_serve *s)
     }
 }
 
+static int copy_window_rows(struct aar_serve *s, struct BitMap *bm,
+                            uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    struct RenderInfo dst = {0};
+    LONG lock = X_P96_LOCK_BITMAP(s, bm, &dst);
+    int copied = 0;
+
+    if (!lock)
+        return 0;
+    if (dst.Memory && dst.RGBFormat == s->gfx.surf_ri.RGBFormat && dst.BytesPerRow > 0 &&
+        (x + w) * s->gfx.surf_bpp <= (uint32_t)dst.BytesPerRow) {
+        uint8_t *pixel = (uint8_t *)dst.Memory + y * (uint32_t)dst.BytesPerRow +
+                         x * s->gfx.surf_bpp;
+
+        copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_ri.Memory,
+                                   (ULONG)s->gfx.surf_ri.BytesPerRow, pixel,
+                                   (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
+    }
+    X_P96_UNLOCK_BITMAP(s, bm, lock);
+    return copied;
+}
+
+/* Probe before the beam wait, then check again under the same layer lock
+ * that protects the write. Only a single visible clip covering every pixel
+ * lets us bypass the blit without missing a SMART_REFRESH backing store. */
+static int direct_window(struct aar_serve *s, struct RastPort *rp, uint32_t x, uint32_t y,
+                         uint32_t w, uint32_t h, int draw)
+{
+    struct Layer *layer = rp->Layer;
+    struct Window *win = s->gfx.win;
+    struct ClipRect *clip;
+    int32_t left, top, right, bottom;
+    int ok;
+
+    X_LOCK_LAYER(layer);
+    clip = layer->ClipRect;
+    left = layer->bounds.MinX + (int32_t)x;
+    top = layer->bounds.MinY + (int32_t)y;
+    right = left + (int32_t)w - 1;
+    bottom = top + (int32_t)h - 1;
+    ok = clip && !clip->obscured && rp->BitMap == s->gfx.pub->RastPort.BitMap &&
+         left >= 0 && top >= 0 && right < s->gfx.pub->Width && bottom < s->gfx.pub->Height &&
+         right <= layer->bounds.MaxX - win->BorderRight &&
+         bottom <= layer->bounds.MaxY - win->BorderBottom &&
+         left >= clip->bounds.MinX && top >= clip->bounds.MinY &&
+         right <= clip->bounds.MaxX && bottom <= clip->bounds.MaxY;
+    if (ok && draw) {
+        X_WAIT_BLIT();
+        ok = copy_window_rows(s, rp->BitMap, (uint32_t)left, (uint32_t)top, w, h);
+    }
+    X_UNLOCK_LAYER(layer);
+    return ok;
+}
+
+static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t y,
+                             uint32_t w, uint32_t h, int direct, uint32_t *shown)
+{
+    int beam;
+
+    if (s->gfx.copy_direct != direct) {
+        s->gfx.copy_n = s->gfx.copy_next = 0;
+        s->gfx.copy_direct = direct;
+    }
+    beam = wait_window_start(s, rp, y, w, h, shown);
+    if (!beam)
+        wait_board_blank(s, rp);
+    return beam;
+}
+
 static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
                                uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     struct BitMap *bm = s->gfx.surf_stage;
-    struct RenderInfo dst = {0};
-    LONG lock;
-    int copied = 0, timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0, beam;
-    uint32_t t0, shown = 0;
+    int timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0, beam = 0;
+    uint32_t t0 = 0, shown = 0;
+    int copied = 0;
 
     if (!bm)
         return 0;
-    lock = X_P96_LOCK_BITMAP(s, bm, &dst);
-    if (lock) {
-        if (dst.RGBFormat == s->gfx.surf_ri.RGBFormat && dst.BytesPerRow > 0)
-            copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_ri.Memory,
-                                       (ULONG)s->gfx.surf_ri.BytesPerRow, dst.Memory,
-                                       (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
-        X_P96_UNLOCK_BITMAP(s, bm, lock);
+    /* A caller's surface hook was only promised a staging bitmap. */
+    if (s->surfaces == &zz_surface_ops && s->gfx.surf_alt && rp->Layer &&
+        (!timed || direct_window(s, rp, x, y, w, h, 0))) {
+        if (timed) {
+            beam = start_window_copy(s, rp, y, w, h, 1, &shown);
+            t0 = now_us(s);
+        }
+        copied = direct_window(s, rp, x, y, w, h, 1);
     }
     if (!copied) {
-        drop_window_blit(s);
-        return 0;
+        if (!copy_window_rows(s, bm, 0, 0, w, h)) {
+            drop_window_blit(s);
+            return 0;
+        }
+        if (timed) {
+            beam = start_window_copy(s, rp, y, w, h, 0, &shown);
+            t0 = now_us(s);
+        }
+        X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
+        X_WAIT_BLIT();
     }
-    beam = wait_window_start(s, rp, y, w, h, &shown);
-    if (!beam)
-        wait_board_blank(s, rp);
-    t0 = timed ? now_us(s) : 0u;
-    /* P96 owns the bitmap and the window clip rectangles. It may move
-     * the bitmap once unlocked; the app never sees its address. */
-    X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
-    X_WAIT_BLIT();
     if (timed) {
         uint32_t t1 = now_us(s);
 

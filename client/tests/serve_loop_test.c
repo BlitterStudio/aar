@@ -179,7 +179,7 @@ static void finish(void)
     CHECK(hx_open_files_now == 0);
     CHECK(hx_screens == 0 && hx_buffers_live == 0 && hx_windows == 0);
     CHECK(hx_timer_open_count == 0 && hx_ahi_open_count == 0);
-    CHECK(hx_pub_locks == 0);
+    CHECK(hx_pub_locks == 0 && !hx_locked_layer);
     CHECK(hx_host_libs_open == 0 && hx_locale_open_now == 0 && hx_clip_handles == 0);
     CHECK(hx_net_live == 0 && hx_net_opened == 0 && !hx_net_worker);
     CHECK(hx_live_blocks == 0);
@@ -3788,6 +3788,129 @@ static void test_a_window_display_blits_changed_pixels_without_host_transfer(voi
     finish();
 }
 
+/* A 64 x 32 inner area at (12,17), with just those pixels visible. Give the
+ * public bitmap a padded pitch distinct from both the app and stage pitches. */
+static void open_layer_window(struct comp *c, struct Layer *layer, struct ClipRect *clip, uint32_t flags)
+{
+    struct BitMap *bm = &hx_pub_screen.bm;
+
+    hx_enable_zz9000_window_blit();
+    hx_pub_w = 128;
+    hx_pub_h = 80;
+    make_serve();
+    CHECK(open_display(c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | flags) && c->result == AAR_OK);
+    CHECK(c->out[AAR_R_DISPLAY_OPEN_BACK] && hx_p96_allocs == 1);
+    bm->hx_width = hx_pub_w;
+    bm->BytesPerRow += 16;
+    bm->Planes[0] = hx_gfx_mem(bm->BytesPerRow * bm->Rows);
+    memset(bm->Planes[0], 0xCD, bm->BytesPerRow * bm->Rows);
+    *clip = (struct ClipRect){NULL, 0, {12, 17, 75, 48}};
+    *layer = (struct Layer){clip, {8, 6, 79, 52}};
+    hx_cur_window->RPort->Layer = layer;
+}
+
+static uint32_t screen_px4(uint32_t x, uint32_t y)
+{
+    struct BitMap *bm = &hx_pub_screen.bm;
+
+    return get_be(bm->Planes[0] + y * bm->BytesPerRow + x * 4u);
+}
+
+static void obscure_window(void *arg)
+{
+    struct ClipRect *clip = arg;
+
+    clip->obscured = 1;
+}
+
+static void test_a_visible_window_copies_to_the_screen_at_its_current_layer_position(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t start;
+
+    setup("display_window_direct");
+    hx_blank_rc = AAR_OK;
+    hx_blank_us = 7000;
+    open_layer_window(&c, &layer, &clip, AAR_DISPLAY_VSYNC);
+    fill_surface(&c, 4);
+    hx_blit_pending = &hx_pub_screen.bm; /* the bitmap is not safe to lock yet */
+    start = hx_now;
+    flip_window(&c, 21, 0);
+    CHECK(hx_blank_calls == 1 && !hx_tof_calls && hx_direct_at >= start + 7000u);
+    CHECK(screen_px4(12, 17) == 0 && screen_px4(22, 22) == 0x0A050000u);
+    CHECK(screen_px4(75, 48) == 0x3F1F0000u);
+    CHECK(screen_px4(11, 17) == 0xCDCDCDCDu && screen_px4(12, 16) == 0xCDCDCDCDu);
+    CHECK(screen_px4(76, 48) == 0xCDCDCDCDu && screen_px4(75, 49) == 0xCDCDCDCDu);
+
+    /* Move the layer, not the Window fields, and present the other page. */
+    layer.bounds = (struct Rectangle){24, 14, 95, 60};
+    clip.bounds = layer.bounds;
+    hx_blank_us = 0;
+    put_be(surface_mem(&c), 0x6BD4573Cu);
+    flip_window(&c, 22, AAR_FLIPF_ASYNC);
+    CHECK(screen_px4(28, 25) == 0x6BD4573Cu && screen_px4(12, 17) == 0);
+    CHECK(!hx_blit_at && !hx_pwa_calls && hx_zz9000_copy_attempts == 2);
+    CHECK(!hx_locked_layer && !hx_p96_locked && !hx_p96_frees);
+
+    /* Another window can cover the destination during the wait for blank. */
+    hx_blank_us = 7000;
+    hx_sched(1000, obscure_window, &clip);
+    put_be(surface_mem(&c), 0x11223344u);
+    flip_window(&c, 23, 0);
+    CHECK(clip.obscured && screen_px4(28, 25) == 0x6BD4573Cu);
+    CHECK(canvas_px4(4, 11) == 0x11223344u && hx_blit_at && !hx_pwa_calls);
+    finish();
+}
+
+static void check_staged_window_flip(struct comp *c, uint32_t id)
+{
+    put_be(surface_mem(c), id);
+    flip_window(c, id, 0);
+    CHECK(canvas_px4(4, 11) == id && screen_px4(12, 17) == 0xCDCDCDCDu);
+    CHECK(!hx_pwa_calls && !hx_p96_frees && !hx_locked_layer && !hx_p96_locked);
+}
+
+static void test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    struct BitMap other = {0};
+
+    setup("display_window_direct_fallback");
+    open_layer_window(&c, &layer, &clip, 0);
+    clip.bounds.MaxX--; /* even a single hidden column requires clipping */
+    check_staged_window_flip(&c, 21);
+    clip.bounds.MaxX++;
+    clip.obscured = 1;
+    check_staged_window_flip(&c, 22);
+    clip.obscured = 0;
+    hx_pub_screen.RastPort.BitMap = &other;
+    check_staged_window_flip(&c, 23);
+    hx_pub_screen.RastPort.BitMap = &hx_pub_screen.bm;
+    hx_pub_fault = HX_PUB_LOCK_FAIL;
+    check_staged_window_flip(&c, 24);
+    hx_pub_fault = HX_PUB_BAD_FORMAT;
+    check_staged_window_flip(&c, 25);
+    hx_pub_fault = HX_PUB_COPY_FAIL;
+    check_staged_window_flip(&c, 26);
+    CHECK(hx_zz9000_copy_attempts == 7); /* six staged, one refused direct */
+
+    hx_pub_fault = HX_PUB_OK;
+    put_be(surface_mem(&c), 0xAABBCCDDu);
+    flip_window(&c, 27, 0);
+    CHECK(screen_px4(12, 17) == 0xAABBCCDDu && canvas_px4(4, 11) == 26);
+    CHECK(hx_p96_allocs == 1 && !hx_p96_frees);
+    hx_zz9000_copy_fail = true; /* neither destination accepts the transfer */
+    put_be(surface_mem(&c), 0x11223344u);
+    flip_window(&c, 28, 0);
+    CHECK(hx_pwa_calls == 1 && canvas_px4(4, 11) == 0x11223344u);
+    CHECK(hx_zz9000_copy_attempts == 10 && hx_p96_frees == 1);
+    finish();
+}
+
 static void test_a_window_keeps_one_surface_when_the_second_allocation_fails(void)
 {
     struct comp c;
@@ -5899,6 +6022,8 @@ static const struct {
     T(test_the_window_keys_follow_break_mask),
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
+    T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
+    T(test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused),
     T(test_a_window_keeps_one_surface_when_the_second_allocation_fails),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),
     T(test_a_vsync_window_display_draws_at_the_boards_blank),

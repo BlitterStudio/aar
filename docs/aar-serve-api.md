@@ -249,12 +249,13 @@ the board shows the window and the picture tears. When the `surface` table has
 on `timer.device` until the board's output starts its vertical blank, draws the
 frame then, and does not call `WaitTOF`. Any other answer keeps `WaitTOF`.
 
-The staged copy of an unscaled window is timed against the beam from the second
+The visible copy of an accelerated window is timed against the beam from the second
 frame on. Over one blank the loop reads `blank_in` without sleeping and learns
 the output's frame period and how long its picture lasts; it assumes the
 public screen's rows fill the picture. It also times its last eight copies into
-the window; a copy of another size starts that record again and waits for the
-blank. Each copy then writes every row of the window after the beam's pass
+the window. A change of size or a switch between direct and staged copies
+starts that record again and waits for the blank. Each copy then writes
+every row of the window after the beam's pass
 over it and before the next pass: it starts once the beam has passed the
 window's first row, late enough that it does not overtake the beam before the
 last row, and early enough that the beam does not come back to a row it has
@@ -286,7 +287,12 @@ not an app buffer, and a resize does not replace it.
 
 **ZZ9000 note.** With no `surface` hook, the reference binding uses the library's
 [ZZ9000 extension](aar-client-api.md#zz9000-extension) if available. It requests
-scanout reporting and uses on-card staging on compatible Zorro III firmware.
+scanout reporting. On compatible Zorro III firmware with two shared buffers,
+the loop copies the submitted frame straight to the locked screen bitmap
+when one visible clip rectangle covers the drawing area. It holds the window
+layer lock during the copy, never during the wait for the beam. If another
+window covers any of the drawing area or the direct copy fails, the loop uses
+the staging bitmap so Picasso96 can update the hidden pixels too.
 Its `blank_in` uses the extension's `scanout_blank_in` where the library has it,
 and its `scale_target` the extension's `surface_scale_target`.
 
