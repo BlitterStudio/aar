@@ -801,8 +801,9 @@ mutant("palette-sync-loaded-after-the-pan", "serve_core", SC,
        ("        palette_apply(d, &d->pal[d->pal_held]);\n        d->ops.pan(d->ops.ctx, next);",
         "        d->ops.pan(d->ops.ctx, next);\n        palette_apply(d, &d->pal[d->pal_held]);"))
 mutant("palette-sync-loaded-after-present", "serve_core", SC,
-       ("    palette_apply(d, &d->pal[d->pal_held]);\n    if (d->ops.present)\n        d->ops.present(d->ops.ctx);",
-        "    if (d->ops.present)\n        d->ops.present(d->ops.ctx);\n    palette_apply(d, &d->pal[d->pal_held]);"))
+       ("\n    palette_apply(d, &d->pal[d->pal_held]);", ""),
+       ("        d->ops.present(d->ops.ctx);",
+        "        d->ops.present(d->ops.ctx);\n    palette_apply(d, &d->pal[d->pal_held]);"))
 mutant("palette-sync-queued-flip-takes-later-colours", "serve_core", SC,
        ("            d->pal_held ^= 1u;\n", ""))
 mutant("palette-sync-queued-flip-loads-nothing", "serve_core", SC,
@@ -1250,7 +1251,7 @@ mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
        ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
         "        0 || (us && !sleep_us(s, us)))"))
 mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
-       ("    beam = wait_window_start(s, rp, y, w, h, &shown);\n    if (!beam)\n        wait_board_blank(s, rp);",
+       ("    beam = wait_window_start(s, rp, y, w, h, shown);\n    if (!beam)\n        wait_board_blank(s, rp);",
         "    beam = 0;\n    wait_board_blank(s, rp);"))
 mutant("window-copy-timed-by-another-size", "display_window_beam", SG,
        ("        !s->gfx.copy_n || s->gfx.copy_w != w || s->gfx.copy_h != h)",
@@ -1277,8 +1278,8 @@ mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
 mutant("scaled-area-not-cleared", "display_scale_window", SG,
        ("            update_fit(s);\n            clear_inner(s);\n", "            update_fit(s);\n"))
 mutant("resize-keeps-the-old-surface", "display_resize", SG,
-       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);",
-        "    adopt_surface(s, &pin, w, h, format);\n    prepare_window_blit(s);"))
+       ("    release_surface(s);\n    adopt_surface(s, &pin, w, h, format);",
+        "    adopt_surface(s, &pin, w, h, format);"))
 mutant("failed-resize-drops-the-old-surface", "display_resize", SG,
        ("    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        done->result = AAR_E_NOMEM;",
         "    if (!make_surface(s, w, h, format, &pin, &token, &pitch)) {\n        release_surface(s);\n        done->result = AAR_E_NOMEM;"))

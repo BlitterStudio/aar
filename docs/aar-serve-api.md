@@ -169,9 +169,9 @@ with `load_rgb32` can be granted `AAR_DISPCAP_PALETTE_SYNC` (see "Palette change
 with the next frame" below). `close` is called at `DISPLAY_CLOSE` and at
 `aar_serve_destroy`.
 
-Seven more members serve the ops of API 0.6, all optional. `present` is called
-after each flip of a one buffer display (the built-in table draws its window or
-its scaled screen there). `info` fills the refresh rate, the screen size and the
+Seven more members serve the ops of API 0.6, all optional. `present` shows each
+frame on a single-buffer display. The built-in table also uses it for windows
+with two shared buffers. `info` fills the refresh rate, the screen size and the
 `AAR_DISPINFO_ACTIVE` flag of `DISPLAY_INFO`; with it NULL the refresh rate is
 unknown and the screen is the surface. `modes` writes the first records of the
 table's modes and returns how many it has in all. `resize` is called for
@@ -208,18 +208,15 @@ display table is granted none of the caps below, because the table, not the loop
 owns the window.
 
 `AAR_DISPLAY_WINDOW` shows the surface in a window on the default public screen.
-The surface is then a stable allocation of its own in the requested format, with
-a pitch of the row padded to 16 bytes, named by a token like any other surface.
-No Picasso96 bitmap is made or locked for it, so it does not depend on the
-public screen's pixel format. It comes from the platform's surface allocator
-where available, or from public memory when `AARSharedToken` can name it.
-The loop frees the allocation when the display closes or a resize replaces it,
-even if the runtime revoked the app's claim. If no suitable memory can be
-named, the display falls back to a screen of its own. The app maps the token
-and writes to it. Each flip draws from that stable allocation at the top left
-of the window's inner area,
-clipped to the area. The window has a drag bar, a depth gadget and a close
-gadget, the title of `screen_title`, and the inner size of the surface.
+The loop allocates stable memory in the requested format with each row padded
+to 16 bytes. It uses the platform's surface allocator where available, or
+public memory when `AARSharedToken` can name it. The loop frees the buffers
+when the display closes or a resize replaces them, even if the runtime revoked
+the app's claim. If no suitable memory can be named, the display falls back
+to a screen of its own. Each flip draws the frame at the top left of the
+window's inner area, clipped to that area. The window has a drag bar, a depth
+gadget and a close gadget, the title of `screen_title`, and the inner size of
+the surface.
 The cap `AAR_DISPCAP_WINDOW` is granted when the
 public screen is a Picasso96 screen of at least 16 bits per pixel and the
 surface could be made and named. Otherwise the display opens as it does without
@@ -231,9 +228,18 @@ its own in the same way.
 For an unscaled window whose format matches the public screen, an optional
 copy callback can stage a frame in a separate Picasso96 bitmap. The serving
 loop locks that bitmap for the copy, then unlocks it before drawing into the
-window. Picasso96 handles clipping and refresh. The app still maps the same
-stable surface. If the callback is missing or declines, or staging fails, the
-loop draws with `p96WritePixelArray`.
+window. Picasso96 handles clipping and refresh. The app never maps the
+staging bitmap, which Picasso96 can move after the loop unlocks it.
+
+When staging is available, the loop tries to allocate a second stable buffer
+at open and resize. With two buffers the app draws directly into the next
+source for the copy, saving a full frame copy on every flip. The buffers
+trade places after each completed flip. Call `aar_display_refresh` before
+drawing again and use the updated `back` pointer. If the second buffer is
+unavailable or `display_strategy` is `AAR_SERVE_DISPLAY_SINGLE`, the runtime
+copies each frame into the single shared buffer.
+If the callback is missing or declines, or staging fails, the loop draws
+the submitted frame with `p96WritePixelArray`.
 
 A window or scaled display opened with `AAR_DISPLAY_VSYNC` is paced by
 `WaitTOF` after each frame is drawn. That is the chipset's vertical blank, which
@@ -243,12 +249,13 @@ the board shows the window and the picture tears. When the `surface` table has
 on `timer.device` until the board's output starts its vertical blank, draws the
 frame then, and does not call `WaitTOF`. Any other answer keeps `WaitTOF`.
 
-The staged copy of an unscaled window is timed against the beam from the second
+The visible copy of an accelerated window is timed against the beam from the second
 frame on. Over one blank the loop reads `blank_in` without sleeping and learns
 the output's frame period and how long its picture lasts; it assumes the
 public screen's rows fill the picture. It also times its last eight copies into
-the window; a copy of another size starts that record again and waits for the
-blank. Each copy then writes every row of the window after the beam's pass
+the window. A change of size or a switch between direct and staged copies
+starts that record again and waits for the blank. Each copy then writes
+every row of the window after the beam's pass
 over it and before the next pass: it starts once the beam has passed the
 window's first row, late enough that it does not overtake the beam before the
 last row, and early enough that the beam does not come back to a row it has
@@ -280,7 +287,12 @@ not an app buffer, and a resize does not replace it.
 
 **ZZ9000 note.** With no `surface` hook, the reference binding uses the library's
 [ZZ9000 extension](aar-client-api.md#zz9000-extension) if available. It requests
-scanout reporting and uses on-card staging on compatible Zorro III firmware.
+scanout reporting. On compatible Zorro III firmware with two shared buffers,
+the loop copies the submitted frame straight to the locked screen bitmap
+when one visible clip rectangle covers the drawing area. It holds the window
+layer lock during the copy, never during the wait for the beam. If another
+window covers any of the drawing area or the direct copy fails, the loop uses
+the staging bitmap so Picasso96 can update the hidden pixels too.
 Its `blank_in` uses the extension's `scanout_blank_in` where the library has it,
 and its `scale_target` the extension's `surface_scale_target`.
 

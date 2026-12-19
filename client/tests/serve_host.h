@@ -462,8 +462,21 @@ struct RasInfo {
 struct ViewPort {
     struct RasInfo *RasInfo;
 };
+struct Rectangle {
+    WORD MinX, MinY, MaxX, MaxY;
+};
+struct ClipRect {
+    struct ClipRect *Next;
+    LONG obscured;
+    struct Rectangle bounds;
+};
+struct Layer {
+    struct ClipRect *ClipRect;
+    struct Rectangle bounds;
+};
 struct RastPort {
     struct BitMap *BitMap;
+    struct Layer *Layer;
 };
 struct Screen {
     WORD LeftEdge, TopEdge;
@@ -538,9 +551,6 @@ struct InputEvent {
 };
 struct Preferences {
     UWORD color17, color18, color19;
-};
-struct Rectangle {
-    WORD MinX, MinY, MaxX, MaxY;
 };
 struct DimensionInfo {
     struct Rectangle Nominal;
@@ -721,6 +731,7 @@ static unsigned long hx_seq;
 static uint32_t hx_sig;                     /* the task's pending signals */
 static unsigned long hx_steps;
 HX_UNUSED static unsigned long hx_waits;    /* Wait() calls */
+HX_UNUSED static struct Layer *hx_locked_layer;
 
 HX_UNUSED static void hx_sched(uint64_t delay_us, void (*fn)(void *), void *arg)
 {
@@ -756,6 +767,8 @@ HX_UNUSED static int hx_advance(void)
     void (*fn)(void *);
     void *arg;
 
+    if (hx_locked_layer)
+        HX_FAIL("sleeping with a window layer locked");
     if (++hx_steps > 400000UL)
         HX_FAIL("the simulation runs away");
     for (i = 0; i < HX_EVS; i++) {
@@ -2617,6 +2630,8 @@ HX_UNUSED static unsigned long hx_tof_calls;
 
 HX_UNUSED static void hx_wait_tof(void)
 {
+    if (hx_locked_layer)
+        HX_FAIL("WaitTOF with a window layer locked");
     hx_tof_calls++;
     hx_run_for(hx_vblank_us);
 }
@@ -2635,6 +2650,8 @@ HX_UNUSED static int hx_bitmaps_live, hx_pointers_live;
 HX_UNUSED static struct BitMap *hx_p96_locked, *hx_blit_pending, *hx_zz9000_refused;
 HX_UNUSED static unsigned long hx_p96_allocs, hx_p96_frees, hx_zz9000_copy_attempts;
 HX_UNUSED static bool hx_zz9000_blitter, hx_zz9000_copy_fail;
+HX_UNUSED static enum { HX_PUB_OK, HX_PUB_LOCK_FAIL, HX_PUB_BAD_FORMAT, HX_PUB_COPY_FAIL } hx_pub_fault;
+HX_UNUSED static uint64_t hx_direct_at; /* hx_now at the last copy into the public bitmap */
 
 HX_UNUSED static void hx_enable_zz9000_window_blit(void)
 {
@@ -2644,6 +2661,7 @@ HX_UNUSED static void hx_enable_zz9000_window_blit(void)
 /* Table lengths: 0 current, 1 through lease_pause, 2 absent, 3 through surface_free,
  * 4 through surface_copy. */
 HX_UNUSED static int hx_surface_ext;
+HX_UNUSED static unsigned hx_surface_fail_at; /* fail the nth surface allocation, 0: none */
 /* What the card answers to scanout_blank_in for the public screen's board. */
 HX_UNUSED static LONG hx_blank_rc;
 HX_UNUSED static ULONG hx_blank_us;
@@ -3187,15 +3205,37 @@ HX_UNUSED static void hx_p96_free_bitmap(struct BitMap *bm)
     hx_p96_frees++;
 }
 
+HX_UNUSED static void hx_lock_layer(struct Layer *layer)
+{
+    if (!layer || hx_locked_layer || hx_p96_locked || layer != hx_cur_window->RPort->Layer)
+        HX_FAIL("locking the wrong layer or locking out of order");
+    hx_locked_layer = layer;
+}
+
+HX_UNUSED static void hx_unlock_layer(struct Layer *layer)
+{
+    if (!layer || layer != hx_locked_layer || hx_p96_locked)
+        HX_FAIL("unlocking the wrong layer or leaving its bitmap locked");
+    hx_locked_layer = NULL;
+}
+
 #define HX_P96_LOCK_COOKIE 73
 HX_UNUSED static LONG hx_p96_lock_bitmap(struct BitMap *bm, struct RenderInfo *ri)
 {
     if (!bm->hx_width || hx_p96_locked || hx_blit_pending)
         HX_FAIL("locking a P96 bitmap while another lock or blit is active");
+    if (bm == &hx_pub_screen.bm) {
+        if (!hx_locked_layer || bm != hx_pub_screen.RastPort.BitMap)
+            HX_FAIL("locking the public bitmap without its window layer");
+        if (hx_pub_fault == HX_PUB_LOCK_FAIL)
+            return 0;
+    } else if (hx_locked_layer)
+        HX_FAIL("staging with the window layer still locked");
     hx_p96_locked = bm;
     ri->Memory = bm->Planes[0];
     ri->BytesPerRow = (WORD)bm->BytesPerRow;
-    ri->RGBFormat = (RGBFTYPE)bm->hx_rgb;
+    ri->RGBFormat = bm == &hx_pub_screen.bm && hx_pub_fault == HX_PUB_BAD_FORMAT
+        ? RGBFB_R5G6B5 : (RGBFTYPE)bm->hx_rgb;
     return HX_P96_LOCK_COOKIE;
 }
 
@@ -3216,16 +3256,27 @@ HX_UNUSED static LONG hx_surface_copy(const void *src, ULONG src_pitch, void *ds
                                       ULONG dst_pitch, ULONG row_bytes, ULONG rows)
 {
     uint32_t y;
+    struct BitMap *bm = hx_p96_locked;
 
-    if (!hx_zz9000_blitter || !hx_p96_locked || !src || dst != hx_p96_locked->Planes[0] ||
-        dst_pitch != hx_p96_locked->BytesPerRow ||
-        !row_bytes || row_bytes > src_pitch || row_bytes > dst_pitch ||
-        !rows || rows > hx_p96_locked->Rows)
+    if (!hx_zz9000_blitter || !bm || !src || !dst || dst_pitch != bm->BytesPerRow ||
+        !row_bytes || row_bytes > src_pitch || row_bytes > dst_pitch || !rows || rows > bm->Rows)
         HX_FAIL("surface copy without a compatible source and locked destination");
     hx_zz9000_copy_attempts++;
-    if (hx_zz9000_copy_fail) {
-        hx_zz9000_refused = hx_p96_locked;
-        return AAR_E_INVAL;
+    if (bm == &hx_pub_screen.bm) {
+        uintptr_t off = (uintptr_t)dst - (uintptr_t)bm->Planes[0];
+
+        if (off / dst_pitch > bm->Rows - rows || off % dst_pitch + row_bytes > dst_pitch)
+            HX_FAIL("surface copy outside the public bitmap");
+        if (hx_zz9000_copy_fail || hx_pub_fault == HX_PUB_COPY_FAIL)
+            return AAR_E_INVAL;
+        hx_direct_at = hx_now;
+    } else {
+        if (dst != bm->Planes[0])
+            HX_FAIL("surface copy outside the staging bitmap");
+        if (hx_zz9000_copy_fail) {
+            hx_zz9000_refused = bm;
+            return AAR_E_INVAL;
+        }
     }
     for (y = 0; y < rows; y++)
         memcpy((uint8_t *)dst + y * dst_pitch, (const uint8_t *)src + y * src_pitch, row_bytes);
@@ -3309,7 +3360,7 @@ HX_UNUSED static void hx_p96_write_pixel_array(struct RenderInfo *ri, UWORD sx, 
                                                UWORD w, UWORD h)
 {
     (void)rp;
-    if (hx_p96_locked || hx_blit_pending || hx_zz9000_refused)
+    if (hx_locked_layer || hx_p96_locked || hx_blit_pending || hx_zz9000_refused)
         HX_FAIL("p96WritePixelArray before the staged blit was cleaned up");
     hx_pwa_calls++;
     hx_pwa_last_rgb = (int)ri->RGBFormat;
@@ -3680,8 +3731,11 @@ HX_UNUSED static LONG hx_surface_alloc(const aar_client_ext_zz9000 *ext, ULONG b
                                        ULONG *handle, void **mem)
 {
     uint32_t word = 0;
-    LONG rc = ext->surface_alloc(bytes, handle, &word);
+    LONG rc;
 
+    if (hx_surface_fail_at && --hx_surface_fail_at == 0)
+        return AAR_E_NOMEM;
+    rc = ext->surface_alloc(bytes, handle, &word);
     if (rc == AAR_OK)
         *mem = (void *)(uintptr_t)word;
     return rc;
@@ -3837,6 +3891,7 @@ HX_UNUSED static void hx_reset(void)
     hx_pub_mode_id = 0x50002UL;
     memset(&hx_pub_screen, 0, sizeof(hx_pub_screen));
     hx_surface_ext = 0;
+    hx_surface_fail_at = 0;
     hx_blank_rc = AAR_E_NOSYS;
     hx_blank_us = 0;
     hx_blank_calls = hx_tof_calls = 0;
@@ -3844,7 +3899,9 @@ HX_UNUSED static void hx_reset(void)
     hx_scale_calls = 0;
     memset(&hx_scale_last, 0, sizeof(hx_scale_last));
     memset(&hx_scale_named, 0, sizeof(hx_scale_named));
-    hx_blit_at = 0;
+    hx_blit_at = hx_direct_at = 0;
+    hx_locked_layer = NULL;
+    hx_pub_fault = HX_PUB_OK;
     hx_beam_frame = hx_beam_picture = hx_blit_us = 0;
     hx_exec_mem_in_arena = 0;
     hx_arena_mem_live = 0;
@@ -3933,6 +3990,8 @@ HX_UNUSED static void hx_reset(void)
 #define X_FREE_SCREEN_BUFFER(s, sb) hx_free_screen_buffer((s), (sb))
 #define X_LOCK_PUB_SCREEN(name) hx_lock_pub_screen((const char *)(name))
 #define X_UNLOCK_PUB_SCREEN(a, b) hx_unlock_pub_screen((a), (b))
+#define X_LOCK_LAYER(layer) hx_lock_layer(layer)
+#define X_UNLOCK_LAYER(layer) hx_unlock_layer(layer)
 #define X_SCREEN_TO_FRONT(s) hx_screen_to_front(s)
 #define X_SCROLL_VPORT(vp) hx_scroll_vport(vp)
 #define X_LOAD_RGB32(vp, t) hx_load_rgb32((vp), (t))

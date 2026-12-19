@@ -125,8 +125,8 @@ struct aar_serve_display_ops {
     void (*close)(void *ctx);
     /* The calls below serve the ops of API minor 6. All are optional and
      * synchronous. */
-    /* A single buffer display after each flip: show the surface (a window, a
-     * scaled screen). NULL: nothing to show. */
+    /* Show the submitted surface on each flip (a window or scaled screen).
+     * NULL: nothing to show. */
     void (*present)(void *ctx);
     /* DISPLAY_INFO: fill refresh_mhz, screen_width, screen_height and flags
      * (AAR_DISPINFO_*) of *out; the loop has set the surface size. NULL: the

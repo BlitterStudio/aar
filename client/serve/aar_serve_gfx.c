@@ -237,7 +237,7 @@ static int sleep_us(struct aar_serve *s, ULONG us)
  * that board's output starts a vertical blank, if the platform can say when
  * that is: the beam is then below the window. WaitTOF follows the chipset, not
  * the board, so the flip then skips it (gfx.blank_waited). Called once per
- * present, before the drawing that the beam can see, unless a staged window
+ * present, before the drawing that the beam can see, unless a window
  * copy is timed against the beam (wait_window_start). */
 static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 {
@@ -257,7 +257,7 @@ static void wait_board_blank(struct aar_serve *s, struct RastPort *rp)
 /* Margin of a window copy's start against the beam, both ways: the time the
  * task takes to wake and reach the card. */
 #define AAR_SERVE_BEAM_GUARD_US 500u
-/* aar-run times the whole BltBitMapRastPort; the card's copy itself is up to
+/* aar-run times the visible transfer call; the card's copy itself is up to
  * this much shorter (about 0.5 ms on an A4000/060 with a ZZ9000). For the earliest
  * start, which a shorter copy moves later, the copy counts as that short. */
 #define AAR_SERVE_COPY_CALL_US 1000u
@@ -407,54 +407,106 @@ static void drop_window_blit(struct aar_serve *s)
     }
 }
 
-static void prepare_window_blit(struct aar_serve *s)
+static int copy_window_rows(struct aar_serve *s, struct BitMap *bm,
+                            uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
-    struct BitMap *screen_bm;
-    const void *board;
+    struct RenderInfo dst = {0};
+    LONG lock = X_P96_LOCK_BITMAP(s, bm, &dst);
+    int copied = 0;
 
-    if (!s->gfx.surf_handle || s->gfx.scaled || !s->surfaces->can_copy)
-        return;
-    screen_bm = s->gfx.pub->RastPort.BitMap;
-    if (X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_RGBFORMAT) != s->gfx.surf_rgb)
-        return;
-    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_BOARDMEMBASE);
-    if (s->surfaces->can_copy(s->surfaces->ctx, s->gfx.surf_mem, board) != AAR_OK)
-        return;
-    s->gfx.surf_stage = X_P96_ALLOC_BITMAP(s, s->gfx.surf_w, s->gfx.surf_h,
-                                          s->gfx.surf_bpp * 8u, 0, screen_bm, s->gfx.surf_rgb);
+    if (!lock)
+        return 0;
+    if (dst.Memory && dst.RGBFormat == s->gfx.surf_ri.RGBFormat && dst.BytesPerRow > 0 &&
+        (x + w) * s->gfx.surf_bpp <= (uint32_t)dst.BytesPerRow) {
+        uint8_t *pixel = (uint8_t *)dst.Memory + y * (uint32_t)dst.BytesPerRow +
+                         x * s->gfx.surf_bpp;
+
+        copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_ri.Memory,
+                                   (ULONG)s->gfx.surf_ri.BytesPerRow, pixel,
+                                   (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
+    }
+    X_P96_UNLOCK_BITMAP(s, bm, lock);
+    return copied;
+}
+
+/* Probe before the beam wait, then check again under the same layer lock
+ * that protects the write. Only a single visible clip covering every pixel
+ * lets us bypass the blit without missing a SMART_REFRESH backing store. */
+static int direct_window(struct aar_serve *s, struct RastPort *rp, uint32_t x, uint32_t y,
+                         uint32_t w, uint32_t h, int draw)
+{
+    struct Layer *layer = rp->Layer;
+    struct Window *win = s->gfx.win;
+    struct ClipRect *clip;
+    int32_t left, top, right, bottom;
+    int ok;
+
+    X_LOCK_LAYER(layer);
+    clip = layer->ClipRect;
+    left = layer->bounds.MinX + (int32_t)x;
+    top = layer->bounds.MinY + (int32_t)y;
+    right = left + (int32_t)w - 1;
+    bottom = top + (int32_t)h - 1;
+    ok = clip && !clip->obscured && rp->BitMap == s->gfx.pub->RastPort.BitMap &&
+         left >= 0 && top >= 0 && right < s->gfx.pub->Width && bottom < s->gfx.pub->Height &&
+         right <= layer->bounds.MaxX - win->BorderRight &&
+         bottom <= layer->bounds.MaxY - win->BorderBottom &&
+         left >= clip->bounds.MinX && top >= clip->bounds.MinY &&
+         right <= clip->bounds.MaxX && bottom <= clip->bounds.MaxY;
+    if (ok && draw) {
+        X_WAIT_BLIT();
+        ok = copy_window_rows(s, rp->BitMap, (uint32_t)left, (uint32_t)top, w, h);
+    }
+    X_UNLOCK_LAYER(layer);
+    return ok;
+}
+
+static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t y,
+                             uint32_t w, uint32_t h, int direct, uint32_t *shown)
+{
+    int beam;
+
+    if (s->gfx.copy_direct != direct) {
+        s->gfx.copy_n = s->gfx.copy_next = 0;
+        s->gfx.copy_direct = direct;
+    }
+    beam = wait_window_start(s, rp, y, w, h, shown);
+    if (!beam)
+        wait_board_blank(s, rp);
+    return beam;
 }
 
 static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
                                uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     struct BitMap *bm = s->gfx.surf_stage;
-    struct RenderInfo dst = {0};
-    LONG lock;
-    int copied = 0, timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0, beam;
-    uint32_t t0, shown = 0;
+    int timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0, beam = 0;
+    uint32_t t0 = 0, shown = 0;
+    int copied = 0;
 
     if (!bm)
         return 0;
-    lock = X_P96_LOCK_BITMAP(s, bm, &dst);
-    if (lock) {
-        if (dst.RGBFormat == s->gfx.surf_ri.RGBFormat && dst.BytesPerRow > 0)
-            copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_mem,
-                                       (ULONG)s->gfx.surf_ri.BytesPerRow, dst.Memory,
-                                       (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
-        X_P96_UNLOCK_BITMAP(s, bm, lock);
+    /* A caller's surface hook was only promised a staging bitmap. */
+    if (s->surfaces == &zz_surface_ops && s->gfx.surf_alt && rp->Layer &&
+        (!timed || direct_window(s, rp, x, y, w, h, 0))) {
+        if (timed) {
+            beam = start_window_copy(s, rp, y, w, h, 1, &shown);
+            t0 = now_us(s);
+        }
+        copied = direct_window(s, rp, x, y, w, h, 1);
     }
     if (!copied) {
-        drop_window_blit(s);
-        return 0;
+        if (!copy_window_rows(s, bm, 0, 0, w, h)) {
+            drop_window_blit(s);
+            return 0;
+        }
+        if (timed) {
+            beam = start_window_copy(s, rp, y, w, h, 0, &shown);
+            t0 = now_us(s);
+        }
+        X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
+        X_WAIT_BLIT();
     }
-    beam = wait_window_start(s, rp, y, w, h, &shown);
-    if (!beam)
-        wait_board_blank(s, rp);
-    t0 = timed ? now_us(s) : 0u;
-    /* P96 owns the bitmap and the window clip rectangles. It may move
-     * the bitmap once unlocked; the app never sees its address. */
-    X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
-    X_WAIT_BLIT();
     if (timed) {
         uint32_t t1 = now_us(s);
 
@@ -498,7 +550,7 @@ static void display_op_present(void *ctx)
         w = s->gfx.surf_w < iw ? s->gfx.surf_w : iw;
         h = s->gfx.surf_h < ih ? s->gfx.surf_h : ih;
     }
-    /* The app's surface stays stable across presents, including the fallback. */
+    s->gfx.surf_ri.Memory = s->core.display.showing ? s->gfx.surf_alt : s->gfx.surf_mem;
     if (s->gfx.scaled) {
         wait_board_blank(s, rp);
         write_scaled(s, &s->gfx.surf_ri, rp, ox + x, oy + y, w, h);
@@ -774,6 +826,9 @@ static void release_surface(struct aar_serve *s)
         (void)s->surfaces->scale_target(s->surfaces->ctx, s->gfx.surf_mem, NULL, 0, 0, 0);
         s->gfx.scale_named = 0;
     }
+    free_stable(s, s->gfx.surf_alt, s->gfx.surf_alt_handle, s->gfx.surf_bytes);
+    s->gfx.surf_alt = NULL;
+    s->gfx.surf_alt_handle = 0;
     free_stable(s, s->gfx.surf_mem, s->gfx.surf_handle, s->gfx.surf_bytes);
     s->gfx.surf_mem = NULL;
     s->gfx.surf_handle = 0;
@@ -1213,25 +1268,17 @@ static struct Screen *open_p96_screen(struct aar_serve *s, ULONG mode,
     return scr;
 }
 
-/* A window or scaled surface uses a stable allocation in the app's format.
- * The platform can supply it. Otherwise try public memory; if AARSharedToken
- * cannot name it, the display falls back to a screen of its own. */
-static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
-                        uint32_t format, struct staged_surface *st,
-                        ULONG *token, ULONG *pitch)
+/* Only the primary page can fall back to Exec memory. A second page must
+ * qualify for the same on-board copy as the first. */
+static int alloc_stable(struct aar_serve *s, ULONG bytes, int allow_public,
+                        void **pixels, ULONG *id, ULONG *token)
 {
-    ULONG row = w * (aar_serve_display_depth(format) / 8u);
-    ULONG stride = (row + 15u) & ~15u;
-    ULONG bytes, handle = 0;
+    ULONG handle = 0;
     LONG rc;
     void *mem = NULL;
 
-    memset(st, 0, sizeof(*st));
-    /* RenderInfo.BytesPerRow is a WORD. */
-    if (w == 0 || h == 0 || w > AAR_SERVE_SCREEN_MAX || h > AAR_SERVE_SCREEN_MAX ||
-        stride > 32767u || !claim_check(s))
+    if (!claim_check(s))
         return 0;
-    bytes = stride * h;
     rc = s->surfaces->alloc(s->surfaces->ctx, bytes, &handle, &mem);
     if (rc == AAR_OK) {
         if (!handle || !mem) {
@@ -1239,7 +1286,7 @@ static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
                 s->surfaces->free(s->surfaces->ctx, handle);
             return 0;
         }
-    } else if (rc == AAR_E_NOSYS) {
+    } else if (rc == AAR_E_NOSYS && allow_public) {
         mem = X_ALLOC_MEM(bytes, MEMF_PUBLIC | MEMF_CLEAR);
         if (!mem)
             return 0;
@@ -1251,10 +1298,26 @@ static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
         free_stable(s, mem, handle, bytes);
         return 0;
     }
-    st->mem = mem;
-    st->handle = handle;
-    st->bytes = bytes;
-    st->ri.Memory = mem;
+    *pixels = mem;
+    *id = handle;
+    return 1;
+}
+
+static int make_surface(struct aar_serve *s, uint32_t w, uint32_t h,
+                        uint32_t format, struct staged_surface *st,
+                        ULONG *token, ULONG *pitch)
+{
+    ULONG row = w * (aar_serve_display_depth(format) / 8u);
+    ULONG stride = (row + 15u) & ~15u;
+
+    /* RenderInfo.BytesPerRow is a WORD. */
+    if (w == 0 || h == 0 || w > AAR_SERVE_SCREEN_MAX || h > AAR_SERVE_SCREEN_MAX ||
+        stride > 32767u)
+        return 0;
+    st->bytes = stride * h;
+    if (!alloc_stable(s, st->bytes, 1, &st->mem, &st->handle, token))
+        return 0;
+    st->ri.Memory = st->mem;
     st->ri.BytesPerRow = (WORD)stride;
     st->ri.pad = 0;
     st->ri.RGBFormat = (RGBFTYPE)format_rgb(format);
@@ -1274,6 +1337,37 @@ static void adopt_surface(struct aar_serve *s, const struct staged_surface *st,
     s->gfx.surf_w = w;
     s->gfx.surf_h = h;
     s->gfx.surf_bpp = aar_serve_display_depth(format) / 8u;
+}
+
+/* Keep the staging bitmap even if a second shared page is unavailable.
+ * Only stable allocations can be named to the app, never the movable bitmap. */
+static ULONG prepare_window_blit(struct aar_serve *s)
+{
+    struct BitMap *screen_bm;
+    const void *board;
+    void *alt;
+    ULONG token, handle;
+
+    if (!s->gfx.surf_handle || s->gfx.scaled || !s->surfaces->can_copy)
+        return 0;
+    screen_bm = s->gfx.pub->RastPort.BitMap;
+    if (X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_RGBFORMAT) != s->gfx.surf_rgb)
+        return 0;
+    board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, screen_bm, P96BMA_BOARDMEMBASE);
+    if (s->surfaces->can_copy(s->surfaces->ctx, s->gfx.surf_mem, board) != AAR_OK)
+        return 0;
+    s->gfx.surf_stage = X_P96_ALLOC_BITMAP(s, s->gfx.surf_w, s->gfx.surf_h,
+                                          s->gfx.surf_bpp * 8u, 0, screen_bm, s->gfx.surf_rgb);
+    if (!s->gfx.surf_stage || s->cfg.display_strategy == AAR_SERVE_DISPLAY_SINGLE ||
+        !alloc_stable(s, s->gfx.surf_bytes, 0, &alt, &handle, &token))
+        return 0;
+    if (s->surfaces->can_copy(s->surfaces->ctx, alt, board) != AAR_OK) {
+        free_stable(s, alt, handle, s->gfx.surf_bytes);
+        return 0;
+    }
+    s->gfx.surf_alt = alt;
+    s->gfx.surf_alt_handle = handle;
+    return token;
 }
 
 /* The IDCMP classes of the input window. The pointer position is a delta unless
@@ -1307,7 +1401,7 @@ static uint32_t finish_features(struct aar_serve *s, uint32_t flags, uint32_t fe
  * keep a screen of their own (their palette would change the public screen's). */
 static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
                                uint32_t format, uint32_t flags, ULONG *pitch,
-                               ULONG *front, uint32_t *features_out)
+                               ULONG *front, ULONG *back, uint32_t *features_out)
 {
     int input = !(s->cfg.flags & AAR_SERVEF_NO_INPUT_WINDOW);
     int size = input && (flags & AAR_DISPLAY_RESIZABLE);
@@ -1363,7 +1457,7 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
         s->gfx.input_win = win;
     adopt_surface(s, &pin, w, h, format);
     s->gfx.scaled = (flags & AAR_DISPLAY_SCALE) != 0;
-    prepare_window_blit(s);
+    *back = prepare_window_blit(s);
     s->gfx.scr_w = (uint32_t)pub->Width;
     s->gfx.scr_h = (uint32_t)pub->Height;
     s->gfx.mode_id = X_GET_VP_MODE_ID(&pub->ViewPort);
@@ -1396,10 +1490,10 @@ static int open_screen(struct aar_serve *s, uint32_t w, uint32_t h,
         return 0;
     *features_out = 0;
     if ((flags & AAR_DISPLAY_WINDOW) &&
-        open_window_display(s, w, h, format, flags, &pitch, &front, features_out)) {
+        open_window_display(s, w, h, format, flags, &pitch, &front, &back, features_out)) {
         *pitch_out = pitch;
         *front_out = front;
-        *back_out = 0;
+        *back_out = back;
         *spare_out = 0;
         s->gfx.flip_pending = 0;
         s->gfx.safe_pending = 0;
@@ -1669,7 +1763,7 @@ static void display_op_resize(void *ctx, const struct aar_serve_req *req,
     }
     release_surface(s);
     adopt_surface(s, &pin, w, h, format);
-    prepare_window_blit(s);
+    done->out[AAR_R_DISPLAY_OPEN_BACK] = prepare_window_blit(s);
     update_fit(s);
     done->result = AAR_OK;
     done->out[AAR_R_DISPLAY_OPEN_PITCH] = pitch;
