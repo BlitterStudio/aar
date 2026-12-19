@@ -334,15 +334,19 @@ static int window_beam_phase(struct aar_serve *s, const void *board,
                              uint32_t *phase, uint32_t *at)
 {
     uint32_t frame = s->gfx.beam_frame_us, picture = s->gfx.beam_picture_us;
-    uint32_t i, t = 0, start = now_us(s);
+    uint32_t i, t = 0, start = 0;
     ULONG us = 0;
 
-    /* A zero only says we are somewhere in blank. Wait for line zero. */
+    /* A zero only says we are somewhere in blank. Wait for line zero.
+     * Time the blank from the first sample: the task can be preempted
+     * before that read, while the previous picture is still visible. */
     for (i = 0; i < AAR_SERVE_BEAM_POLLS; i++) {
         if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
             us >= AAR_SERVE_BLANK_MAX_US)
             return 0;
         t = now_us(s);
+        if (!i)
+            start = t;
         if (us || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)
             break;
     }
