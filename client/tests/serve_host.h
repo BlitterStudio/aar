@@ -2666,6 +2666,7 @@ HX_UNUSED static unsigned hx_surface_fail_at; /* fail the nth surface allocation
 HX_UNUSED static LONG hx_blank_rc;
 HX_UNUSED static ULONG hx_blank_us;
 HX_UNUSED static unsigned long hx_blank_calls;
+HX_UNUSED static unsigned long hx_blank_fail_at; /* one unavailable beam sample */
 HX_UNUSED static uint32_t hx_blank_delay_us; /* preemption before the next register read */
 /* What surface_scale_target answers, and its calls: the last one and the
  * last one with rows. */
@@ -3306,6 +3307,8 @@ HX_UNUSED static LONG hx_scanout_blank_in(const void *board, ULONG *us)
 {
     hx_blank_calls++;
     *us = 0;
+    if (hx_blank_calls == hx_blank_fail_at)
+        return AAR_E_NOSYS;
     if (hx_blank_rc != AAR_OK)
         return hx_blank_rc;
     if ((uintptr_t)board != hx_pub_board_mem_base)
@@ -3900,6 +3903,7 @@ HX_UNUSED static void hx_reset(void)
     hx_blank_us = 0;
     hx_blank_calls = hx_tof_calls = 0;
     hx_blank_delay_us = 0;
+    hx_blank_fail_at = 0;
     hx_scale_rc = AAR_E_NOSYS;
     hx_scale_calls = 0;
     memset(&hx_scale_last, 0, sizeof(hx_scale_last));

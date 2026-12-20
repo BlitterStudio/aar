@@ -313,11 +313,9 @@ static int learn_beam(struct aar_serve *s, const void *board)
     return 1;
 }
 
-/* Only the built-in ZZ9000 adapter copies directly. Cache maintenance
- * walks the destination span, including pitch gaps, before the first
- * store. On the A4000 it took up to 6.2 ms for 5.1 MB. Allow 1 us per
- * 768 bytes plus half a millisecond for the fixed cost. The call's
- * measured total bounds this estimate on cards without that walk. */
+/* Only the built-in ZZ9000 adapter copies directly. The slow cache
+ * preparation walks the destination span, including pitch gaps, before
+ * the first store. On the A4000 it took up to 6.2 ms for 5.1 MB. */
 static uint32_t direct_setup_us(struct aar_serve *s, struct BitMap *bm,
                                 uint32_t row_bytes, uint32_t h)
 {
@@ -370,15 +368,21 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
     struct Window *win = s->gfx.win;
     const void *board;
     uint32_t frame, picture, phase, lo = ~0u, hi = 0, i, wait, t, top_us;
-    uint32_t first = 0, height_us;
+    uint32_t first = 0, transfer = 0, height_us;
     int32_t top;
 
     if (!(s->core.display.flags & AAR_DISPLAY_VSYNC) || !s->surfaces->blank_in ||
         !rp->BitMap || !win || !s->gfx.pub || !s->gfx.scr_h || s->gfx.beam_failed ||
         (!s->gfx.copy_n && !s->gfx.copy_direct))
         return 0;
-    if (s->gfx.copy_direct)
-        first = direct_setup_us(s, rp->BitMap, w * s->gfx.surf_bpp, h);
+    if (s->gfx.copy_direct) {
+        uint32_t row_bytes = w * s->gfx.surf_bpp;
+
+        first = direct_setup_us(s, rp->BitMap, row_bytes, h);
+        /* The pixels alone took at least 7.2 ms for 5 MB on the A4000.
+         * Allow a faster writer. Pitch gaps cost no transfer time. */
+        transfer = row_bytes * h / 768u;
+    }
     board = (const void *)(uintptr_t)X_P96_BITMAP_ATTR(s, rp->BitMap, P96BMA_BOARDMEMBASE);
     if (!s->gfx.beam_frame_us && !learn_beam(s, board))
         return 0;
@@ -405,20 +409,26 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
         uint32_t overhead = AAR_SERVE_COPY_CALL_US + (s->gfx.copy_direct ? 1000u : 0u);
 
         lo = lo > overhead ? lo - overhead : 0u;
+        /* An idle second core can prepare the caches without walking
+         * the span. Only shorten the allowance when even the longest
+         * recent call leaves less time for setup after moving the pixels.
+         * Keep at least the call allowance if the transfer model fits. */
         if (first > hi)
             first = hi;
+        if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)
+            first = hi - transfer;
     } else {
-        /* First direct copy: allow a faster writer than the measured
-         * 5 MB in 9 ms, without counting on any preparation delay. */
-        lo = w * h * s->gfx.surf_bpp / 640u;
+        /* First direct copy: count on no delay before the first store. */
+        lo = transfer;
     }
     top_us = (uint32_t)top * picture / s->gfx.scr_h;
     height_us = h * picture / s->gfx.scr_h;
     if (!window_beam_phase(s, board, &phase, &t))
         return 0;
-    /* A delayed wake can miss the whole interval. Read the card again
-     * before taking the locks, with at most one corrective sleep. */
-    for (i = 0; i < 2u; ++i) {
+    /* A delayed wake can miss the whole interval, even on the first
+     * correction. Recheck before taking the locks, but bound the wait
+     * if the task keeps getting preempted or no start fits. */
+    for (i = 0; i < 3u; ++i) {
         uint32_t before = t;
 
         wait = aar_serve_window_start_in(frame, phase, top_us, height_us, lo, hi,
@@ -524,8 +534,14 @@ static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t 
         s->gfx.copy_h = h;
     }
     beam = wait_window_start(s, rp, y, w, h, shown);
-    if (!beam)
+    if (!beam) {
         wait_board_blank(s, rp);
+        /* A missed phase sample need not mean the clock is gone. If
+         * the blank wait got an answer, place a direct copy again:
+         * starting near the end of blank can split the top rows. */
+        if (direct && s->gfx.blank_waited && !s->gfx.beam_failed)
+            beam = wait_window_start(s, rp, y, w, h, shown);
+    }
     return beam;
 }
 
