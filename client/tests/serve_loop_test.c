@@ -3940,6 +3940,123 @@ static void check_staged_window_flip(struct comp *c, uint32_t id)
     CHECK(!hx_pwa_calls && !hx_p96_frees && !hx_locked_layer && !hx_p96_locked);
 }
 
+/* Keep both shared pages and the stage small, but use a wide public bitmap.
+ * The beam reaches row 15 at 600 us and clears the 240 rows at 10200 us.
+ * The pitched span allows 5919 us before the first store, while the pixels
+ * alone need at least 180 us of a measured copy. */
+static void open_timed_direct_window(struct comp *c, struct Layer *layer, struct ClipRect *clip)
+{
+    struct BitMap *bm = &hx_pub_screen.bm;
+
+    hx_enable_zz9000_window_blit();
+    hx_blank_rc = AAR_OK;
+    hx_beam_frame = 16667;
+    hx_beam_picture = 16000;
+    hx_blit_us = 5850;
+    hx_pub_w = 320;
+    hx_pub_h = 400;
+    make_serve();
+    CHECK(call(AAR_OP_DISPLAY_OPEN, 20, 144u, 240u, AAR_FMT_BGRA8888,
+               AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC, 0, 0, c) && c->result == AAR_OK);
+    CHECK(c->out[AAR_R_DISPLAY_OPEN_BACK] && hx_p96_allocs == 1);
+    *clip = (struct ClipRect){NULL, 0, {12, 15, 155, 254}};
+    *layer = (struct Layer){clip, {8, 4, 159, 258}};
+    hx_cur_window->LeftEdge = layer->bounds.MinX;
+    hx_cur_window->TopEdge = layer->bounds.MinY;
+    hx_cur_window->RPort->Layer = layer;
+    bm->hx_width = 4352;
+    bm->BytesPerRow = bm->hx_width * 4u;
+    bm->Planes[0] = hx_alloc(bm->BytesPerRow * bm->Rows, 0);
+    put_be(surface_mem(c), 21);
+    flip_window(c, 21, 0);
+    CHECK(screen_px4(12, 15) == 21);
+}
+
+static void test_a_direct_window_copy_uses_the_measured_time_left_for_setup(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+
+    setup("display_window_direct_timing");
+    open_timed_direct_window(&c, &layer, &clip);
+    /* At most 5670 us of the 5850 us call can precede the first store.
+     * With the 500 us guard, row 15 permits a start through 11097 us. */
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 15) == 22);
+    CHECK(hx_direct_at >= frame + 11000u && hx_direct_at <= frame + 11097u);
+
+    /* A slower call can include the full span walk. Start it safely, then
+     * request the next copy at the same 11 ms phase, now past 10848 us. */
+    hx_blit_us = 15000;
+    frame = next_beam_frame();
+    hx_now = frame + 8000u;
+    put_be(surface_mem(&c), 23);
+    flip_window(&c, 23, 0);
+    CHECK(screen_px4(12, 15) == 23);
+    CHECK(hx_direct_at >= frame + 8000u && hx_direct_at <= frame + 10848u);
+
+    hx_blit_us = 5850;
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    put_be(surface_mem(&c), 24);
+    flip_window(&c, 24, 0);
+    CHECK(screen_px4(12, 15) == 24);
+    /* A copy as short as 3850 us must finish behind the last row. */
+    CHECK(hx_direct_at >= frame + hx_beam_frame + 6850u &&
+          hx_direct_at <= frame + hx_beam_frame + 10848u);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void delay_beam_read(void *arg)
+{
+    (void)arg;
+    /* A wake aimed at 6850 us lands about 2 ms into the next picture. */
+    hx_blank_delay_us = hx_beam_frame - 6850u + 2000u;
+}
+
+static void test_a_direct_window_copy_waits_after_two_late_wakes(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+
+    setup("display_window_direct_late");
+    open_timed_direct_window(&c, &layer, &clip);
+    frame = next_beam_frame();
+    hx_now = frame + 2000u;
+    hx_sched(1000u, delay_beam_read, NULL);
+    hx_sched(hx_beam_frame + 1000u, delay_beam_read, NULL);
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 15) == 22);
+    /* Both wakes miss the safe interval. Take the next one, not a later
+     * refresh, and do not let the copy catch the beam at the last row. */
+    CHECK(hx_direct_at >= frame + 2u * hx_beam_frame + 6850u &&
+          hx_direct_at <= frame + 2u * hx_beam_frame + 11097u);
+
+    /* The phase read fails, but the next sample can time the blank.
+     * Starting at that blank would let the beam catch the top rows.
+     * Reacquire the phase and use the next safe interval. */
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    hx_blank_fail_at = hx_blank_calls + 1;
+    put_be(surface_mem(&c), 23);
+    flip_window(&c, 23, 0);
+    CHECK(screen_px4(12, 15) == 23);
+    CHECK(hx_direct_at >= frame + hx_beam_frame + 6850u &&
+          hx_direct_at <= frame + hx_beam_frame + 11097u);
+    CHECK(!hx_tof_calls);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
 static void test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused(void)
 {
     struct comp c;
@@ -6099,6 +6216,8 @@ static const struct {
     T(test_a_window_display_blits_changed_pixels_without_host_transfer),
     T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
     T(test_a_direct_window_copy_leaves_time_for_the_first_store),
+    T(test_a_direct_window_copy_uses_the_measured_time_left_for_setup),
+    T(test_a_direct_window_copy_waits_after_two_late_wakes),
     T(test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused),
     T(test_a_window_keeps_one_surface_when_the_second_allocation_fails),
     T(test_a_window_display_draws_through_p96_when_the_card_copy_is_unavailable_or_refused),

@@ -256,16 +256,23 @@ the size changes or the path switches between direct and staged copies.
 
 The loop aims to write each row after the beam passes it and before it comes
 back. A direct ZZ9000 copy can spend several milliseconds preparing the
-destination before writing the first pixel. The loop allows for that delay
-from the bitmap pitch and window height, and checks when the last row will
-finish separately. For the first direct copy it estimates the transfer time
-from the number of pixel bytes. The first staged copy starts at the blank.
+destination before writing the first pixel. The loop estimates that delay
+from the bitmap pitch and window height. When even the slowest recent copy
+leaves less time for preparation after transferring the pixels, the loop
+can start later in the same refresh. It still checks when the last row
+will finish against the full copy time. The first direct copy uses the
+pixel count and format to estimate transfer time. The first staged copy
+starts at the blank.
 
 A flip timed against the beam waits until the next refresh reaches the first
 row before it completes. If no start meets both deadlines, the loop favours
-staying behind the beam. Timing is approximate. A late wakeup or a change
-in copy speed can still cause tearing. If the loop cannot learn when blank
-ends, it keeps using the blank wait. Scaled displays and `p96WritePixelArray`
+staying behind the beam. If the task wakes up late before a direct copy,
+the loop checks the beam again and can sleep up to twice more before
+locking the window. Timing is approximate. A late wakeup or a change
+in copy speed can still cause tearing. If a timing sample fails but the
+board answers the next blank request, the loop checks the beam again
+before a direct copy. If the loop cannot learn when blank ends, it keeps
+using the blank wait. Scaled displays and `p96WritePixelArray`
 also use that wait.
 
 A scaled display on a screen of its own can be drawn by the platform. When

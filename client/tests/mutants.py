@@ -1251,11 +1251,23 @@ mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
        ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
         "        0 || (us && !sleep_us(s, us)))"))
 mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
-       ("    beam = wait_window_start(s, rp, y, w, h, shown);\n    if (!beam)\n        wait_board_blank(s, rp);",
-        "    beam = 0;\n    wait_board_blank(s, rp);"))
+       ("    beam = wait_window_start(s, rp, y, w, h, shown);\n    if (!beam) {",
+        "    beam = 0;\n    if (!beam) {"))
+mutant("window-copy-starts-at-recovered-blank", "display_window_direct_late", SG,
+       ("        if (direct && s->gfx.blank_waited && !s->gfx.beam_failed)",
+        "        if (0)"))
 mutant("window-copy-timed-by-another-size", "display_window_beam", SG,
        ("    if (s->gfx.copy_direct != direct || s->gfx.copy_w != w || s->gfx.copy_h != h) {",
         "    if (s->gfx.copy_direct != direct) {"))
+mutant("window-copy-counts-pixels-as-setup", "display_window_direct_timing", SG,
+       ("            first = hi - transfer;", "            first = hi;"))
+mutant("window-copy-forgets-slow-setup", "display_window_direct_timing", SG,
+       ("        if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)",
+        "        if (lo >= transfer + AAR_SERVE_COPY_CALL_US && first > lo - transfer)"),
+       ("            first = hi - transfer;", "            first = lo - transfer;"))
+mutant("window-copy-trusts-late-correction", "display_window_direct_late", SG,
+       ("    for (i = 0; i < 3u; ++i) {\n        uint32_t before = t;",
+        "    for (i = 0; i < 2u; ++i) {\n        uint32_t before = t;"))
 mutant("window-copy-guesses-the-phase-in-the-blank", "display_window_beam_blank", SG,
        ("        if (us || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)",
         "        if (1 || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)"),
