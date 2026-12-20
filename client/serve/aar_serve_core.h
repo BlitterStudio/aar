@@ -1122,6 +1122,9 @@ uint32_t aar_serve_display_vblank_wait_us(const struct aar_serve_display *d,
 
 /* ---- Display geometry, pointer and text (pure) -------------------------- */
 
+/* Time needed before the beam reaches the first row to meet both row deadlines. */
+uint32_t aar_serve_window_lead(uint32_t height, uint32_t copy_max, uint32_t first_max);
+
 /* When to start copying a frame into a window, so that the board's output
  * shows each frame whole. All times in microseconds and below 65536: frame is
  * the output's frame period; phase how far it is into the current frame,

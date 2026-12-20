@@ -62,7 +62,7 @@ struct viewer {
     aar_surface surface;
     uint32_t window_w, window_h, interval;
     uint64_t deadline;
-    int fullscreen, dirty, quit;
+    int fullscreen, dirty, quit, flip_pending;
 };
 
 static char diagnostic[160];
@@ -388,6 +388,28 @@ static const char *image_name(const struct playlist *p)
     return name;
 }
 
+/* Keep at most one flip in flight. A failed presentation can leave the
+ * pages in their original order: never submit the wrong one. */
+static int finish_flip(struct viewer *a)
+{
+    if (!a->flip_pending)
+        return AAR_OK;
+    int rc;
+    while ((rc = aar_display_flip_idle()) == 0) {
+        if (aar_should_stop())
+            return AAR_E_IO;
+        aar_yield();
+    }
+    if (rc < 0)
+        return rc;
+    void *next = a->surface.front;
+    rc = aar_display_refresh(&a->surface);
+    if (rc != AAR_OK)
+        return rc;
+    a->flip_pending = 0;
+    return a->surface.back == next ? AAR_OK : AAR_E_IO;
+}
+
 static int draw(struct viewer *a)
 {
     aar_surface *s = &a->surface;
@@ -396,6 +418,8 @@ static int draw(struct viewer *a)
     ex_canvas c;
     if (!ex_canvas_init(&c, s))
         return AAR_E_NOSYS;
+    if (a->flip_pending)
+        c.pixels = s->front;
 
     int top = a->fullscreen ? 0 : min_int(TOP, c.height);
     int bottom = a->fullscreen ? c.height : max_int(top, c.height - BOTTOM);
@@ -434,7 +458,15 @@ static int draw(struct viewer *a)
         }
         ex_text(&c, PAD, bottom + 7, status, 1, 0xd9e6f4);
     }
-    int rc = aar_display_flip(s->id);
+    int rc = finish_flip(a);
+    if (rc != AAR_OK)
+        return rc;
+    if (s->caps & AAR_DISPCAP_RENDER_AHEAD) {
+        rc = aar_display_flip_async(s->id);
+        a->flip_pending = rc == AAR_OK;
+        return rc;
+    }
+    rc = aar_display_flip(s->id);
     return rc == AAR_OK ? aar_display_refresh(s) : rc;
 }
 
@@ -624,7 +656,7 @@ static int open_display(struct viewer *a, uint32_t w, uint32_t h, int fullscreen
 {
     uint32_t flags = AAR_DISPLAY_POINTER_ABS | AAR_DISPLAY_CLOSE_REQUEST;
     if (!fullscreen)
-        flags |= AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE;
+        flags |= AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE | AAR_DISPLAY_VSYNC;
     int rc = aar_display_open(w, h, AAR_FMT_BGRA8888, flags, &a->surface);
     if (rc != AAR_OK)
         return rc;
@@ -639,6 +671,9 @@ static int open_display(struct viewer *a, uint32_t w, uint32_t h, int fullscreen
 static int switch_display(struct viewer *a)
 {
     uint32_t w = a->window_w, h = a->window_h;
+    int rc = finish_flip(a);
+    if (rc != AAR_OK)
+        return rc;
     if (!a->fullscreen) {
         aar_display_info info = { .size = sizeof(info) };
         if (aar_display_get_info(a->surface.id, &info) == AAR_OK &&
@@ -648,7 +683,7 @@ static int switch_display(struct viewer *a)
             h = info.screen_height;
         }
     }
-    int rc = aar_display_close(a->surface.id);
+    rc = aar_display_close(a->surface.id);
     if (rc != AAR_OK)
         return rc;
     a->surface.id = 0;
@@ -770,7 +805,9 @@ static int show(struct viewer *a)
                 if (!a->fullscreen && (s->caps & AAR_DISPCAP_RESIZE) &&
                     e->dx > 0 && e->dy > 0 &&
                     e->dx <= (int)AAR_DISPLAY_MAX_DIM && e->dy <= (int)AAR_DISPLAY_MAX_DIM) {
-                    rc = aar_display_resize(s->id, (uint32_t)e->dx, (uint32_t)e->dy, s);
+                    rc = finish_flip(a);
+                    if (rc == AAR_OK)
+                        rc = aar_display_resize(s->id, (uint32_t)e->dx, (uint32_t)e->dy, s);
                     if (rc != AAR_OK)
                         return failed("could not resize display", rc);
                     a->window_w = s->width;

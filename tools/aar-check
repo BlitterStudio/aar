@@ -36,7 +36,7 @@ import sys
 # AAR_API_MINOR_APP (the minor AAR_NOTE() declares).
 # tests/aar_check_test.py compares these numbers with the header.
 AAR_API_MAJOR = 0
-AAR_API_MINOR = 8
+AAR_API_MINOR = 9
 AAR_API_MINOR_OLDEST = 6
 AAR_API_MINOR_APP = 7
 # The first minor whose image rules allow a RELR table (spec 2.2 rule 5).

@@ -255,6 +255,10 @@ A left drag pans when the client provides absolute pointer positions.
 `0` fits the picture, F switches between fit and actual size, and Esc
 closes the window.
 
+The window requests VSYNC. With `AAR_DISPCAP_RENDER_AHEAD`, the viewer
+draws the next frame while the client copies the last one. Otherwise
+it waits for each flip before drawing again.
+
 From a Shell, use `imageview [IMAGE ...]` as the app and its arguments, or
 open the window without arguments. The Open requester follows the
 launcher's file access settings. For a trusted copy of this app, `ABS=YES`

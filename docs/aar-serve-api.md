@@ -260,16 +260,20 @@ destination before writing the first pixel. The loop estimates that delay
 from the bitmap pitch and window height. When even the slowest recent copy
 leaves less time for preparation after transferring the pixels, the loop
 can start later in the same refresh. It still checks when the last row
-will finish against the full copy time. The first direct copy uses the
-pixel count and format to estimate transfer time. The first staged copy
-starts at the blank.
+will finish against the full copy time. For every direct copy, the loop
+allows for the pixels to move as fast as the pixel count and format
+predict, even after several slower frames. The first staged copy starts
+at the blank.
 
 A flip timed against the beam waits until the next refresh reaches the first
 row before it completes. If no start meets both deadlines, the loop favours
 staying behind the beam. If the task wakes up late before a direct copy,
 the loop checks the beam again and can sleep up to twice more before
-locking the window. Timing is approximate. A late wakeup or a change
-in copy speed can still cause tearing. If a timing sample fails but the
+locking the window. If the locks take too long to start the copy in
+that interval, the loop releases both locks and schedules the copy again.
+A second missed interval sends the frame through the staging bitmap.
+Timing is approximate. A late wakeup or a change in copy speed can still
+cause tearing. If a timing sample fails but the
 board answers the next blank request, the loop checks the beam again
 before a direct copy. If the loop cannot learn when blank ends, it keeps
 using the blank wait. Scaled displays and `p96WritePixelArray`
@@ -285,6 +289,11 @@ so the loop sees none of them; a flip that does reach the loop is drawn as
 before. The loop calls it again with `rows` 0 before it frees the surface.
 The screen stays open until the app's display is closed or the app has
 ended, as for a screen whose bitmaps the app draws into.
+
+The built-in unscaled window reports `AAR_DISPCAP_RENDER_AHEAD` when it
+gets two shared pages and the app did not request LATEST. Only a flip
+reads the submitted page. The loop checks the new pair on each resize,
+so losing the second allocation also removes the capability.
 
 A platform that requests scanout reporting can get the owning screen's bitmap
 token in the spare word of `DISPLAY_OPEN`, with `AAR_DISP_REPLY_SCANOUT`. The

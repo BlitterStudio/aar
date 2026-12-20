@@ -40,20 +40,15 @@ extern "C" {
 /* ---- Versioning (spec 3.6) ------------------------------------------------ */
 
 #define AAR_API_MAJOR 0u
-#define AAR_API_MINOR 8u
+#define AAR_API_MINOR 9u
 /* The oldest minor whose table layout this header describes. Before 1.0 a
  * minor may move slots (0.6 did), so a runtime built from this header refuses
  * a note with an api_minor_required below this value as well as one above
- * AAR_API_MINOR (spec 3.6). Minors 7 and 8 only append (8 adds the RELR
- * relocation table of spec 2.2 and no slot), so 0.6 apps still load. */
+ * AAR_API_MINOR (spec 3.6). Minors 7 through 9 preserve the 0.6 ABI. */
 #define AAR_API_MINOR_OLDEST 6u
-/* The newest minor that added something an app's code can use: a slot, a
- * group, a constant or a structure field. AAR_NOTE() declares it, so an app
- * rebuilt with this header still loads on every runtime that has what its code
- * can reach. A minor that only adds an image feature (8: the RELR relocation
- * table of spec 2.2) leaves it; the tool that writes the feature raises the
- * image's note itself (tools/aar-pack-relocs). A minor that adds slots,
- * groups, constants or fields moves it to that minor (spec 2.3, 3.6). */
+/* Default image requirement (spec 2.3, 3.6). The packer raises it for RELR
+ * (minor 8). An optional output capability (minor 9) needs no newer image:
+ * an older runtime leaves the bit clear. */
 #define AAR_API_MINOR_APP 7u
 #define AAR_API_VERSION ((AAR_API_MAJOR << 16) | AAR_API_MINOR)
 
@@ -472,6 +467,7 @@ typedef struct aar_locale_info {
 #define AAR_DISPCAP_SCALED        (1u << 8)  /* the client scales the surface */
 #define AAR_DISPCAP_PRESENT_FEEDBACK (1u << 9) /* tracked presents are supported */
 #define AAR_DISPCAP_PALETTE_SYNC  (1u << 10) /* minor 7: palette changes are shown with the next flipped frame */
+#define AAR_DISPCAP_RENDER_AHEAD  (1u << 11) /* minor 9: async submission releases the old front for drawing */
 
 /* Flags for aar_display_present(). With neither flag, flip synchronously. */
 #define AAR_PRESENT_ASYNC (1u << 0) /* asynchronous buffer flip */
@@ -1140,6 +1136,9 @@ void     aar_unmap_file(const void *data);
 int      aar_display_open(uint32_t w, uint32_t h, uint32_t format,
                           uint32_t flags, aar_surface *out);
 int      aar_display_flip(uint32_t id);
+/* Only with RENDER_AHEAD, a successful async pixel flip (also PRESENT_ASYNC)
+ * lets the app draw into the pre-submit front. Leave back untouched. Wait
+ * for idle and refresh before submitting again; check back is the page drawn. */
 int      aar_display_flip_async(uint32_t id);
 /* 1 when the last queued flip has been shown, 0 while pending, negative on
  * error. */

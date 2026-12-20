@@ -807,7 +807,7 @@ static void test_palette_refused(void)
 #define NEW_CAPS (AAR_DISPCAP_WINDOW | AAR_DISPCAP_RESIZE | AAR_DISPCAP_POINTER_ABS | AAR_DISPCAP_TEXT_INPUT | \
                   AAR_DISPCAP_CLOSE_REQUEST | AAR_DISPCAP_SCALED)
 #define ALL_CAPS (AAR_DISPCAP_ASYNC | AAR_DISPCAP_LATEST | AAR_DISPCAP_CLUT8 | \
-                  AAR_DISPCAP_PRESENT_FEEDBACK | NEW_CAPS)
+                  AAR_DISPCAP_PRESENT_FEEDBACK | AAR_DISPCAP_RENDER_AHEAD | NEW_CAPS)
 
 /* A client that does not serve a call answers AAR_E_NOSYS (spec 8.2). The row then passes and says so. */
 static int not_served(struct conf_test *t, int rc, const char *call)
@@ -850,6 +850,28 @@ static const uint32_t new_flag_caps[] = {
 #define ALL_NEW_FLAGS (AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE | AAR_DISPLAY_POINTER_ABS | \
                        AAR_DISPLAY_TEXT_INPUT | AAR_DISPLAY_CLOSE_REQUEST | AAR_DISPLAY_SCALE)
 
+/* Paint the next page before waiting, even if the backend completes fast. */
+static void check_render_ahead(struct conf_test *t, aar_surface *s)
+{
+    uint8_t *next = s->front, *submitted = s->back;
+    uint32_t need = AAR_DISPCAP_WINDOW | AAR_DISPCAP_ASYNC;
+
+    if ((s->caps & need) != need || (s->caps & (AAR_DISPCAP_LATEST | AAR_DISPCAP_SCALED)) ||
+        !next || !submitted || next == submitted) {
+        conf_check(t, 0, "render ahead needs two pages on an unscaled async window");
+        return;
+    }
+    fill_bytes_zero(submitted, 0x55u, s->pitch * s->height);
+    if (!expect_rc(t, aar_display_flip_async(s->id), AAR_OK, "render ahead submission"))
+        return;
+    next[0] = 0xaau;
+    if (expect_rc(t, wait_idle(), 1, "render ahead idle") &&
+        expect_rc(t, aar_display_refresh(s), AAR_OK, "render ahead refresh"))
+        conf_check(t, s->back == next && s->front == submitted &&
+                      next[0] == 0xaau && submitted[0] == 0x55u,
+                   "render ahead changed the wrong page or lost a pixel");
+}
+
 /* C-DISPLAY.28: the requests of API 0.6 are granted or dropped, never refused. */
 static void test_new_flags(void)
 {
@@ -880,6 +902,8 @@ static void test_new_flags(void)
         }
         if ((s.caps & ~(uint32_t)ALL_CAPS) != 0u && conf_fail_first(&t))
             conf_buf_str(&t.why, "caps has an undefined bit");
+        if (s.caps & AAR_DISPCAP_RENDER_AHEAD)
+            check_render_ahead(&t, &s);
         /* RESIZABLE needs WINDOW. */
         if ((s.caps & AAR_DISPCAP_RESIZE) != 0u && (s.caps & AAR_DISPCAP_WINDOW) == 0u &&
             conf_fail_first(&t))

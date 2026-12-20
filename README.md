@@ -33,9 +33,10 @@ The ZZ9000 is the reference platform (A32, Cortex-A9); see the
 
 ## Status
 
-Version 0.x. The app API is **0.8**, and 0.5 was the first AAR version. 0.7
-and 0.8 only append to 0.6, so apps built for 0.6 still load; 0.8 adds packed
-`RELR` relocation tables to the image rules. The API may still
+Version 0.x. The app API is **0.9**, and 0.5 was the first AAR version.
+Apps built for 0.6 still load. API 0.8 added packed `RELR` relocation tables.
+With 0.9, a window can let an app draw the next frame while the client
+copies the previous one. The API may still
 change before 1.0. The specification is [spec/aar.md](spec/aar.md) (review
 draft 1). It is the normative text and states what the standard requires of an
 app, a runtime, the Amiga library and a platform. Comments and questions are

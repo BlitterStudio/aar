@@ -465,6 +465,8 @@ static int test_resize(void)
         return fail(110, "display_resize with GL bound");
     if (bigger.width != 80u || bigger.height != 60u)
         return fail(111, "the surface size");
+    if (bigger.caps & AAR_DISPCAP_RENDER_AHEAD)
+        return fail(115, "render ahead while GL is bound");
     if (!window_is(80, 60))
         return fail(112, "the GL window did not follow display_resize");
     draw_scene_sized(80, 60);
@@ -481,6 +483,8 @@ static int test_resize(void)
     aar_gl_unbind();
     if (aar_display_refresh(&bigger) != AAR_OK || bigger.width != 80u)
         return fail(120, "refresh after unbind");
+    if (!(bigger.caps & AAR_DISPCAP_RENDER_AHEAD))
+        return fail(128, "no render ahead after returning to software");
     memset(bigger.back, 0x33, (size_t)bigger.pitch * bigger.height);
     if (aar_display_flip(surface.id) != AAR_OK)
         return fail(121, "flip after the resize and unbind");

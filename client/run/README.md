@@ -350,6 +350,9 @@ window. The default tries two shared buffers when the board can copy the
 app's pixels into a Picasso96 bitmap. On a compatible ZZ9000, an unobscured
 window can then skip the intermediate bitmap. Cover part of the picture
 and the launcher uses Picasso96 clipping and refresh again.
+With two shared buffers and matching firmware, apps such as Image viewer
+can draw the next frame while the launcher copies the current one.
+`DISPLAY=SINGLE` disables this overlap.
 
 ```text
 aar-run RAM:swquake.elf POLL=20000 DISPLAY=PAN2
@@ -491,12 +494,12 @@ an app after a stop, read by `aar_serve`), the supported `profiles` and
 `groups`. A launch the platform cannot run is refused before it claims anything.
 
 **ZZ9000.** The first platform behind `aar.library`. It needs a Zorro III board
-with firmware that reports AAR API 0.6, 0.7 or 0.8, `zz9k.library` revision 36 or
+with firmware that reports AAR API 0.6 through 0.9, `zz9k.library` revision 36 or
 later (only to reach the board's mailbox) and `mmu.library` 41 or later,
 because the board's shared buffers must be mapped cache-inhibited. The
 platform has the API version the firmware reports, so an app that needs 0.8
 (for example one packed with `AAR_PACK_RELOCS=1`) runs only on firmware that
-reports 0.8. The platform takes 16
+reports 0.8 or later. The platform takes 16
 strings of 127 bytes (so 15 app arguments), a `WEIGHT` from 1 to 256, and
 `HOSTMEM` up to 62 MiB (`shared_max_mib`), with a 16 MiB shared default. A Shell
 launch prints `caps <hex>` after the `runtime api` line, from the platform words of

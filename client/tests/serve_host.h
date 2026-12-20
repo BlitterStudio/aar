@@ -2652,6 +2652,7 @@ HX_UNUSED static unsigned long hx_p96_allocs, hx_p96_frees, hx_zz9000_copy_attem
 HX_UNUSED static bool hx_zz9000_blitter, hx_zz9000_copy_fail;
 HX_UNUSED static enum { HX_PUB_OK, HX_PUB_LOCK_FAIL, HX_PUB_BAD_FORMAT, HX_PUB_COPY_FAIL } hx_pub_fault;
 HX_UNUSED static uint64_t hx_direct_at; /* hx_now at the last copy into the public bitmap */
+HX_UNUSED static uint32_t hx_pub_lock_delay_us, hx_pub_lock_delays;
 
 HX_UNUSED static void hx_enable_zz9000_window_blit(void)
 {
@@ -2668,6 +2669,7 @@ HX_UNUSED static ULONG hx_blank_us;
 HX_UNUSED static unsigned long hx_blank_calls;
 HX_UNUSED static unsigned long hx_blank_fail_at; /* one unavailable beam sample */
 HX_UNUSED static uint32_t hx_blank_delay_us; /* preemption before the next register read */
+HX_UNUSED static uint32_t hx_blank_latency_us; /* time after each register read */
 /* What surface_scale_target answers, and its calls: the last one and the
  * last one with rows. */
 HX_UNUSED static LONG hx_scale_rc;
@@ -3231,6 +3233,10 @@ HX_UNUSED static LONG hx_p96_lock_bitmap(struct BitMap *bm, struct RenderInfo *r
             HX_FAIL("locking the public bitmap without its window layer");
         if (hx_pub_fault == HX_PUB_LOCK_FAIL)
             return 0;
+        if (hx_pub_lock_delays) {
+            hx_now += hx_pub_lock_delay_us;
+            hx_pub_lock_delays--;
+        }
     } else if (hx_locked_layer)
         HX_FAIL("staging with the window layer still locked");
     hx_p96_locked = bm;
@@ -3319,7 +3325,7 @@ HX_UNUSED static LONG hx_scanout_blank_in(const void *board, ULONG *us)
         uint32_t phase = (uint32_t)(hx_now % hx_beam_frame);
 
         *us = phase < hx_beam_picture ? hx_beam_picture - phase : 0;
-        hx_now += 2u;
+        hx_now += 2u + hx_blank_latency_us;
         return AAR_OK;
     }
     *us = hx_blank_us;
@@ -3902,13 +3908,14 @@ HX_UNUSED static void hx_reset(void)
     hx_blank_rc = AAR_E_NOSYS;
     hx_blank_us = 0;
     hx_blank_calls = hx_tof_calls = 0;
-    hx_blank_delay_us = 0;
+    hx_blank_delay_us = hx_blank_latency_us = 0;
     hx_blank_fail_at = 0;
     hx_scale_rc = AAR_E_NOSYS;
     hx_scale_calls = 0;
     memset(&hx_scale_last, 0, sizeof(hx_scale_last));
     memset(&hx_scale_named, 0, sizeof(hx_scale_named));
     hx_blit_at = hx_direct_at = 0;
+    hx_pub_lock_delay_us = hx_pub_lock_delays = 0;
     hx_locked_layer = NULL;
     hx_pub_fault = HX_PUB_OK;
     hx_beam_frame = hx_beam_picture = hx_blit_us = 0;

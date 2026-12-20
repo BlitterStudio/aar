@@ -994,6 +994,14 @@ def check_api06_present(exe):
     if "vblank=" not in out:
         raise SystemExit("no vblank line")
     api06_run(exe, ["present"], options=["--no-gl"])
+    with tempfile.TemporaryDirectory() as root:
+        path = Path(root) / "front.bin"
+        for options in (["--no-gl"], ["--headless", "--no-gl"]):
+            proc = run(exe, [*options, "--dump-front", str(path), "--", "render_ahead"])
+            expect_ok(proc)
+            if path.read_bytes() != b"B" * 8:
+                raise SystemExit("render ahead: the dump is not the submitted frame B")
+            path.unlink()
 
 
 def check_api06_feedback(exe):

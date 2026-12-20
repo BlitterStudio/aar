@@ -310,6 +310,15 @@ granted whenever it is asked for. The other flags of API 0.6 are granted as
 asked, except that `AAR_DISPLAY_RESIZABLE` needs `AAR_DISPLAY_WINDOW`. A flag
 bit above `AAR_DISPLAY_PALETTE_SYNC` is `AAR_E_INVAL`.
 
+An `AAR_DISPLAY_WINDOW` surface grants `AAR_DISPCAP_RENDER_AHEAD` without
+`AAR_DISPLAY_LATEST`, `AAR_DISPLAY_SCALE` or a `--scale` above 1. After
+`aar_display_flip_async` or an `AAR_PRESENT_ASYNC` present succeeds, the app
+can draw the next frame into the old `front`. Leave the submitted `back`
+untouched. Wait for idle and refresh before submitting again or resizing.
+If the refreshed `back` is not the page you drew into, redraw the frame.
+Use this only for software pixels. While GL is bound, refresh and resize
+omit the cap.
+
 `AAR_DISPLAY_PALETTE_SYNC` is granted (`AAR_DISPCAP_PALETTE_SYNC`) when asked
 for. The runner then keeps `aar_display_set_palette` changes until the next
 flip or present and converts that frame, and the frames after it, with them.

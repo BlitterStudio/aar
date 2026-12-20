@@ -1606,6 +1606,12 @@ a flip replaces a pending frame rather than waiting. When you need the
 outcome of a particular frame, check `AAR_DISPCAP_PRESENT_FEEDBACK` and use
 [`aar_display_present` and `aar_display_present_poll`](aar-api.md#aar_display_present).
 
+With [`AAR_DISPCAP_RENDER_AHEAD`](aar-api.md#aar_dispcap_render_ahead),
+[Image viewer](../examples/README.md#image-viewer) draws the next frame
+into the old `front` as soon as the async submission succeeds. It waits
+for idle and refreshes before submitting that frame. Without the bit,
+even two distinct pointers do not make the old front safe to write.
+
 [Breakout](../examples/README.md#breakout) uses the asynchronous flip and
 present feedback when the display grants them, and
 [Fire](../examples/README.md#fire) uses an 8-bit palette with the
@@ -1865,11 +1871,10 @@ still 0. A compatible minor appends calls without changing the offsets,
 signatures or semantics of any slot available to an older accepted minor.
 The first 30 slots (`exit` through `msg_wait`) can stay stable without a
 note flag, but preserving those slots alone does not make an older minor
-compatible. The current draft accepts API 0.6, 0.7 and 0.8. Minor 7 only
-appends slots, groups, constants and `aar_info` fields, and minor 8 only adds
-the `RELR` relocation table to the image rules ([Packed
-relocations](#packed-relocations)), so a 0.6 app runs unchanged on a 0.8
-runtime.
+compatible. The current draft accepts API 0.6 through 0.9. Minor 7 appends
+slots, groups, constants and `aar_info` fields. Minor 8 adds the `RELR`
+relocation table ([Packed relocations](#packed-relocations)). Minor 9 adds
+an optional display capability. A 0.6 app runs unchanged on a 0.9 runtime.
 
 Gate every appended slot with `AAR_API_COVERS` and a non-NULL function pointer.
 `libaar` already does this and returns `AAR_E_NOSYS` when a slot is missing. A
@@ -1883,11 +1888,10 @@ API release.
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
 minor falls outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
-In this draft the floor is 6 and the ceiling 8. `AAR_NOTE()` declares
-`AAR_API_MINOR_APP`, the newest minor that added calls, groups, constants or
-fields (7), not the header's minor, so an unpacked app built with the minor 8
-header loads on a runtime of minor 7. An image with a `RELR` table declares
-minor 8. An app that uses the minor 7
+In this draft the floor is 6 and the ceiling 9. `AAR_NOTE()` declares
+`AAR_API_MINOR_APP` (7), so an unpacked app built with the minor 9 header
+loads on a runtime of minor 7. An image with a `RELR` table requires at
+least minor 8. An app that uses the minor 7
 calls only after testing that the table covers them can declare minor 6 with
 `AAR_NOTE_EX` and run on runtimes of both minors. A release can keep the old floor if it
 preserves the full ABI for every accepted minor, including structure layouts

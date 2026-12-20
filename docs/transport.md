@@ -737,6 +737,7 @@ completion. A 64-bit value is `_HI` then `_LO`.
 | `AAR_R_DISPLAY_OPEN_PITCH`, `AAR_R_DISPLAY_OPEN_LAYOUT` | 1, 2 | display open |
 | `AAR_R_DISPLAY_OPEN_FRONT`, `AAR_R_DISPLAY_OPEN_BACK` | 3, 4 | display open. Tokens of the client's surface memory. |
 | `AAR_R_DISPLAY_OPEN_SPARE` | 5 | A third app buffer unless `AAR_DISP_REPLY_SCANOUT` is set. |
+| `AAR_DISPCAP_RENDER_AHEAD` | `1u << 11` | Open or resize reply, minor 9. The client reads only the submitted page of a two-page window. The runtime can release the other page to the app immediately on async submission (spec 8.2). |
 | `AAR_DISP_REPLY_SCANOUT` | `1u << 15` | `DISPLAY_OPEN` reply flag for a window or scaled display only. `_SPARE` names the owning screen's scanout for vblank tracking, with no app mapping. The source stays in effect across surface resizes. |
 | `AAR_A_DISPLAY_ID` | 0 | flip, palette, close, info, resize, title, pointer, vblank |
 | `AAR_A_DISPLAY_FLIP_FLAGS` | 1 | flip; `AAR_FLIPF_*` |

@@ -3741,6 +3741,7 @@ static void test_a_window_display_blits_changed_pixels_without_host_transfer(voi
     hx_pub_rgb = RGBFB_B8G8R8A8;
     make_serve();
     CHECK(open_display(&c, AAR_FMT_BGRA8888, WINF_ALL) && c.result == AAR_OK);
+    CHECK(c.flags & AAR_DISPCAP_RENDER_AHEAD);
     CHECK((c.flags & AAR_DISPCAP_ASYNC) && c.out[AAR_R_DISPLAY_OPEN_FRONT] != 0 &&
           c.out[AAR_R_DISPLAY_OPEN_BACK] != 0 &&
           c.out[AAR_R_DISPLAY_OPEN_FRONT] != c.out[AAR_R_DISPLAY_OPEN_BACK]);
@@ -3772,6 +3773,7 @@ static void test_a_window_display_blits_changed_pixels_without_host_transfer(voi
 
     CHECK(call(AAR_OP_DISPLAY_RESIZE, 24, AAR_SERVE_DISPLAY_ID, DW + 1u, DH + 5u, 0, 0, 0, &c));
     CHECK(c.result == AAR_OK && refplat.surface_allocs == 4 && refplat.surface_frees == 2);
+    CHECK(c.flags & AAR_DISPCAP_RENDER_AHEAD);
     CHECK(c.out[AAR_R_DISPLAY_OPEN_FRONT] && c.out[AAR_R_DISPLAY_OPEN_BACK] &&
           c.out[AAR_R_DISPLAY_OPEN_FRONT] != c.out[AAR_R_DISPLAY_OPEN_BACK]);
     CHECK(hx_p96_frees == 1);
@@ -3916,17 +3918,24 @@ static void test_a_direct_window_copy_leaves_time_for_the_first_store(void)
     put_be(surface_mem(&c), 22);
     flip_window(&c, 22, 0);
     CHECK(screen_px4(12, 24) == 22);
-    /* Only 2 ms of the 4 ms call can be counted on for the next copy.
-     * Starting before 13.2 ms could catch the beam at the last row. */
-    CHECK(hx_direct_at >= frame + 13200u && hx_direct_at < frame + 15200u);
+    /* If the next call needs only the 150 us pixel transfer, it must
+     * still finish after the beam clears the last row at 15.2 ms. */
+    CHECK(hx_direct_at >= frame + 15050u && hx_direct_at < frame + hx_beam_picture);
 
-    /* With 2.7 ms left the same copy can start before the beam returns. */
+    /* A 700 us lock delay still leaves 2.4 ms before the beam returns.
+     * Keep this slot instead of retrying just because the lock was slow. */
     frame = next_beam_frame();
-    hx_now = frame + 500u;
-    put_be(surface_mem(&c), 23);
-    flip_window(&c, 23, 0);
+    hx_now = frame + 100u;
+    hx_pub_lock_delay_us = 700u;
+    hx_pub_lock_delays = 1;
+    {
+        unsigned long reads = hx_blank_calls;
+        put_be(surface_mem(&c), 23);
+        flip_window(&c, 23, 0);
+        CHECK(hx_blank_calls == reads + 1u);
+    }
     CHECK(screen_px4(12, 24) == 23);
-    CHECK(hx_direct_at >= frame && hx_direct_at < frame + 1500u);
+    CHECK(hx_direct_at >= frame + 800u && hx_direct_at < frame + 1500u);
     CHECK(!hx_tof_calls && !hx_blit_at && !hx_pwa_calls);
     hx_free(bm->Planes[0]);
     finish();
@@ -4006,9 +4015,87 @@ static void test_a_direct_window_copy_uses_the_measured_time_left_for_setup(void
     put_be(surface_mem(&c), 24);
     flip_window(&c, 24, 0);
     CHECK(screen_px4(12, 15) == 24);
-    /* A copy as short as 3850 us must finish behind the last row. */
-    CHECK(hx_direct_at >= frame + hx_beam_frame + 6850u &&
+    CHECK(hx_direct_at >= frame + hx_beam_frame + 10020u &&
           hx_direct_at <= frame + hx_beam_frame + 10848u);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void test_a_direct_copy_can_speed_up_after_a_slow_run(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+
+    setup("display_window_direct_speedup");
+    open_timed_direct_window(&c, &layer, &clip);
+    /* Even the shortest recorded call includes several ms of setup.
+     * Lose that cost on the next flip, as when the card stops contending
+     * with the renderer. The last row is still on screen until 10200 us. */
+    frame = next_beam_frame();
+    hx_now = frame + 8000u;
+    hx_blit_us = 180u;
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 15) == 22);
+    CHECK(hx_direct_at + hx_blit_us >= frame + 10200u && hx_direct_at <= frame + 11097u);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void test_a_direct_copy_rechecks_after_waiting_for_the_bitmap(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+
+    setup("display_window_direct_lock");
+    open_timed_direct_window(&c, &layer, &clip);
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    /* Block until 2 ms into the next picture. The original slot has
+     * passed. Release both locks before waiting, then submit only once. */
+    hx_pub_lock_delay_us = hx_beam_frame + 2000u - 11000u;
+    hx_pub_lock_delays = 1;
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 15) == 22 && hx_zz9000_copy_attempts == 2);
+    CHECK(hx_direct_at >= frame + hx_beam_frame + 10020u &&
+          hx_direct_at <= frame + hx_beam_frame + 11097u);
+    CHECK(!hx_locked_layer && !hx_p96_locked && !hx_blit_at);
+
+    /* A second missed slot stages the same page, without writing the
+     * screen directly or waiting with either lock held. */
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    hx_pub_lock_delays = 2;
+    put_be(surface_mem(&c), 23);
+    flip_window(&c, 23, 0);
+    CHECK(canvas_px4(4, 11) == 23 && screen_px4(12, 15) == 22);
+    CHECK(hx_direct_at < frame && hx_blit_at > frame && hx_zz9000_copy_attempts == 3);
+    CHECK(!hx_locked_layer && !hx_p96_locked);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void test_a_slow_beam_clock_falls_back_without_stalling(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+
+    setup("display_window_slow_clock");
+    open_timed_direct_window(&c, &layer, &clip);
+    frame = next_beam_frame();
+    hx_now = frame + 11000u;
+    hx_blank_latency_us = 1000u;
+    put_be(surface_mem(&c), 22);
+    flip_window(&c, 22, 0);
+    CHECK(screen_px4(12, 15) == 22);
+    CHECK(hx_direct_at >= frame + hx_beam_picture && hx_direct_at < frame + 2u * hx_beam_frame);
     hx_free(hx_pub_screen.bm.Planes[0]);
     finish();
 }
@@ -4016,8 +4103,8 @@ static void test_a_direct_window_copy_uses_the_measured_time_left_for_setup(void
 static void delay_beam_read(void *arg)
 {
     (void)arg;
-    /* A wake aimed at 6850 us lands about 2 ms into the next picture. */
-    hx_blank_delay_us = hx_beam_frame - 6850u + 2000u;
+    /* A wake aimed at 10520 us lands about 2 ms into the next picture. */
+    hx_blank_delay_us = hx_beam_frame - 10520u + 2000u;
 }
 
 static void test_a_direct_window_copy_waits_after_two_late_wakes(void)
@@ -4038,7 +4125,7 @@ static void test_a_direct_window_copy_waits_after_two_late_wakes(void)
     CHECK(screen_px4(12, 15) == 22);
     /* Both wakes miss the safe interval. Take the next one, not a later
      * refresh, and do not let the copy catch the beam at the last row. */
-    CHECK(hx_direct_at >= frame + 2u * hx_beam_frame + 6850u &&
+    CHECK(hx_direct_at >= frame + 2u * hx_beam_frame + 10020u &&
           hx_direct_at <= frame + 2u * hx_beam_frame + 11097u);
 
     /* The phase read fails, but the next sample can time the blank.
@@ -4050,7 +4137,7 @@ static void test_a_direct_window_copy_waits_after_two_late_wakes(void)
     put_be(surface_mem(&c), 23);
     flip_window(&c, 23, 0);
     CHECK(screen_px4(12, 15) == 23);
-    CHECK(hx_direct_at >= frame + hx_beam_frame + 6850u &&
+    CHECK(hx_direct_at >= frame + hx_beam_frame + 10020u &&
           hx_direct_at <= frame + hx_beam_frame + 11097u);
     CHECK(!hx_tof_calls);
     hx_free(hx_pub_screen.bm.Planes[0]);
@@ -4106,6 +4193,7 @@ static void test_a_window_keeps_one_surface_when_the_second_allocation_fails(voi
     hx_surface_fail_at = 2;
     make_serve();
     CHECK(open_display(&c, AAR_FMT_RGB565, WINF_ALL) && c.result == AAR_OK);
+    CHECK(!(c.flags & AAR_DISPCAP_RENDER_AHEAD));
     CHECK((c.flags & AAR_DISPCAP_WINDOW) && c.out[AAR_R_DISPLAY_OPEN_FRONT] != 0 &&
           c.out[AAR_R_DISPLAY_OPEN_BACK] == 0 && refplat.surface_live == 1);
     fill_surface(&c, 2);
@@ -4116,15 +4204,20 @@ static void test_a_window_keeps_one_surface_when_the_second_allocation_fails(voi
     /* A resize can now get both surfaces, and can fall back again. */
     CHECK(call(AAR_OP_DISPLAY_RESIZE, 22, AAR_SERVE_DISPLAY_ID, DW + 1u, DH, 0, 0, 0, &c));
     CHECK(c.result == AAR_OK && c.out[AAR_R_DISPLAY_OPEN_BACK] && refplat.surface_live == 2);
+    CHECK(c.flags & AAR_DISPCAP_RENDER_AHEAD);
     fill_surface(&c, 2);
     flip_window(&c, 23, 0);
     hx_surface_fail_at = 2;
     CHECK(call(AAR_OP_DISPLAY_RESIZE, 24, AAR_SERVE_DISPLAY_ID, DW, DH, 0, 0, 0, &c));
     CHECK(c.result == AAR_OK && !c.out[AAR_R_DISPLAY_OPEN_BACK] && refplat.surface_live == 1);
+    CHECK(!(c.flags & AAR_DISPCAP_RENDER_AHEAD));
     fill_surface(&c, 2);
     flip_window(&c, 25, AAR_FLIPF_ASYNC);
     CHECK(canvas_px(4 + DW - 1u, 11 + DH - 1u) == (((DW - 1u) << 8) | (DH - 1u)));
     CHECK(hx_zz9000_copy_attempts == 3 && hx_pwa_calls == 0);
+    CHECK(call(AAR_OP_DISPLAY_CLOSE, 26, AAR_SERVE_DISPLAY_ID, 0, 0, 0, 0, 0, &c));
+    CHECK(open_display(&c, AAR_FMT_RGB565, WINF_ALL | AAR_DISPLAY_LATEST) && c.result == AAR_OK);
+    CHECK(c.out[AAR_R_DISPLAY_OPEN_BACK] && !(c.flags & AAR_DISPCAP_RENDER_AHEAD));
     finish();
 }
 
@@ -6217,6 +6310,9 @@ static const struct {
     T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
     T(test_a_direct_window_copy_leaves_time_for_the_first_store),
     T(test_a_direct_window_copy_uses_the_measured_time_left_for_setup),
+    T(test_a_direct_copy_can_speed_up_after_a_slow_run),
+    T(test_a_direct_copy_rechecks_after_waiting_for_the_bitmap),
+    T(test_a_slow_beam_clock_falls_back_without_stalling),
     T(test_a_direct_window_copy_waits_after_two_late_wakes),
     T(test_a_window_falls_back_to_staging_when_direct_copy_is_unsafe_or_refused),
     T(test_a_window_keeps_one_surface_when_the_second_allocation_fails),
