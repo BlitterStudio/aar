@@ -257,10 +257,12 @@ the size changes or the path switches between direct and staged copies.
 The loop aims to write each row after the beam passes it and before it comes
 back. A direct ZZ9000 copy can spend several milliseconds preparing the
 destination before writing the first pixel. The loop estimates that delay
-from the bitmap pitch and window height. When even the slowest recent copy
-leaves less time for preparation after transferring the pixels, the loop
-can start later in the same refresh. It still checks when the last row
-will finish against the full copy time. For every direct copy, the loop
+from the bitmap pitch and window height. For large windows that fill most
+of each bitmap row, the loop can start later in the same refresh. If all
+eight copies were too quick to suggest a full cache walk, it estimates
+preparation from the shortest call with extra time for jitter. A slowdown
+while writing pixels then need not cost a refresh. The loop still uses the
+longest call to check when the last row will finish. For every direct copy, it
 allows for the pixels to move as fast as the pixel count and format
 predict, even after several slower frames. The first staged copy starts
 at the blank.

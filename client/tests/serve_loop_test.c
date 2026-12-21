@@ -4021,6 +4021,57 @@ static void test_a_direct_window_copy_uses_the_measured_time_left_for_setup(void
     finish();
 }
 
+static void test_a_direct_window_copy_needs_a_full_fast_setup_history(void)
+{
+    static const uint32_t samples[] = {8540, 8300, 8460, 9010, 12000, 8420, 8620};
+    struct comp c;
+    struct window_timing timing = {0};
+    struct RastPort *rp;
+    uint64_t frame;
+    unsigned i;
+
+    setup("display_window_direct_setup_history");
+    hx_enable_zz9000_window_blit();
+    hx_blank_rc = AAR_OK;
+    hx_beam_frame = 16661;
+    hx_beam_picture = 16000;
+    hx_pub_w = 1280;
+    hx_pub_h = 1024;
+    make_serve();
+    CHECK(open_display(&c, AAR_FMT_BGRA8888, AAR_DISPLAY_WINDOW | AAR_DISPLAY_VSYNC) &&
+          c.result == AAR_OK && c.out[AAR_R_DISPLAY_OPEN_BACK]);
+    hx_cur_window->TopEdge = 4;
+    rp = hx_cur_window->RPort;
+
+    /* Keep the pages small. Ask for the start slot of a 1258 x 999 direct
+     * copy on the 5120-byte pitch, without allocating or drawing those rows. */
+    CHECK(start_window_copy(S, rp, 11, 1258, 999, 1, &timing));
+    for (i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i)
+        note_copy(S, samples[i]);
+
+    /* Seven calls don't establish a fast setup. Row 15 returns at 16895 us;
+     * the 12000 us call leaves up to 5455 us before the first store. */
+    frame = next_beam_frame();
+    hx_now = frame + 13000u;
+    CHECK(start_window_copy(S, rp, 11, 1258, 999, 1, &timing));
+    CHECK(hx_now >= frame + hx_beam_frame + 9543u && hx_now <= frame + hx_beam_frame + 10940u);
+
+    note_copy(S, 8510);
+    frame = next_beam_frame();
+    hx_now = frame + 13000u;
+    CHECK(start_window_copy(S, rp, 11, 1258, 999, 1, &timing));
+    CHECK(hx_now >= frame + 13000u && hx_now < frame + 13100u);
+
+    /* One call could now include both the 7160 us pitched walk and the
+     * 6545 us transfer. Wait behind the next pass of the beam again. */
+    note_copy(S, 14000);
+    frame = next_beam_frame();
+    hx_now = frame + 13000u;
+    CHECK(start_window_copy(S, rp, 11, 1258, 999, 1, &timing));
+    CHECK(hx_now >= frame + hx_beam_frame + 9543u && hx_now < frame + hx_beam_frame + 13000u);
+    finish();
+}
+
 static void test_a_half_rate_window_keeps_its_refresh_when_a_slow_copy_expires(void)
 {
     struct comp c;
@@ -6421,6 +6472,7 @@ static const struct {
     T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
     T(test_a_direct_window_copy_leaves_time_for_the_first_store),
     T(test_a_direct_window_copy_uses_the_measured_time_left_for_setup),
+    T(test_a_direct_window_copy_needs_a_full_fast_setup_history),
     T(test_a_half_rate_window_keeps_its_refresh_when_a_slow_copy_expires),
     T(test_a_blocking_window_can_return_to_full_rate_after_slow_copies),
     T(test_moving_a_window_releases_the_old_refresh_slot),

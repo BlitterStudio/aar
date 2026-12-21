@@ -1265,6 +1265,15 @@ mutant("window-copy-forgets-slow-setup", "display_window_direct_timing", SG,
        ("        if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)",
         "        if (lo >= transfer + AAR_SERVE_COPY_CALL_US && first > lo - transfer)"),
        ("            first = hi - transfer;", "            first = lo - transfer;"))
+mutant("window-copy-charges-row-stalls-to-setup", "display_window_direct_setup_history", SG,
+       ("            first = lo - transfer + AAR_SERVE_BEAM_GUARD_US;",
+        "            first = hi - transfer + AAR_SERVE_BEAM_GUARD_US;"))
+mutant("window-copy-discounts-a-cache-walk", "display_window_direct_setup_history", SG,
+       ("            hi - transfer + AAR_SERVE_COPY_CALL_US < first)",
+        "            1)"))
+mutant("window-copy-trusts-partial-history", "display_window_direct_setup_history", SG,
+       ("        if (s->gfx.copy_n == AAR_SERVE_COPY_SAMPLES && transfer >= overhead &&",
+        "        if (transfer >= overhead &&"))
 mutant("window-copy-advances-half-rate-flip", "display_window_direct_pacing", SG,
        ("        if (!wait && !i && timing->half_rate && s->gfx.copy_half_rate) {",
         "        if (0) {"))
