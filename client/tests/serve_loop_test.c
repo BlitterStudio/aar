@@ -4021,6 +4021,117 @@ static void test_a_direct_window_copy_uses_the_measured_time_left_for_setup(void
     finish();
 }
 
+static void test_a_half_rate_window_keeps_its_refresh_when_a_slow_copy_expires(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+    unsigned i;
+
+    setup("display_window_direct_pacing");
+    open_timed_direct_window(&c, &layer, &clip);
+    /* A slow copy moves the latest start from 11097 to 10848 us.
+     * Requests at 11000 us must now use the following refresh. */
+    hx_now = next_beam_frame() + 8000u;
+    hx_blit_us = 15000;
+    flip_window(&c, 22, 0);
+    hx_blit_us = 5850;
+    frame = next_beam_frame();
+    for (i = 0; i < 12; ++i) {
+        /* A delayed request immediately before expiry must not turn
+         * the next on-time one into a full-rate flip. */
+        hx_now = frame + (i == 7 ? 12800u : 11000u);
+        put_be(surface_mem(&c), 23 + i);
+        flip_window(&c, 23 + i, 0);
+        CHECK(screen_px4(12, 15) == 23 + i);
+        CHECK(hx_direct_at >= frame + hx_beam_frame + 10020u &&
+              hx_direct_at <= frame + hx_beam_frame + 11097u);
+        frame += 2u * hx_beam_frame;
+    }
+    /* The producer keeps its own clock even when offered an earlier
+     * slot. Don't repeat that disturbance every eight frames. */
+    {
+        unsigned early = 0, phase = 11000u;
+
+        for (; i < 30; ++i) {
+            hx_now = frame + phase;
+            flip_window(&c, 23 + i, 0);
+            /* A little jitter puts the next request past the deadline. */
+            phase = 11000u;
+            if (hx_direct_at < frame + hx_beam_frame) {
+                ++early;
+                phase = 11200u;
+            }
+            frame += 2u * hx_beam_frame;
+        }
+        CHECK(early <= 1);
+    }
+    /* A producer running flat out must get the very next refresh. */
+    hx_now = frame + 1000u;
+    flip_window(&c, 53, 0);
+    CHECK(hx_direct_at >= frame + 10020u && hx_direct_at <= frame + 11097u);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void test_a_blocking_window_can_return_to_full_rate_after_slow_copies(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+    unsigned i;
+
+    setup("display_window_direct_recovery");
+    open_timed_direct_window(&c, &layer, &clip);
+    hx_now = next_beam_frame() + 8000u;
+    hx_blit_us = 15000;
+    flip_window(&c, 22, 0);
+    hx_blit_us = 5850;
+    hx_now = next_beam_frame() + 11000u;
+    flip_window(&c, 23, 0);
+    /* Unlike an external clock, this producer starts its next render
+     * only on completion. Our own delay must not keep it at half rate. */
+    for (i = 0; i < 20; ++i) {
+        frame = hx_now;
+        hx_now += 10400u;
+        flip_window(&c, 24 + i, 0);
+    }
+    CHECK(hx_now - frame == hx_beam_frame);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
+static void test_moving_a_window_releases_the_old_refresh_slot(void)
+{
+    struct comp c;
+    struct Layer layer;
+    struct ClipRect clip;
+    uint64_t frame;
+    unsigned i;
+
+    setup("display_window_direct_move");
+    open_timed_direct_window(&c, &layer, &clip);
+    hx_now = next_beam_frame() + 8000u;
+    hx_blit_us = 15000;
+    flip_window(&c, 22, 0);
+    hx_blit_us = 5850;
+    frame = next_beam_frame();
+    for (i = 0; i < 3; ++i) {
+        hx_now = frame + 11000u;
+        flip_window(&c, 23 + i, 0);
+        frame += 2u * hx_beam_frame;
+    }
+    /* Sliding the screen down moves the deadline past the request. */
+    hx_pub_screen.TopEdge = 6;
+    hx_now = frame + 11000u;
+    flip_window(&c, 26, 0);
+    CHECK(hx_direct_at >= frame + 11000u && hx_direct_at <= frame + 11088u);
+    hx_free(hx_pub_screen.bm.Planes[0]);
+    finish();
+}
+
 static void test_a_direct_copy_can_speed_up_after_a_slow_run(void)
 {
     struct comp c;
@@ -6310,6 +6421,9 @@ static const struct {
     T(test_a_visible_window_copies_to_the_screen_at_its_current_layer_position),
     T(test_a_direct_window_copy_leaves_time_for_the_first_store),
     T(test_a_direct_window_copy_uses_the_measured_time_left_for_setup),
+    T(test_a_half_rate_window_keeps_its_refresh_when_a_slow_copy_expires),
+    T(test_a_blocking_window_can_return_to_full_rate_after_slow_copies),
+    T(test_moving_a_window_releases_the_old_refresh_slot),
     T(test_a_direct_copy_can_speed_up_after_a_slow_run),
     T(test_a_direct_copy_rechecks_after_waiting_for_the_bitmap),
     T(test_a_slow_beam_clock_falls_back_without_stalling),

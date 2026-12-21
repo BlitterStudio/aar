@@ -476,6 +476,11 @@ struct aar_serve {
         int beam_failed;                /* its answers did not show a blank end */
         uint32_t copy_us[AAR_SERVE_COPY_SAMPLES];
         uint32_t copy_n, copy_next, copy_w, copy_h; /* copy_us are of w x h copies */
+        uint32_t copy_request, copy_shown; /* last beam-timed direct flip, in us */
+        uint32_t copy_top;              /* first visible row of the previous copy */
+        unsigned copy_holds;            /* consecutive slots skipped for cadence */
+        uint32_t copy_probe;            /* last attempt to resume full rate, in us */
+        int copy_half_rate;             /* previous pair arrived two refreshes apart */
         int copy_direct;                /* screen writes and clipped blits have different costs */
         ULONG mode_id;                  /* the DisplayID shown (0 unknown) */
         char title_buf[256];            /* the title of the window or screen, ISO-8859-1 */
