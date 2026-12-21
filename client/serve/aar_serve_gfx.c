@@ -419,11 +419,18 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
          * the first sample predicts, even after the call allowance. */
         uint32_t overhead = AAR_SERVE_COPY_CALL_US + (s->gfx.copy_direct ? 1000u : 0u);
 
+        /* With both cores cleaning the caches, contention can slow the
+         * pixel stores by several ms without delaying the first one.
+         * For large, dense copies use the shortest call plus jitter, but
+         * only after a full history and only if even the longest call
+         * falls a call allowance short of a pitched walk plus transfer.
+         * Keep hi intact for the last row. */
+        if (s->gfx.copy_n == AAR_SERVE_COPY_SAMPLES && transfer >= overhead &&
+            transfer >= first / 2u && lo >= transfer + AAR_SERVE_COPY_CALL_US &&
+            hi - transfer + AAR_SERVE_COPY_CALL_US < first)
+            first = lo - transfer + AAR_SERVE_BEAM_GUARD_US;
         lo = lo > overhead ? lo - overhead : 0u;
-        /* An idle second core can prepare the caches without walking
-         * the span. Only shorten the allowance when even the longest
-         * recent call leaves less time for setup after moving the pixels.
-         * Keep at least the call allowance if the transfer model fits. */
+        /* Never budget more setup than the longest call permits. */
         if (first > hi)
             first = hi;
         if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)
