@@ -1265,6 +1265,15 @@ mutant("window-copy-forgets-slow-setup", "display_window_direct_timing", SG,
        ("        if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)",
         "        if (lo >= transfer + AAR_SERVE_COPY_CALL_US && first > lo - transfer)"),
        ("            first = hi - transfer;", "            first = lo - transfer;"))
+mutant("window-copy-advances-half-rate-flip", "display_window_direct_pacing", SG,
+       ("        if (!wait && !i && timing->half_rate && s->gfx.copy_half_rate) {",
+        "        if (0) {"))
+mutant("window-copy-locks-blocking-app-to-half-rate", "display_window_direct_recovery", SG,
+       ("                if (s->gfx.copy_holds >= AAR_SERVE_COPY_SAMPLES &&",
+        "                if (0 &&"))
+mutant("window-copy-repeats-failed-speedup", "display_window_direct_pacing", SG,
+       ("                    (!s->gfx.copy_probe || t - s->gfx.copy_probe >= 1000000u)) {",
+        "                    1) {"))
 mutant("window-copy-relies-on-contention", "display_window_direct_speedup", SG,
        ("    if (s->gfx.copy_direct && lo > transfer)",
         "    if (!s->gfx.copy_n && s->gfx.copy_direct && lo > transfer)"))

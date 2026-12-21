@@ -367,7 +367,8 @@ static int window_beam_phase(struct aar_serve *s, const void *board,
 }
 
 struct window_timing {
-    uint32_t latest, shown;
+    uint32_t request, latest, shown;
+    int half_rate, held;
 };
 
 /* Sleep before locking the window. shown is the next pass over its
@@ -437,6 +438,17 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
     height_us = h * picture / s->gfx.scr_h;
     if (!window_beam_phase(s, board, &phase, &t))
         return 0;
+    timing->request = t;
+    timing->held = 0;
+    if (s->gfx.copy_top != (uint32_t)top) {
+        s->gfx.copy_shown = 0;
+        s->gfx.copy_top = (uint32_t)top;
+    }
+    /* Request delivery on the Amiga can vary by several milliseconds.
+     * Allow a quarter refresh either way, not a whole missed refresh. */
+    timing->half_rate = s->gfx.copy_direct && s->gfx.copy_shown &&
+        t - s->gfx.copy_request >= 2u * frame - frame / 4u &&
+        t - s->gfx.copy_request <= 2u * frame + frame / 4u;
     /* A delayed wake can miss the whole interval, even on the first
      * correction. Recheck before taking the locks, but bound the wait
      * if the task keeps getting preempted or no start fits. */
@@ -445,6 +457,28 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
 
         wait = aar_serve_window_start_in(frame, phase, top_us, height_us, lo, hi,
                                          first, AAR_SERVE_BEAM_GUARD_US);
+        /* An old slow sample expiring can admit a flip one refresh
+         * early. After two consecutive half-rate intervals, skip that
+         * slot and place the copy behind the next pass over the top.
+         * Only defer an immediate start. If we already have to wait for
+         * the beam to clear the window, let the producer catch up. */
+        if (!wait && !i && timing->half_rate && s->gfx.copy_half_rate) {
+            uint32_t row = (top_us + frame - 1u - phase) % frame + 1u;
+
+            if (t + row - s->gfx.copy_shown < frame + frame / 2u) {
+                /* A blocking producer can inherit our delay. After a full
+                 * history of holds try the earlier slot. If requests still
+                 * arrive at half rate, don't probe again for a second. */
+                if (s->gfx.copy_holds >= AAR_SERVE_COPY_SAMPLES &&
+                    (!s->gfx.copy_probe || t - s->gfx.copy_probe >= 1000000u)) {
+                    s->gfx.copy_probe = t;
+                    break;
+                }
+                timing->held = 1;
+                wait = row + aar_serve_window_start_in(frame, top_us, top_us, height_us,
+                                                       lo, hi, first, AAR_SERVE_BEAM_GUARD_US);
+            }
+        }
         if (!wait)
             break;
         if (!sleep_us(s, wait))
@@ -559,6 +593,7 @@ static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t 
 
     if (s->gfx.copy_direct != direct || s->gfx.copy_w != w || s->gfx.copy_h != h) {
         s->gfx.copy_n = s->gfx.copy_next = 0;
+        s->gfx.copy_shown = 0;
         s->gfx.copy_direct = direct;
         s->gfx.copy_w = w;
         s->gfx.copy_h = h;
@@ -618,6 +653,12 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
         uint32_t t1 = now_us(s);
 
         note_copy(s, t1 - t0);
+        s->gfx.copy_request = timing.request;
+        s->gfx.copy_shown = beam && copied ? timing.shown : 0;
+        s->gfx.copy_half_rate = timing.half_rate;
+        if (!timing.half_rate || !s->gfx.copy_shown)
+            s->gfx.copy_probe = 0;
+        s->gfx.copy_holds = timing.held ? s->gfx.copy_holds + 1u : 0;
         /* The flip completes once the refresh that shows its frame begins,
          * so the next frame's copy cannot overwrite it before it is shown. */
         if (beam && (int32_t)(timing.shown - t1) > 0)
