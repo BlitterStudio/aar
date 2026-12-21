@@ -543,6 +543,7 @@ static int test_display_caps(void)
     } cases[] = {
         {0u, 0u},
         {AAR_DISPLAY_WINDOW, AAR_DISPCAP_WINDOW},
+        {AAR_DISPLAY_WINDOW | AAR_DISPLAY_LATEST, AAR_DISPCAP_WINDOW},
         {AAR_DISPLAY_RESIZABLE, 0u}, /* needs WINDOW */
         {AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE,
          AAR_DISPCAP_WINDOW | AAR_DISPCAP_RESIZE},
@@ -560,6 +561,8 @@ static int test_display_caps(void)
 
         CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565, flags, &s), AAR_OK, 230);
         CHECK((s.caps & ALL_CAPS) == cases[i].caps, 231);
+        if (!(flags & AAR_DISPLAY_WINDOW) || (flags & (AAR_DISPLAY_SCALE | AAR_DISPLAY_LATEST)))
+            CHECK(!(s.caps & AAR_DISPCAP_RENDER_AHEAD), 239);
         CHECK((s.caps & (AAR_DISPCAP_ASYNC | AAR_DISPCAP_PRESENT_FEEDBACK)) ==
               (AAR_DISPCAP_ASYNC | AAR_DISPCAP_PRESENT_FEEDBACK), 232);
         CHECK_RC(aar_display_close(s.id), AAR_OK, 233);
@@ -764,6 +767,50 @@ static int test_present_vblank(void)
     CHECK(aar_time_us() - start < 4u * period + 50000u, 329);
     printf("vblank=ok period_us=%llu\n", (unsigned long long)period);
     CHECK_RC(aar_display_close(s.id), AAR_OK, 330);
+    return 0;
+}
+
+/* Fill the next frame before the runner consumes the submitted one. The
+ * launcher checks that the sink got B, not the speculative frame C. */
+static int test_render_ahead(void)
+{
+    static const char frames[][9] = {"AAAAAAAA", "BBBBBBBB", "CCCCCCCC"};
+    aar_surface s;
+    aar_present_result result;
+    uint64_t id = 0u;
+    unsigned i;
+
+    CHECK_RC(aar_display_open(2u, 2u, AAR_FMT_RGB565,
+                              AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE, &s), AAR_OK, 670);
+    CHECK((s.caps & AAR_DISPCAP_RENDER_AHEAD) && s.pitch == 4u, 671);
+    memcpy(s.back, frames[0], 8);
+    for (i = 0; i < 2; i++) {
+        void *ahead = (void *)s.front;
+        const void *submitted = s.back;
+
+        CHECK(ahead && ahead != submitted, 672);
+        if (i == 0)
+            CHECK_RC(aar_display_flip_async(s.id), AAR_OK, 673);
+        else
+            CHECK_RC(aar_display_present(s.id, AAR_PRESENT_ASYNC, &id), AAR_OK, 674);
+        memcpy(ahead, frames[i + 1], 8);
+        CHECK_RC(aar_display_flip_idle(), 0, 675);
+        CHECK_RC(aar_display_flip_async(s.id), AAR_E_BUSY, 676);
+        CHECK_RC(aar_display_refresh(&s), AAR_E_BUSY, 677);
+        CHECK_RC(aar_display_resize(s.id, 4u, 4u, &s), AAR_E_BUSY, 678);
+        CHECK_RC(aar_display_present_poll(&result), 0, 679);
+        aar_yield();
+        CHECK_RC(aar_display_flip_idle(), 1, 680);
+        CHECK_RC(aar_display_refresh(&s), AAR_OK, 681);
+        CHECK(s.front == submitted && s.back == ahead, 682);
+        CHECK(s.pitch == 4u && s.layout == AAR_LAYOUT_RGB565_BE, 683);
+        CHECK(memcmp(s.front, frames[i], 8) == 0 && memcmp(s.back, frames[i + 1], 8) == 0, 684);
+    }
+    CHECK_RC(aar_display_present_poll(&result), 1, 685);
+    CHECK(result.frame_id == id && result.outcome == AAR_PRESENT_ACKNOWLEDGED, 686);
+    CHECK_RC(aar_display_resize(s.id, 4u, 4u, &s), AAR_OK, 687);
+    CHECK((s.caps & AAR_DISPCAP_RENDER_AHEAD) && s.front != s.back, 688);
+    CHECK_RC(aar_display_close(s.id), AAR_OK, 689);
     return 0;
 }
 
@@ -1289,6 +1336,7 @@ static int test_events_scaled(void)
 
     CHECK_RC(aar_display_open(64u, 48u, AAR_FMT_RGB565,
                               AAR_DISPLAY_POINTER_ABS | AAR_DISPLAY_WINDOW | AAR_DISPLAY_RESIZABLE, &s), AAR_OK, 470);
+    CHECK(!(s.caps & AAR_DISPCAP_RENDER_AHEAD), 478);
     win = runner_window();
     wid = SDL_GetWindowID(win);
     (void)drain(ev, 16);
@@ -1532,6 +1580,8 @@ int aar_main(int argc, char **argv)
     }
     if (strcmp(mode, "present") == 0)
         return test_present_vblank();
+    if (strcmp(mode, "render_ahead") == 0)
+        return test_render_ahead();
     if (strcmp(mode, "feedback") == 0)
         return test_present_feedback();
     if (strcmp(mode, "resize") == 0)
@@ -1553,8 +1603,8 @@ int aar_main(int argc, char **argv)
         CHECK(0, 256);
     if (strcmp(mode, "fail-rc") == 0)
         CHECK_RC(AAR_E_INVAL, AAR_OK, 333);
-    fprintf(stderr, "usage: api06 <files|time|locale|envdir|envproc|clip|display|present|feedback|"
-                    "resize|events|events_nocap|events_scaled|script|merge|pads|"
+    fprintf(stderr, "usage: api06 <files|time|locale|envdir|envproc|clip|display|present|"
+                    "render_ahead|feedback|resize|events|events_nocap|events_scaled|script|merge|pads|"
                     "fail-check|fail-rc>\n");
     return 1;
 }

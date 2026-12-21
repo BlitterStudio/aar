@@ -431,6 +431,8 @@ static void fill_surface(aar_surface *out)
     out->format = disp.format;
     out->layout = disp.layout;
     out->caps = disp.caps;
+    if (disp.gl)
+        out->caps &= ~(uint32_t)AAR_DISPCAP_RENDER_AHEAD;
     out->front = disp.buf[disp.showing];
     out->back = disp.buf[disp.drawing];
 }
@@ -543,6 +545,10 @@ static int api_display_open(uint32_t w, uint32_t h, uint32_t format,
                 (disp.latest ? AAR_DISPCAP_LATEST : 0u);
     if (flags & AAR_DISPLAY_WINDOW) {
         disp.caps |= AAR_DISPCAP_WINDOW;
+        /* Expose redraws use the texture, not the old front page. The
+         * pending flip reads only the submitted page, then swaps the two. */
+        if (!disp.latest && !(flags & AAR_DISPLAY_SCALE) && host_options()->scale == 1)
+            disp.caps |= AAR_DISPCAP_RENDER_AHEAD;
         if (flags & AAR_DISPLAY_RESIZABLE)
             disp.caps |= AAR_DISPCAP_RESIZE;
     }

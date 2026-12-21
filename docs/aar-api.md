@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR API reference (0.8)
+# AAR API reference (0.9)
 
 The public contract of `include/aar/app.h`, `note.h`, `gl.h` and
 `ext_zz9000.h`. The transport headers for platform implementers are covered in
@@ -13,11 +13,10 @@ and run an app is in the [developer guide](aar-developer-guide.md). The Amiga
 side, `aar.library`, which a launcher uses to load, start and serve an app, is
 in [aar-client-api.md](aar-client-api.md).
 
-`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 8. Each entry's "Minimum minor"
+`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 9. Each entry's "Minimum minor"
 gives the version that introduced it. Compatibility starts at the first
-shipped baseline; this draft accepts API 0.6, 0.7 and 0.8. Minors 7 and 8 only
-append (minor 8 adds the `RELR` relocation table of spec 2.2 and no call), so
-an app built for 0.6 runs on a runtime of 0.8.
+shipped baseline. This draft accepts API 0.6 through 0.9. An app built for
+0.6 runs on a runtime of 0.9.
 
 ## How an app reaches the runtime
 
@@ -125,8 +124,8 @@ structurally valid image declares a different API major.
 
 ### AAR_API_MINOR
 
-`8u`. Increments for each release that adds table slots, constants, groups or
-image features (minor 8 adds the `RELR` relocation table of spec 2.2).
+`9u`. Increments for each release that adds table slots, constants, groups or
+image features. Minor 9 adds `AAR_DISPCAP_RENDER_AHEAD`.
 Compatible releases preserve the values of constants and the layouts and
 meanings of structures used by accepted older minors. The runtime returns
 `AAR_E_VERSION` if a structurally valid image needs a minor above this value
@@ -140,18 +139,16 @@ binaries. A compatible release appends new calls and can keep the floor only
 if it preserves the offsets, signatures and semantics of every slot available
 to every accepted older minor. An incompatible release raises the floor
 unless it implements the older ABI. `AAR_NOTE_EX` rejects a minor outside
-the supported range at compile time. Minor 7 only appends slots, groups,
-constants and `aar_info` fields, and minor 8 only adds an image feature, so
-the floor stays 6 and an image that requires 0.6 still loads. Minimum minor: 6.
+the supported range at compile time. Minors 7 through 9 preserve the 0.6 ABI,
+so the floor stays 6. Minimum minor: 6.
 
 ### AAR_API_MINOR_APP
 
-`7u`. The newest minor that added something an app's code can use: a slot, a
-group, a constant or a structure field. `AAR_NOTE()` declares it, so an app
-rebuilt with a header of minor 8 still loads on a runtime of minor 7. A minor
-that only adds an image feature leaves it: minor 8 adds the `RELR` relocation
-table, and `tools/aar-pack-relocs` raises the note of an image it packs to 8.
-A minor that adds slots, groups, constants or fields moves it to that minor.
+`7u`. The default image requirement for `AAR_NOTE()`. An unpacked app
+rebuilt with the minor 9 header still loads on a runtime of minor 7.
+`tools/aar-pack-relocs` raises the requirement to at least 8 for `RELR`.
+The optional render-ahead bit needs no new call or request. Older runtimes
+leave it clear.
 Minimum minor: 8.
 
 ### AAR_API_VERSION
@@ -483,9 +480,8 @@ AAR_NOTE(stack_bytes, min_heap_mib, groups_required, groups_optional)
 Declared by `aar/note.h`. Write it once at file scope, without a trailing
 semicolon. It emits the note into section `.note.aar`, and the linker script
 must place that section in a `PT_NOTE` segment. It declares
-`api_minor_required` as `AAR_API_MINOR_APP`, the newest minor whose calls,
-groups, constants or fields the app's code can use with the header it was
-built with (7 in a header of minor 8). The profile word comes from the compiler (`AAR_PROFILE_A64` when
+`api_minor_required` as `AAR_API_MINOR_APP` (7). The profile word comes
+from the compiler (`AAR_PROFILE_A64` when
 `__aarch64__` is defined, else `AAR_PROFILE_A32`) and `api_major` is
 `AAR_API_MAJOR`. All arguments must be integer constant expressions.
 
@@ -2554,8 +2550,9 @@ int aar_display_flip_async(uint32_t id);
 
 Queues a flip and returns without waiting for scanout. `AAR_OK`, or a negative
 code. A flip still pending is `AAR_E_BUSY`. Call it only when
-`AAR_DISPCAP_ASYNC` is set in the surface caps. Then wait with
-`aar_display_flip_idle` before drawing the next frame. Gate:
+`AAR_DISPCAP_ASYNC` is set in the surface caps. Leave the submitted `back`
+untouched. Wait for `aar_display_flip_idle` and refresh before drawing
+again unless you have [render ahead](#aar_dispcap_render_ahead). Gate:
 `AAR_API_COVERS(api, display_flip_async)`. Missing slot: `AAR_E_NOSYS`. Minimum
 minor: 5.
 
@@ -3034,6 +3031,28 @@ or `aar_display_present` of a buffer flip), never before it, in call order.
 Without it a change takes effect when the client handles it, as in minor 6.
 The client grants it in the `DISPLAY_OPEN` reply. A palette change in the
 middle of a frame is out of scope. Minimum minor: 7.
+
+### AAR_DISPCAP_RENDER_AHEAD
+
+`(1u << 11)`. You can draw one frame ahead in an unscaled window. Check
+`surface.caps` after open and each resize. No request flag is needed.
+Minimum minor: 9.
+
+1. Draw into `back`. Save `front` and submit with `aar_display_flip_async`
+   or `aar_display_present` with `AAR_PRESENT_ASYNC`.
+2. Only on `AAR_OK`, draw the next frame into the saved `front`, using
+   the same pitch and layout. Leave the submitted page alone.
+3. Before submitting again, wait for `aar_display_flip_idle` to return 1
+   and call `aar_display_refresh`. After a successful flip the saved
+   pointer is now `back`, with the new pixels intact. If it differs,
+   discard that drawing and redraw into the returned `back`.
+
+This does not queue a second flip. A feedback timeout does not grant
+access to the submitted page. Do not use this with GL or LATEST.
+`AAR_DISPCAP_ASYNC` alone does not release the old front.
+
+**ZZ9000:** Both firmware and client must support the handoff. The
+window needs two shared pages. `DISPLAY=SINGLE` disables it.
 
 ### AAR_DISPINFO_WINDOW
 

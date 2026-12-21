@@ -1251,7 +1251,7 @@ mutant("board-blank-believes-any-answer", "display_window_board_blank", SG,
        ("        us >= AAR_SERVE_BLANK_MAX_US || (us && !sleep_us(s, us)))",
         "        0 || (us && !sleep_us(s, us)))"))
 mutant("window-copy-not-timed-by-the-beam", "display_window_beam", SG,
-       ("    beam = wait_window_start(s, rp, y, w, h, shown);\n    if (!beam) {",
+       ("    beam = wait_window_start(s, rp, y, w, h, timing);\n    if (!beam) {",
         "    beam = 0;\n    if (!beam) {"))
 mutant("window-copy-starts-at-recovered-blank", "display_window_direct_late", SG,
        ("        if (direct && s->gfx.blank_waited && !s->gfx.beam_failed)",
@@ -1265,6 +1265,15 @@ mutant("window-copy-forgets-slow-setup", "display_window_direct_timing", SG,
        ("        if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)",
         "        if (lo >= transfer + AAR_SERVE_COPY_CALL_US && first > lo - transfer)"),
        ("            first = hi - transfer;", "            first = lo - transfer;"))
+mutant("window-copy-relies-on-contention", "display_window_direct_speedup", SG,
+       ("    if (s->gfx.copy_direct && lo > transfer)",
+        "    if (!s->gfx.copy_n && s->gfx.copy_direct && lo > transfer)"))
+mutant("window-copy-uses-stale-lock", "display_window_direct_lock", SG,
+       ("        if (timing && (int32_t)(now_us(s) - timing->latest) > 0)",
+        "        if (timing && 0)"))
+mutant("window-copy-spins-on-slow-clock", "display_window_slow_clock", SG,
+       ("        if (t - before > AAR_SERVE_BEAM_GUARD_US)\n            us = 0;",
+        "        if (t - before > AAR_SERVE_BEAM_GUARD_US) { us = 0; continue; }"))
 mutant("window-copy-trusts-late-correction", "display_window_direct_late", SG,
        ("    for (i = 0; i < 3u; ++i) {\n        uint32_t before = t;",
         "    for (i = 0; i < 2u; ++i) {\n        uint32_t before = t;"))
@@ -1276,7 +1285,7 @@ mutant("window-copy-guesses-the-phase-in-the-blank", "display_window_beam_blank"
        ("    *phase = picture - (us < picture ? (uint32_t)us : picture);",
         "    *phase = us ? picture - (us < picture ? (uint32_t)us : picture)\n                : picture + (frame - picture) / 2u;"))
 mutant("window-flip-completes-before-it-is-shown", "display_window_beam", SG,
-       ("        if (beam && (int32_t)(shown - t1) > 0)\n            sleep_us(s, shown - t1);",
+       ("        if (beam && (int32_t)(timing.shown - t1) > 0)\n            sleep_us(s, timing.shown - t1);",
         "        (void)beam;"))
 mutant("beam-learnt-every-frame", "display_window_beam", SG,
        ("    if (!s->gfx.beam_frame_us && !learn_beam(s, board))",
@@ -1285,8 +1294,8 @@ mutant("window-copy-overtakes-the-beam", "serve_core", SC,
        ("    uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;",
         "    uint32_t lo = top + guard;"))
 mutant("window-copy-ignores-first-store-delay", "serve_core", SC,
-       ("                 (int32_t)(first_max > last ? first_max : last);",
-        "                 (int32_t)last;"))
+       ("    return first_max > last ? first_max : last;",
+        "    return last;"))
 mutant("window-copy-ends-after-the-beam-returns", "serve_core", SC,
        ("    uint32_t last = copy_max > height ? copy_max - height : 0u;",
         "    uint32_t last = 0u;"))

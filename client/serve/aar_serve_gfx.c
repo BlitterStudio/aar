@@ -339,12 +339,18 @@ static int window_beam_phase(struct aar_serve *s, const void *board,
      * Time the blank from the first sample: the task can be preempted
      * before that read, while the previous picture is still visible. */
     for (i = 0; i < AAR_SERVE_BEAM_POLLS; i++) {
+        uint32_t before = now_us(s);
+
         if (s->surfaces->blank_in(s->surfaces->ctx, board, &us) != AAR_OK ||
             us >= AAR_SERVE_BLANK_MAX_US)
             return 0;
         t = now_us(s);
         if (!i)
             start = t;
+        /* Preemption between reading the register and timestamping its
+         * answer can put the sample in a different refresh. */
+        if (t - before > AAR_SERVE_BEAM_GUARD_US)
+            us = 0;
         if (us || t - start > frame - picture + AAR_SERVE_BEAM_GUARD_US)
             break;
     }
@@ -360,10 +366,14 @@ static int window_beam_phase(struct aar_serve *s, const void *board,
     return 1;
 }
 
-/* Sleep before locking the window. *shown is the next pass over its
+struct window_timing {
+    uint32_t latest, shown;
+};
+
+/* Sleep before locking the window. shown is the next pass over its
  * first row. If the clock is unavailable the caller waits for blank. */
 static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t y,
-                             uint32_t w, uint32_t h, uint32_t *shown)
+                             uint32_t w, uint32_t h, struct window_timing *timing)
 {
     struct Window *win = s->gfx.win;
     const void *board;
@@ -417,10 +427,12 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
             first = hi;
         if (hi >= transfer + AAR_SERVE_COPY_CALL_US && first > hi - transfer)
             first = hi - transfer;
-    } else {
-        /* First direct copy: count on no delay before the first store. */
-        lo = transfer;
     }
+    /* A run of slow copies can end as soon as the renderer stops
+     * competing for memory. Never rely on that delay to stay behind
+     * the beam. A measured faster transfer still takes precedence. */
+    if (s->gfx.copy_direct && lo > transfer)
+        lo = transfer;
     top_us = (uint32_t)top * picture / s->gfx.scr_h;
     height_us = h * picture / s->gfx.scr_h;
     if (!window_beam_phase(s, board, &phase, &t))
@@ -447,7 +459,17 @@ static int wait_window_start(struct aar_serve *s, struct RastPort *rp, uint32_t 
         if (t - before <= wait + AAR_SERVE_BEAM_GUARD_US)
             break;
     }
-    *shown = t + (top_us + frame - 1u - phase) % frame + 1u;
+    timing->shown = t + (top_us + frame - 1u - phase) % frame + 1u;
+    if (s->gfx.copy_direct) {
+        /* Let the locks consume unused time in this slot. When the
+         * model cannot fit a copy, retain the usual best-effort guard. */
+        uint32_t lead = aar_serve_window_lead(height_us, hi, first);
+        uint32_t room = timing->shown - t;
+
+        timing->latest = room > lead + 2u * AAR_SERVE_BEAM_GUARD_US
+                         ? timing->shown - lead - AAR_SERVE_BEAM_GUARD_US
+                         : t + AAR_SERVE_BEAM_GUARD_US;
+    }
     s->gfx.blank_waited = 1;
     return 1;
 }
@@ -468,8 +490,13 @@ static void drop_window_blit(struct aar_serve *s)
     }
 }
 
+/* A stale slot is distinct from a refused copy: nothing was submitted
+ * and the caller can reschedule after dropping both locks. */
+#define AAR_COPY_STALE (-1)
+
 static int copy_window_rows(struct aar_serve *s, struct BitMap *bm,
-                            uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+                            uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                            const struct window_timing *timing)
 {
     struct RenderInfo dst = {0};
     LONG lock = X_P96_LOCK_BITMAP(s, bm, &dst);
@@ -482,9 +509,12 @@ static int copy_window_rows(struct aar_serve *s, struct BitMap *bm,
         uint8_t *pixel = (uint8_t *)dst.Memory + y * (uint32_t)dst.BytesPerRow +
                          x * s->gfx.surf_bpp;
 
-        copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_ri.Memory,
-                                   (ULONG)s->gfx.surf_ri.BytesPerRow, pixel,
-                                   (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
+        if (timing && (int32_t)(now_us(s) - timing->latest) > 0)
+            copied = AAR_COPY_STALE;
+        else
+            copied = s->surfaces->copy(s->surfaces->ctx, s->gfx.surf_ri.Memory,
+                                       (ULONG)s->gfx.surf_ri.BytesPerRow, pixel,
+                                       (ULONG)dst.BytesPerRow, w * s->gfx.surf_bpp, h) == AAR_OK;
     }
     X_P96_UNLOCK_BITMAP(s, bm, lock);
     return copied;
@@ -494,7 +524,7 @@ static int copy_window_rows(struct aar_serve *s, struct BitMap *bm,
  * that protects the write. Only a single visible clip covering every pixel
  * lets us bypass the blit without missing a SMART_REFRESH backing store. */
 static int direct_window(struct aar_serve *s, struct RastPort *rp, uint32_t x, uint32_t y,
-                         uint32_t w, uint32_t h, int draw)
+                         uint32_t w, uint32_t h, int draw, const struct window_timing *timing)
 {
     struct Layer *layer = rp->Layer;
     struct Window *win = s->gfx.win;
@@ -516,14 +546,14 @@ static int direct_window(struct aar_serve *s, struct RastPort *rp, uint32_t x, u
          right <= clip->bounds.MaxX && bottom <= clip->bounds.MaxY;
     if (ok && draw) {
         X_WAIT_BLIT();
-        ok = copy_window_rows(s, rp->BitMap, (uint32_t)left, (uint32_t)top, w, h);
+        ok = copy_window_rows(s, rp->BitMap, (uint32_t)left, (uint32_t)top, w, h, timing);
     }
     X_UNLOCK_LAYER(layer);
     return ok;
 }
 
 static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t y,
-                             uint32_t w, uint32_t h, int direct, uint32_t *shown)
+                             uint32_t w, uint32_t h, int direct, struct window_timing *timing)
 {
     int beam;
 
@@ -533,14 +563,14 @@ static int start_window_copy(struct aar_serve *s, struct RastPort *rp, uint32_t 
         s->gfx.copy_w = w;
         s->gfx.copy_h = h;
     }
-    beam = wait_window_start(s, rp, y, w, h, shown);
+    beam = wait_window_start(s, rp, y, w, h, timing);
     if (!beam) {
         wait_board_blank(s, rp);
         /* A missed phase sample need not mean the clock is gone. If
          * the blank wait got an answer, place a direct copy again:
          * starting near the end of blank can split the top rows. */
         if (direct && s->gfx.blank_waited && !s->gfx.beam_failed)
-            beam = wait_window_start(s, rp, y, w, h, shown);
+            beam = wait_window_start(s, rp, y, w, h, timing);
     }
     return beam;
 }
@@ -550,27 +580,35 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
 {
     struct BitMap *bm = s->gfx.surf_stage;
     int timed = (s->core.display.flags & AAR_DISPLAY_VSYNC) != 0, beam = 0;
-    uint32_t t0 = 0, shown = 0;
+    struct window_timing timing = {0};
+    uint32_t t0 = 0;
     int copied = 0;
 
     if (!bm)
         return 0;
     /* A caller's surface hook was only promised a staging bitmap. */
     if (s->surfaces == &zz_surface_ops && s->gfx.surf_alt && rp->Layer &&
-        (!timed || direct_window(s, rp, x, y, w, h, 0))) {
-        if (timed) {
-            beam = start_window_copy(s, rp, y, w, h, 1, &shown);
-            t0 = now_us(s);
+        (!timed || direct_window(s, rp, x, y, w, h, 0, NULL))) {
+        unsigned attempt;
+
+        for (attempt = 0; attempt < 2; ++attempt) {
+            if (timed) {
+                beam = start_window_copy(s, rp, y, w, h, 1, &timing);
+                t0 = now_us(s);
+            }
+            copied = direct_window(s, rp, x, y, w, h, 1, beam ? &timing : NULL);
+            if (copied != AAR_COPY_STALE)
+                break;
+            copied = 0;
         }
-        copied = direct_window(s, rp, x, y, w, h, 1);
     }
     if (!copied) {
-        if (!copy_window_rows(s, bm, 0, 0, w, h)) {
+        if (!copy_window_rows(s, bm, 0, 0, w, h, NULL)) {
             drop_window_blit(s);
             return 0;
         }
         if (timed) {
-            beam = start_window_copy(s, rp, y, w, h, 0, &shown);
+            beam = start_window_copy(s, rp, y, w, h, 0, &timing);
             t0 = now_us(s);
         }
         X_BLT_BITMAP_RASTPORT(bm, 0, 0, rp, x, y, w, h, 0xc0);
@@ -582,8 +620,8 @@ static int present_window_blit(struct aar_serve *s, struct RastPort *rp,
         note_copy(s, t1 - t0);
         /* The flip completes once the refresh that shows its frame begins,
          * so the next frame's copy cannot overwrite it before it is shown. */
-        if (beam && (int32_t)(shown - t1) > 0)
-            sleep_us(s, shown - t1);
+        if (beam && (int32_t)(timing.shown - t1) > 0)
+            sleep_us(s, timing.shown - t1);
     }
     return 1;
 }
@@ -1532,7 +1570,10 @@ static int open_window_display(struct aar_serve *s, uint32_t w, uint32_t h,
     s->gfx.mode_id = X_GET_VP_MODE_ID(&pub->ViewPort);
     update_fit(s);
     clear_inner(s);
-    features = AAR_DISPCAP_WINDOW | (input ? AAR_DISPCAP_CLOSE_REQUEST : 0u) |
+    /* Unscaled window redraws never read the old page after submission.
+     * The core checks the actual pair on each open and resize. */
+    features = AAR_DISPCAP_WINDOW | AAR_DISPCAP_RENDER_AHEAD |
+               (input ? AAR_DISPCAP_CLOSE_REQUEST : 0u) |
                (size ? AAR_DISPCAP_RESIZE : 0u) | (s->gfx.scaled ? AAR_DISPCAP_SCALED : 0u);
     *features_out = finish_features(s, flags, features);
     return 1;

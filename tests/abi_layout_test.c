@@ -210,8 +210,8 @@ static void test_table(void)
         CHECK(AAR_API_COVERS(&t, display_set_menu));
         CHECK(AAR_API_COVERS(&t, block_collect));
         t.version = AAR_API_VERSION;
-        CHECK(AAR_API_AT_LEAST(&t, 8));
-        CHECK(!AAR_API_AT_LEAST(&t, 9));
+        CHECK(AAR_API_AT_LEAST(&t, AAR_API_MINOR));
+        CHECK(!AAR_API_AT_LEAST(&t, AAR_API_MINOR + 1u));
         t.version = (0u << 16) | 5u;
         CHECK(AAR_API_AT_LEAST(&t, 5));
         CHECK(!AAR_API_AT_LEAST(&t, 6));
@@ -514,8 +514,8 @@ static void test_structures(void)
 static void test_constants(void)
 {
     CHECK_EQ(AAR_API_MAJOR, 0);
-    CHECK_EQ(AAR_API_MINOR, 8);
-    CHECK_EQ(AAR_API_VERSION, 8);
+    CHECK_EQ(AAR_API_MINOR, 9);
+    CHECK_EQ(AAR_API_VERSION, 9);
     CHECK_EQ(AAR_API_MINOR_OLDEST, 6);
     CHECK_EQ(AAR_API_MINOR_APP, 7);
     CHECK_EQ(AAR_PROFILE_A32, 1);
@@ -659,6 +659,7 @@ static void test_constants(void)
     CHECK_EQ(AAR_DISPCAP_SCALED, 1u << 8);
     CHECK_EQ(AAR_DISPCAP_PRESENT_FEEDBACK, 1u << 9);
     CHECK_EQ(AAR_DISPCAP_PALETTE_SYNC, 1u << 10);
+    CHECK_EQ(AAR_DISPCAP_RENDER_AHEAD, 1u << 11);
     CHECK_EQ(AAR_CODE_DUAL, 1);
     CHECK_EQ(AAR_CODE_RWX, 2);
     CHECK_EQ(AAR_MIN_CODE_REGIONS, 4);

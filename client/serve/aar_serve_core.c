@@ -2590,6 +2590,10 @@ void aar_serve_display_opened(struct aar_serve_display *d, const struct aar_serv
         features |= AAR_DISPCAP_PALETTE_SYNC;
     d->features = features;
     d->caps = aar_serve_display_caps(d->flags, features);
+    if ((features & AAR_DISPCAP_RENDER_AHEAD) && (d->caps & AAR_DISPCAP_WINDOW) &&
+        !(d->flags & (AAR_DISPLAY_SCALE | AAR_DISPLAY_LATEST)) &&
+        !have_two && !have_pan && !spare && front && back && front != back)
+        d->caps |= AAR_DISPCAP_RENDER_AHEAD;
     done_result(done, AAR_OK);
     done->flags = (uint16_t)d->caps;
     done->out[AAR_R_DISPLAY_OPEN_ID] = d->id;
@@ -3105,6 +3109,15 @@ uint32_t aar_serve_display_vblank_wait_us(const struct aar_serve_display *d,
 
 /* ---- Display geometry, pointer and text (pure) -------------------------- */
 
+uint32_t aar_serve_window_lead(uint32_t height, uint32_t copy_max, uint32_t first_max)
+{
+    /* The beam returns to the last row height us after the first.
+     * Preparation is already included in the measured time to finish. */
+    uint32_t last = copy_max > height ? copy_max - height : 0u;
+
+    return first_max > last ? first_max : last;
+}
+
 uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
                                    uint32_t height, uint32_t copy_min,
                                    uint32_t copy_max, uint32_t first_max, uint32_t guard)
@@ -3115,12 +3128,8 @@ uint32_t aar_serve_window_start_in(uint32_t frame, uint32_t phase, uint32_t top,
      * at the first row, and a copy faster than the beam so late that it does
      * not overtake the beam before the last row. */
     uint32_t lo = top + (height > copy_min ? height - copy_min : 0u) + guard;
-    /* The beam returns to the first row after one frame, and the last
-     * row height us later. Preparation delays the first store but is
-     * already included in the measured time to finish. */
-    uint32_t last = copy_max > height ? copy_max - height : 0u;
     int32_t hi = (int32_t)(frame + top) - (int32_t)guard -
-                 (int32_t)(first_max > last ? first_max : last);
+                 (int32_t)aar_serve_window_lead(height, copy_max, first_max);
 
     if (frame == 0u)
         return 0u;

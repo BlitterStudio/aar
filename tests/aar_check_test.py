@@ -374,8 +374,9 @@ def elf_rules():
         ok("experimental group bits, required [%s]" % profile,
            build(profile, note=note_bytes(profile, req=0xF0000000)))
         ok("api minor of the header [%s]" % profile,
+           build(profile, note=note_bytes(profile, minor=9)))
+        ok("api minor 8 [%s]" % profile,
            build(profile, note=note_bytes(profile, minor=8)))
-        # Minors 7 and 8 only append, so a minor 6 image still loads.
         ok("api minor 7 [%s]" % profile,
            build(profile, note=note_bytes(profile, minor=7)))
         ok("api minor 6, the oldest [%s]" % profile,
@@ -579,7 +580,7 @@ def note_rules():
              "A64 note in an A32 image", "does not match", prof=3 - PROFILE_NUMBER[profile])
         case("unknown profile word", "does not match", prof=9)
         case("api major 1", "note api major 1 is not 0", major=1)
-        case("api minor 9", "above 8", minor=9)
+        case("api minor 10", "above 9", minor=10)
         case("api minor 5", "below 6", minor=5)
         case("api minor 0", "below 6", minor=0)
         case("stack 4", "note stack 4", stack=4)
