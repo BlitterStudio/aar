@@ -182,10 +182,16 @@
  * instance. The first argument is the instance. */
 #define X_GET_SYS_TIME(s, tv) \
     ({ struct Device *TimerBase = (s)->tm.base; GetSysTime(tv); })
+/* The TagList calls: some compilers' inline p96...Tags() read the global
+ * P96Base instead of the one in scope. */
 #define X_P96_BEST_MODE_ID(s, ...) \
-    ({ struct Library *P96Base = (s)->gfx.p96; p96BestModeIDTags(__VA_ARGS__); })
+    ({ struct Library *P96Base = (s)->gfx.p96; \
+       ULONG p96_tags[] = { __VA_ARGS__ }; \
+       p96BestModeIDTagList((struct TagItem *)p96_tags); })
 #define X_P96_OPEN_SCREEN(s, ...) \
-    ({ struct Library *P96Base = (s)->gfx.p96; p96OpenScreenTags(__VA_ARGS__); })
+    ({ struct Library *P96Base = (s)->gfx.p96; \
+       ULONG p96_tags[] = { __VA_ARGS__ }; \
+       p96OpenScreenTagList((struct TagItem *)p96_tags); })
 #define X_P96_CLOSE_SCREEN(s, scr) \
     ({ struct Library *P96Base = (s)->gfx.p96; p96CloseScreen(scr); })
 #define X_P96_BITMAP_ATTR(s, bm, attr) \
