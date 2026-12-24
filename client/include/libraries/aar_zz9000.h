@@ -130,6 +130,9 @@ typedef struct aar_client_ext_zz9000 {
      * a source outside the board aperture. Qualify each new source. */
     LONG (*surface_can_copy)(const void *src, const void *screen_board_mem_base);
     /* Synchronous copy from that source to a locked bitmap on the same board.
+     * src may point anywhere inside one live allocation (surface_alloc or an
+     * app's shared block) that holds all the rows. Older firmware only takes
+     * the allocation's first byte and returns AAR_E_INVAL otherwise.
      * The caller checks that the pixel formats match and holds both allocations
      * through the return. AAR_OK after the copy; a negative AAR_E_* on refusal. */
     LONG (*surface_copy)(const void *src, ULONG src_pitch, void *dst,
