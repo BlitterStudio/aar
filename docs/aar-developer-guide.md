@@ -364,9 +364,13 @@ For the ZZ9000's ACP path and cache-inhibited client mapping, see the
 
 A message is exactly `AAR_MSG_BYTES` (32) opaque bytes, delivered in order in
 each direction. The runtime and the library never look inside. The content is
-your protocol. A convention that works is that word 0 is a type and the words
-are little-endian when the app writes them. Use `aar_bswap32` if the protocol
-says big-endian.
+your protocol. A convention that works is that word 0 is a type and both sides
+use one byte order for every value they send. Write that order down in the
+header the app and the client share. With big-endian words the 68k reads native
+longs and the app swaps with `aar_bswap32`; with little-endian words the client
+swaps instead. The [Expander](../examples/expander/protocol.h) and
+[Waveform](../examples/waveform/protocol.h) protocols are big-endian and read
+and write the words a byte at a time, so the same code runs on both sides.
 
 - `aar_msg_send(msg)` copies 32 bytes toward the host. A full queue is
   `AAR_E_BUSY` and the call never blocks. `aar_info.msg_capacity` messages fit

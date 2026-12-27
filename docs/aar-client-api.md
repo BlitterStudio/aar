@@ -329,7 +329,9 @@ at the time of posting.
 ### AARMessage
 
 One message in either direction: `AAR_MSG_BYTES` (32) opaque bytes in `bytes`.
-The library never swaps them. The app and the client agree on their layout.
+The library never swaps them. The app and the client agree on their layout and
+byte order; [spec 6](../spec/aar.md#6-messages-and-waiting) has a recommended
+convention.
 
 ### struct AARSharedMap
 

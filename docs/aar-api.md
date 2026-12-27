@@ -2421,10 +2421,11 @@ reorders. The client posts a message only while fewer than `msg_capacity`
 messages sent to the app are waiting unread, and otherwise its send call
 answers `AAR_E_BUSY`, so a full inbox never holds up a reply. The content is
 the protocol of the app and its client. A convention
-is recommended but not required: word 0 is a type, and words are little-endian
-when the app writes them. Messages remain readable by the client after the app
-has exited, until the client closes its handle. For data that travels with a
-message, see [Shared buffers](#shared-buffers).
+is recommended but not required: word 0 is a type, and both sides use one
+documented byte order for every value they send
+([spec 6](../spec/aar.md#6-messages-and-waiting)). Messages remain readable by
+the client after the app has exited, until the client closes its handle. For
+data that travels with a message, see [Shared buffers](#shared-buffers).
 
 ### aar_msg_send
 
