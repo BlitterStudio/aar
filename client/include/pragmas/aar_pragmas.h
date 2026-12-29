@@ -44,6 +44,7 @@
 #pragma libcall AARBase AARReadStack 0B4 A09804
 #pragma libcall AARBase AARReadProfile 0BA BA09805
 #pragma libcall AARBase AARDebug 0C0 9802
+#pragma libcall AARBase AARLoadFileEx 0C6 BA9804
 #endif
 
 #endif /* PRAGMAS_AAR_PRAGMAS_H */

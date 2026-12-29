@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Tests of client/tools/fdgen.py and of the .fd file it reads.
 
-The vector list below is the contract: 25 calls from -30 to -174 in this order,
+The vector list below is the contract: 29 calls from -30 to -198 in this order,
 with these registers. A change to the .fd file that moves or drops a call fails
 here before it reaches a header.
 """
@@ -55,6 +55,7 @@ VECTORS = [
     ("AARReadStack", "a0/a1/d0/a2"),
     ("AARReadProfile", "a0/a1/d0/a2/a3"),
     ("AARDebug", "a0/a1"),
+    ("AARLoadFileEx", "a0/a1/a2/a3"),
 ]
 
 GENERATED = ["clib/aar_protos.h", "pragmas/aar_pragmas.h", "inline/aar.h", "proto/aar.h"]
@@ -70,13 +71,13 @@ def quiet(fn, *args):
 class VectorList(unittest.TestCase):
     def test_vectors_are_the_contract(self):
         funcs = fdgen.parse_fd(FD_TEXT)
-        self.assertEqual(len(funcs), 28)
+        self.assertEqual(len(funcs), 29)
         for n, (func, (name, regs)) in enumerate(zip(funcs, VECTORS)):
             self.assertEqual(func.name, name)
             self.assertEqual(func.lvo, 30 + 6 * n, name)
             self.assertEqual("/".join(r for _, _, r in func.params), regs, name)
         self.assertEqual(funcs[0].lvo, 30)
-        self.assertEqual(funcs[-1].lvo, 192)
+        self.assertEqual(funcs[-1].lvo, 198)
 
     def test_results(self):
         funcs = {f.name: f for f in fdgen.parse_fd(FD_TEXT)}
@@ -116,13 +117,14 @@ class Output(unittest.TestCase):
         self.assertIn("AARReadStack 0B4 A09804\n", text)
         self.assertIn("AARReadProfile 0BA BA09805\n", text)
         self.assertIn("AARDebug 0C0 9802\n", text)
+        self.assertIn("AARLoadFileEx 0C6 BA9804\n", text)
         self.assertIn("#pragma tagcall AARBase AARSetTags 03C 9802\n", text)
 
     def test_inline_vectors(self):
         text = self.files["inline/aar.h"]
         for n, (name, _) in enumerate(VECTORS):
             self.assertIn("jsr -%d(a6)" % (30 + 6 * n), text, name)
-        self.assertIn("jsr -192(a6)", text)
+        self.assertIn("jsr -198(a6)", text)
 
     def test_inline_clobbers_and_results(self):
         text = self.files["inline/aar.h"]

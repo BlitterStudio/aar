@@ -864,6 +864,14 @@ The reference `aar.library` also provides the optional
 (`a0/a1`, library revision 3 or later). It uses the optional A32 debugger
 channel (10.3). Neither the vector nor the channel is required for conformance.
 
+Vector 29 of the reference library is optional too:
+[`AARLoadFileEx(handle, path, progress, user)`](../docs/aar-client-api.md#aarloadfileex)
+(`a0/a1/a2/a3`, library revision 4 or later). It behaves like `AARLoadFile`.
+If `progress` is not NULL, the owner task calls it with `user`, the number
+of bytes read and the file size, first at zero after load admission and then
+after each successful full read. Reading the last byte does not imply that
+the platform accepted the image. This call needs no app or transport change.
+
 ### 9.3 Handle ownership
 
 A handle belongs to the task that called `AAROpen`. Only that task can use or close it; another task gets `AAR_E_OWNER`. If the owner exits without `AARClose`, the library releases the handle (5.5). A task may hold as many handles as admission allows. Closing the last `aar.library` base of a task closes all its handles.

@@ -69,4 +69,6 @@ AARReadStack(handle,buf,bytes,got)(a0/a1/d0/a2)
 AARReadProfile(handle,buf,max_samples,got,lost)(a0/a1/d0/a2/a3)
 * C: LONG AARDebug(AARHandle *handle, struct AARDebugInfo *info)
 AARDebug(handle,info)(a0/a1)
+* C: LONG AARLoadFileEx(AARHandle *handle, const char *path, AARLoadProgress progress, APTR user)
+AARLoadFileEx(handle,path,progress,user)(a0/a1/a2/a3)
 ##end

@@ -130,7 +130,7 @@ the owner process still uses its code or data.
 2. `AARProbeFile` or `AARProbeMemory` reads the image's note (optional).
 3. `AAROpen` claims an app instance.
 4. `AARSetTagList` sets the options, before the load.
-5. `AARLoadFile` or `AARLoadMemory` loads the image.
+5. `AARLoadFile` or `AARLoadMemory` loads the image. Use [AARLoadFileEx](#aarloadfileex) for file read progress.
 6. `AARStart` starts it.
 7. While it runs: serve its requests (`AARServiceNext`, `AARServiceReply`),
    exchange messages, post events, read audio, watch `AARStatus`.
@@ -413,6 +413,10 @@ whatever follows its vector table.
 `AAR_LIB_REVISION_DEBUG` (3) is the first revision with `AARDebug`, vector 28.
 Check `AARBase->lib_Revision` against it before calling that vector.
 
+`AAR_LIB_REVISION_LOAD_EX` (4) is the first reference library revision with
+`AARLoadFileEx`, vector 29. See [AARLoadFileEx](#aarloadfileex) for the
+compatibility check.
+
 ### AAR_PROFILEF_A32 and AAR_PROFILEF_A64
 
 The profiles as bits, for `AARInfo.profiles`. `AAR_PROFILE_A32` and
@@ -607,6 +611,41 @@ seconds. A load that keeps making progress is not timed out.
 | `AAR_E_VERSION` | the structurally valid image declares an app API major or minor the platform's loader does not support |
 | `AAR_E_PROFILE`, `AAR_E_NOGROUP`, `AAR_E_NOMEM` | the platform's loader refuses the image (spec 2.3) |
 | `AAR_E_NORESOURCE` | the platform lacks the memory; `AARStatusInfo.reason` says which |
+
+### AARLoadFileEx
+
+```c
+typedef void (*AARLoadProgress)(APTR user, ULONG bytes_read, ULONG total_bytes);
+LONG AARLoadFileEx(AARHandle *handle, const char *path,
+                   AARLoadProgress progress, APTR user);
+```
+
+Loads the same file with the same result codes and Ctrl-C handling as
+[AARLoadFile](#aarloadfile). A `NULL` callback disables reporting. This
+optional vector starts at offset -198 in revision 4 of the reference library.
+A client that also runs with older libraries can choose at run time:
+
+```c
+if (AARBase->lib_NegSize >= 198 &&
+    (AARBase->lib_Version > AAR_LIB_VERSION ||
+     AARBase->lib_Revision >= AAR_LIB_REVISION_LOAD_EX))
+    rc = AARLoadFileEx(handle, path, progress, user);
+else
+    rc = AARLoadFile(handle, path);
+```
+
+Once the platform accepts the load, the library calls
+`progress(user, 0, total_bytes)` before reading the first byte. After each full read it calls
+`progress` again with the cumulative byte count and the same file size.
+A short or failed read adds no report. If the load never begins there are no
+calls. `bytes_read == total_bytes` means the file has been read. The platform
+can still reject the last chunk or fail to validate or map the image. Only
+`AAR_OK` from the load means the client can start the app.
+
+The `AARLoadProgress` callback runs synchronously in the handle owner's task,
+with the same C calling convention as [AARLogSink](#aarsetlogsink). Return quickly and do
+not call back into `aar.library`. The library keeps neither the callback nor
+`user` after `AARLoadFileEx` returns.
 
 ### AARLoadMemory
 
@@ -1021,7 +1060,7 @@ output fields are written in either case.
 | Code | When the library returns it |
 |---|---|
 | `AAR_OK` | success |
-| `AAR_E_IO` | a queue or the control block is corrupt, a read failed, or `AARLoadFile` was interrupted by Ctrl-C |
+| `AAR_E_IO` | a queue or the control block is corrupt, a read failed, or Ctrl-C interrupted `AARLoadFile` or `AARLoadFileEx` |
 | `AAR_E_INVAL` | a bad argument, a `size` below 4, an unknown tag or flag, a range outside the aperture, or an image that fails structural validation |
 | `AAR_E_NOMEM` | no memory for a handle, a map or a signal bit, or the platform lacks memory |
 | `AAR_E_BUSY` | a queue is full or empty (messages, requests), an option set too late, an image loaded twice, or a debug reply is pending |

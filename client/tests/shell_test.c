@@ -584,6 +584,175 @@ static void test_load_file(void)
     finish();
 }
 
+/* What AARLoadFileEx told its caller, and how far the load was at that moment. */
+static struct {
+    struct {
+        ULONG done, total;
+        unsigned long reads;
+        uint32_t chunks;
+        int state;
+    } call[8];
+    int n;
+    APTR user;
+    AARHandle *h;
+    int slot;
+    int shrink_at;       /* the call with this number (1-based) cuts the file (0: none) */
+    uint32_t shrink_to;
+} prog;
+
+static void on_progress(APTR user, ULONG bytes_read, ULONG total_bytes)
+{
+    CHECK(user == prog.user);
+    CHECK(base.lock.excl == 0 && base.lock.shared == 0 && hx_disabled == 0);
+    if (prog.n >= 8) {
+        CHECK(prog.n < 8);
+        return;
+    }
+    prog.call[prog.n].done = bytes_read;
+    prog.call[prog.n].total = total_bytes;
+    prog.call[prog.n].reads = hx_file_reads;
+    prog.call[prog.n].chunks = refplat.claims[prog.slot].chunks;
+    prog.call[prog.n].state = (int)prog.h->load_state;
+    prog.n++;
+    if (prog.shrink_at == prog.n)
+        hx_files[0].len = prog.shrink_to;
+}
+
+/* 320 KiB chunks: two Reads in the first, one in the second, shorter one. */
+#define WIDE_CHUNK 0x50000u
+#define WIDE_BYTES 0x58000u
+static uint8_t wide[WIDE_BYTES];
+
+static void open_wide(void)
+{
+    /* The reference platform's normal 64 KiB staging area cannot hold
+     * even one full-size DOS read. Give this claim its own wider buffer. */
+    static uint8_t staging[WIDE_CHUNK];
+
+    prog.h = open_h(NULL);
+    prog.slot = refplat_slot(prog.h->claim.handle);
+    refplat.claims[prog.slot].load = staging;
+}
+
+static LONG load_wide(void)
+{
+    prog.n = 0;
+    hx_file_reads = 0;
+    return v_load_file_ex(prog.h, "Work:wide.elf", on_progress, prog.user);
+}
+
+/* The calls were the first `n` of the full sequence, and no more. */
+static int reported(int n)
+{
+    static const ULONG done[] = { 0u, 0x40000u, WIDE_CHUNK, WIDE_BYTES };
+    int i;
+
+    if (prog.n != n)
+        return 0;
+    for (i = 0; i < n; i++) {
+        if (prog.call[i].done != done[i] || prog.call[i].total != WIDE_BYTES)
+            return 0;
+    }
+    return 1;
+}
+
+static void test_load_progress(void)
+{
+    uint32_t i, sum = 0;
+
+    setup("load_progress");
+    for (i = 0; i < sizeof(wide); i++) {
+        wide[i] = (uint8_t)(i * 7 + 3);
+        sum += wide[i];
+    }
+    hx_files[0] = (struct hx_file){ "Work:wide.elf", wide, WIDE_BYTES, 0, 0 };
+    hx_files[1] = (struct hx_file){ "Work:empty.elf", wide, 0, 0, 0 };
+    hx_files[2] = (struct hx_file){ "Work:huge.elf", wide, 0x01000001u, 0, 0 };
+    memset(&prog, 0, sizeof(prog));
+    prog.user = (APTR)0x12345678u;
+    CHECK(lib_open() == AAR_OK);
+    refplat.chunk_max = WIDE_CHUNK;
+
+    /* Every Read is reported after it and before its chunk goes to the platform. */
+    open_wide();
+    CHECK(load_wide() == AAR_OK);
+    CHECK(reported(4));
+    for (i = 0; i < 4u; i++) {
+        CHECK(prog.call[i].reads == i);
+        CHECK(prog.call[i].chunks == (i < 3u ? 0u : 1u));
+        CHECK(prog.call[i].state == AAR_LOAD_LOADING);
+    }
+    CHECK(refplat.claims[prog.slot].chunks == 2 && refplat.claims[prog.slot].image_sum == sum);
+    CHECK(prog.h->load_state == AAR_LOAD_LOADED);
+
+    /* No report for a call that begins no load. */
+    CHECK(load_wide() == AAR_E_BUSY && prog.n == 0);
+    CHECK(v_load_file_ex(prog.h, NULL, on_progress, prog.user) == AAR_E_INVAL && prog.n == 0);
+    USE(1);
+    CHECK(load_wide() == AAR_E_OWNER && prog.n == 0);
+    USE(0);
+    CHECK(v_close(prog.h) == AAR_OK);
+    CHECK(v_load_file_ex(prog.h, "Work:wide.elf", on_progress, prog.user) == AAR_E_STALE &&
+          prog.n == 0);
+    open_wide();
+    CHECK(v_load_file_ex(prog.h, "Work:missing.elf", on_progress, prog.user) == AAR_E_NOENT);
+    CHECK(v_load_file_ex(prog.h, "Work:empty.elf", on_progress, prog.user) == AAR_E_INVAL);
+    CHECK(v_load_file_ex(prog.h, "Work:huge.elf", on_progress, prog.user) == AAR_E_INVAL);
+    CHECK(prog.n == 0 && hx_files_open == 0);
+
+    /* No callback: the same load as AARLoadFile. */
+    hx_file_reads = 0;
+    CHECK(v_load_file_ex(prog.h, "Work:wide.elf", NULL, (APTR)0) == AAR_OK);
+    CHECK(prog.n == 0 && hx_file_reads == 3);
+    CHECK(refplat.claims[refplat_slot(prog.h->claim.handle)].image_sum == sum);
+    CHECK(v_close(prog.h) == AAR_OK);
+
+    /* A failing Read is not reported. */
+    open_wide();
+    hx_fail_read_at = 2;
+    CHECK(load_wide() == AAR_E_IO && reported(2) && hx_files_open == 0);
+    hx_fail_read_at = 0;
+    CHECK(v_close(prog.h) == AAR_OK);
+
+    /* A short Read is not reported, not even for the bytes it delivered. */
+    open_wide();
+    prog.shrink_at = 2;
+    prog.shrink_to = 0x40000u + 10u;
+    CHECK(load_wide() == AAR_E_IO && reported(2) && hx_files_open == 0);
+    prog.shrink_at = 0;
+    hx_files[0].len = WIDE_BYTES;
+    CHECK(v_close(prog.h) == AAR_OK);
+
+    /* Ctrl-C before the first Read, then during it: that Read was complete. */
+    open_wide();
+    hx_ctrl_c = 1;
+    CHECK(load_wide() == AAR_E_IO && reported(1) && hx_file_reads == 0);
+    hx_ctrl_c = 0;
+    CHECK(v_close(prog.h) == AAR_OK);
+    open_wide();
+    hx_ctrl_c_after_reads = 1;
+    CHECK(load_wide() == AAR_E_IO && reported(2) && hx_file_reads == 1);
+    hx_ctrl_c = 0;
+    hx_ctrl_c_after_reads = 0;
+    CHECK(v_close(prog.h) == AAR_OK);
+
+    /* A refused chunk ends the reports; a refused end comes after all of them:
+     * the whole size says the file was read, not that the load succeeded. */
+    open_wide();
+    refplat.load_chunk_rc = AAR_E_IO;
+    CHECK(load_wide() == AAR_E_IO && reported(3));
+    refplat.load_chunk_rc = AAR_OK;
+    CHECK(v_close(prog.h) == AAR_OK);
+    open_wide();
+    refplat.load_end_rc = AAR_E_NORESOURCE;
+    refplat.load_end_reason = AAR_REASON_MEMORY;
+    CHECK(load_wide() == AAR_E_NORESOURCE && reported(4));
+    refplat.load_end_rc = AAR_OK;
+    refplat.chunk_max = 0;
+    lib_close();
+    finish();
+}
+
 static void test_probe(void)
 {
     AARImageInfo info, mem;
@@ -1614,6 +1783,7 @@ int main(int argc, char **argv)
     test_attach_failure();
     test_tag_list();
     test_load_file();
+    test_load_progress();
     test_probe();
     test_notify();
     test_notify_terminal();

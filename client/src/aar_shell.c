@@ -4,7 +4,7 @@
  * signal bit, the vertical-blank lease server, the dispatcher process (dead
  * owners, notification scan, doorbell retry, event flush), the notify port,
  * and the calls that need dos.library or utility.library (AARLoadFile,
- * AARProbeFile, tag lists).
+ * AARLoadFileEx, AARProbeFile, tag lists).
  *
  * Every Exec, DOS and utility call goes through an X_* binding, so that a host
  * test can drive this file with a fake system: the test defines AAR_SHELL_HOST
@@ -180,10 +180,10 @@ static LONG aar_x_file_size(BPTR f)
     return Seek(f, 0L, OFFSET_BEGINNING);
 }
 
-#define AAR_LIB_REVISION AAR_LIB_REVISION_DEBUG
+#define AAR_LIB_REVISION AAR_LIB_REVISION_LOAD_EX
 /* A function address as a library vector or an object pointer. */
 #define AAR_VEC(f) ((APTR)(uintptr_t)(f))
-#define AAR_LIB_IDSTRING AAR_LIB_NAME " 0.3 (2026)\r\n"
+#define AAR_LIB_IDSTRING AAR_LIB_NAME " 0.4 (2026)\r\n"
 #endif /* AAR_SHELL_HOST */
 
 #define AAR_DISPATCH_PRIORITY 5
@@ -915,7 +915,11 @@ static LONG v_set_tag_list(AARHandle *h, const struct TagItem *tags)
 
 /* ---- Load -------------------------------------------------------------------------------------------- */
 
-static LONG v_load_file(AARHandle *h, const char *path)
+/* `progress`, if not NULL, is called in the caller's task with no lock held:
+ * once when the load has begun, then after every complete Read. The bytes it
+ * reports have been read, not yet accepted by the platform. */
+static LONG v_load_file_ex(AARHandle *h, const char *path, AARLoadProgress progress,
+                           APTR user)
 {
     struct aar_core *c = &g_base->core;
     volatile uint8_t *staging = NULL;
@@ -940,6 +944,8 @@ static LONG v_load_file(AARHandle *h, const char *path)
         return size < 0 ? AAR_E_IO : AAR_E_INVAL;
     }
     rc = aar_core_load_begin(c, h, (uint32_t)size, &staging, &chunk_max);
+    if (rc == AAR_OK && progress)
+        progress(user, 0u, (ULONG)size);
     while (rc == AAR_OK && off < (uint32_t)size) {
         uint32_t got, r;
 
@@ -957,6 +963,8 @@ static LONG v_load_file(AARHandle *h, const char *path)
                 rc = AAR_E_IO;
             else if (X_FILE_READ(f, staging + got, r) != (LONG)r)
                 rc = AAR_E_IO;
+            else if (progress)
+                progress(user, off + got + r, (ULONG)size);
         }
         if (rc != AAR_OK)
             break;
@@ -967,6 +975,11 @@ static LONG v_load_file(AARHandle *h, const char *path)
     if (rc == AAR_OK)
         rc = aar_core_load_end(c, h);
     return rc;
+}
+
+static LONG v_load_file(AARHandle *h, const char *path)
+{
+    return v_load_file_ex(h, path, NULL, (APTR)0);
 }
 
 static LONG v_load_memory(AARHandle *h, const void *data, ULONG length)
@@ -1351,6 +1364,12 @@ static LONG f_debug(REG(a0, AARHandle *handle), REG(a1, struct AARDebugInfo *inf
     return v_debug(handle, info);
 }
 
+static LONG f_load_file_ex(REG(a0, AARHandle *handle), REG(a1, const char *path),
+                           REG(a2, AARLoadProgress progress), REG(a3, APTR user))
+{
+    return v_load_file_ex(handle, path, progress, user);
+}
+
 /* -6 to -24 are Open, Close, Expunge and the reserved slot, then -30 on in the
  * order of the .fd file. */
 static const APTR aar_lib_vectors[] = {
@@ -1386,6 +1405,7 @@ static const APTR aar_lib_vectors[] = {
     AAR_VEC(f_read_stack),
     AAR_VEC(f_read_profile),
     AAR_VEC(f_debug),
+    AAR_VEC(f_load_file_ex),
     (APTR)-1
 };
 

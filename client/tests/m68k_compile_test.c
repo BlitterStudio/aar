@@ -13,7 +13,7 @@ struct Library *AARBase;
 
 LONG aar_m68k_use(struct MsgPort *port, const char *path, const char *const *argv,
                   const void *data, void *dst, const aar_event *event,
-                 AARLogSink sink)
+                 AARLogSink sink, AARLoadProgress progress)
 {
     AARInfo info;
     AARImageInfo image;
@@ -35,6 +35,7 @@ LONG aar_m68k_use(struct MsgPort *port, const char *path, const char *const *arg
     rc += AARSetTagList(handle, 0);
     rc += AARSetTags(handle, AAR_TAG_WEIGHT, 4, AAR_TAG_PRIVATE_MIB, 64, TAG_DONE);
     rc += AARLoadFile(handle, path);
+    rc += AARLoadFileEx(handle, path, progress, dst);
     rc += AARLoadMemory(handle, data, 100);
     rc += AARStart(handle, argv, 1);
     rc += AARStatus(handle, &status);
