@@ -317,6 +317,54 @@ static inline int aar_run_cd32_arg(const char *arg, uint32_t *ports_out)
     return aar_run_cd32_value(value, ports_out) ? AAR_RUN_ARG_TAKEN : AAR_RUN_ARG_BAD;
 }
 
+/* SPLASH=<AUTO|ON|OFF>: the window that shows activity while the app starts. */
+enum aar_run_splash_mode {
+    AAR_RUN_SPLASH_AUTO = 0, /* only when the start takes a while */
+    AAR_RUN_SPLASH_ON,       /* at once */
+    AAR_RUN_SPLASH_OFF       /* never */
+};
+
+/* AARLoadFileEx is optional (vector 29, LVO -198). Also check the table
+ * length: a platform with its own revision numbering may omit the vector. */
+static inline int aar_run_has_load_ex(uint32_t version, uint32_t revision, uint32_t neg_size)
+{
+    return neg_size >= 198u && (version > AAR_LIB_VERSION ||
+           (version == AAR_LIB_VERSION && revision >= AAR_LIB_REVISION_LOAD_EX));
+}
+
+/* The library reports a nonempty file. Do not round the last read up to
+ * 100% while bytes are still missing, even for an image over 42 MiB. */
+static inline int aar_run_load_percent(uint32_t bytes_read, uint32_t total_bytes)
+{
+    return (int)((uint64_t)bytes_read * 100u / total_bytes);
+}
+
+static inline int aar_run_splash_value(const char *value,
+                                       enum aar_run_splash_mode *mode)
+{
+    if (!value)
+        return 0;
+    if (aar_run_streq_nocase(value, "AUTO"))
+        *mode = AAR_RUN_SPLASH_AUTO;
+    else if (aar_run_streq_nocase(value, "ON"))
+        *mode = AAR_RUN_SPLASH_ON;
+    else if (aar_run_streq_nocase(value, "OFF"))
+        *mode = AAR_RUN_SPLASH_OFF;
+    else
+        return 0;
+    return 1;
+}
+
+static inline int aar_run_splash_arg(const char *arg,
+                                     enum aar_run_splash_mode *mode)
+{
+    const char *value = aar_run_key_value(arg, "SPLASH=");
+
+    if (!value)
+        return AAR_RUN_ARG_OTHER;
+    return aar_run_splash_value(value, mode) ? AAR_RUN_ARG_TAKEN : AAR_RUN_ARG_BAD;
+}
+
 /* What aar-run can serve, for AAR_TAG_CLIENT_CAPS: CLUT8 screens, pan-flip
  * acknowledgement by completion flag and platform-owned flips. The lease
  * is not here: the library renews it, not the launcher. */
@@ -1001,6 +1049,7 @@ struct aar_run_settings {
     int net;              /* NET */
     int joy_port0;        /* JOYPORT0 */
     uint32_t cd32_ports;  /* CD32: 0 to 3; 0 when not given */
+    enum aar_run_splash_mode splash; /* SPLASH; AUTO when not given */
     int audio_ahi;        /* AUDIO=AHI */
     int have_mode;        /* non-empty MODE was given */
     uint32_t mode;
@@ -1012,8 +1061,9 @@ struct aar_run_settings {
 
 /* Every key from the project icon, then from aar-run's icon. A value that
  * cannot be used (an APP or ROOT too long for the buffer, a MODE that is not a
- * number, an AUDIO other than AHI, a CD32 other than 0 to 3, a MAXMEM, HOSTMEM or
- * WEIGHT that is not a positive number) returns 0 and names the key in *bad_key. */
+ * number, an AUDIO other than AHI, a CD32 other than 0 to 3, a SPLASH other than
+ * AUTO, ON or OFF, a MAXMEM, HOSTMEM or WEIGHT that is not a positive number)
+ * returns 0 and names the key in *bad_key. */
 static inline int aar_run_tt_settings(const struct aar_run_tt_chain *chain,
                                       struct aar_run_settings *s,
                                       const char **bad_key)
@@ -1056,6 +1106,11 @@ static inline int aar_run_tt_settings(const struct aar_run_tt_chain *chain,
         return 0;
     }
     s->audio_ahi = value != NULL;
+    value = aar_run_tt_get(chain, "SPLASH");
+    if (value && !aar_run_splash_value(value, &s->splash)) {
+        *bad_key = "SPLASH";
+        return 0;
+    }
     value = aar_run_tt_get(chain, "MAXMEM");
     if (value && !aar_run_parse_positive(value, &s->maxmem_mib)) {
         *bad_key = "MAXMEM";

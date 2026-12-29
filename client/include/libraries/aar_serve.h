@@ -257,6 +257,14 @@ struct aar_serve_hooks {
     /* Optional platform services for the built-in Picasso96 display. NULL
      * leaves the default binding in place. The caller keeps the table alive. */
     const struct aar_serve_surface_ops *surface;
+    /* The app turns to the user for the first time: its first DISPLAY_OPEN,
+     * CONSOLE_READ, CONSOLE_WRITE of at least one byte, message requester or
+     * file requester request. Called once per aar_serve, before the loop acts
+     * on that request and whatever the request is then answered with, so a
+     * launcher can take its startup window down before a dialog or a read
+     * waits. Log records, empty writes, launcher diagnostics and every other
+     * request do not call it. Synchronous, inside aar_serve_step. Optional. */
+    void (*first_interaction)(APTR user);
 };
 typedef struct aar_serve_hooks aar_serve_hooks;
 

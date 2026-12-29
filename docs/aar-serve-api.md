@@ -116,6 +116,18 @@ owner task with `user`.
 | `console` | a `struct aar_serve_console_ops` replacing the console |
 | `net_policy` | `AAR_OP_NET_CONNECT`, `AAR_OP_NET_BIND`, `AAR_OP_NET_SEND` with a destination, or `AAR_OP_NET_RESOLVE`, when `AAR_SERVEF_NET` is set. Return `AAR_OK` to allow it. Any other return value refuses it with `AAR_E_ACCES`. A missing hook allows the request. |
 | `surface` | a `struct aar_serve_surface_ops` for the built-in Picasso96 display |
+| `first_interaction` | the app's first request that turns to the user (below). Once per `aar_serve` |
+
+`first_interaction` is for a launcher that shows something of its own while the
+app starts. It is called at the app's first `DISPLAY_OPEN`, `CONSOLE_READ`,
+`CONSOLE_WRITE` of at least one byte, message requester
+([`aar_requester`](aar-api.md#aar_requester)) or file requester
+([`aar_file_request`](aar-api.md#aar_file_request)). The call comes before the
+loop acts on the request, so a startup window is gone before a dialog or a read
+waits, and it comes whatever the request is then answered with. Log records,
+empty writes, launcher diagnostics and all other requests do not call it. Set
+`size` to cover the field to install it; a table from an older header is read as
+having no such hook.
 
 `net_policy` takes `user`, the operation, a pointer to an `aar_sockaddr` in
 app byte order (port in host order, address bytes in network order), and a
@@ -196,8 +208,9 @@ task that runs the loop. `output_error` is called after the loop has asked the
 app to stop. `aar_serve_destroy` does not wait for a replacement console. The
 first member of both tables is the `ctx` that every call receives.
 `aar_serve_create` answers `AAR_E_INVAL` for a table without what it requires.
-The other hooks (`status`, `log`, `message`, `stop_wanted`) are synchronous
-notifications that nothing completes, and the audio route cannot be replaced.
+The other hooks (`status`, `log`, `message`, `stop_wanted`, `first_interaction`)
+are synchronous notifications that nothing completes, and the audio route cannot
+be replaced.
 
 ## The display and the input of API 0.6
 

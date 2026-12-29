@@ -38,16 +38,16 @@ when the task's own stack bounds are larger. For Workbench, set the icon's
 stack to 32768 bytes in its Information window.
 
 ```text
-aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [args]
+aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>] [AUDIO=AHI] [NET] [SPLASH=AUTO|ON|OFF] [args]
 ```
 
 Give the ELF first. The app's `argv[0]` is the ELF's file name and the
 remaining Shell tokens follow it, as C programs expect. `ROOT=<dir>`,
-`AUDIO=AHI`, `MAXMEM=<MiB>`, `HOSTMEM=<MiB>`, `WEIGHT=<n>` and the two
+`AUDIO=AHI`, `MAXMEM=<MiB>`, `HOSTMEM=<MiB>`, `WEIGHT=<n>`, `SPLASH=<mode>` and the two
 diagnostic words `POLL=<us>` and `DISPLAY=<...>` are recognized anywhere after
 the ELF, so they cannot be passed to the app as arguments with those exact
 forms. The bare `ABS` and `NET` switches are also consumed by aar-run. `ROOT`,
-`ABS`, `WEIGHT`, `POLL`, `DISPLAY` and `NET` are matched without regard to case.
+`ABS`, `WEIGHT`, `POLL`, `DISPLAY`, `SPLASH` and `NET` are matched without regard to case.
 `ROOT` and `ABS` work as the ToolTypes of the same names do (see
 [Files and ROOT](#files-and-root)): `ROOT=<dir>` names the root of the app's
 relative paths, and `ABS` lets the app open paths that name a volume or an
@@ -71,6 +71,32 @@ Add `NET` to let the app use the network. The app runtime must provide
 Only enable this for an app you trust to connect to other hosts and listen
 for connections. Without `NET`, network requests are refused with
 `AAR_E_ACCES`. See [the serving loop's network API](../../docs/aar-serve-api.md#network).
+
+### Startup window
+
+After half a second, `aar-run` shows a small window on the public screen
+without taking keyboard focus. While `aar-run` checks the ELF, the bar
+moves back and forth. With `aar.library` revision 4 or later, `Loading`
+shows the percentage of the file read and the bar fills from left to right.
+At 100% the file has been read, but the platform can still reject the image.
+
+The bar moves back and forth again while the platform checks and maps the
+image (`Validating`) and while the app initializes (`Starting`). On older
+libraries the bar moves back and forth throughout the launch, without a
+percentage.
+
+Use `SPLASH=AUTO` (the default), `SPLASH=ON` to show the window immediately
+or `SPLASH=OFF` to skip it. The same setting works as a Workbench ToolType.
+
+```text
+aar-run Work:Apps/dosbox-x.elf SPLASH=ON
+```
+
+The window closes when the app asks for a display, a requester, a console
+read or a nonempty console write. It also closes if the launch fails or
+the app exits. If the app does none of these, the window closes ten seconds
+after loading finishes. The app keeps running. If the window cannot open,
+aar-run continues without it.
 
 ### What the platform takes
 
@@ -297,6 +323,7 @@ document is too long.`
 | `JOYPORT0` | Enabled by the same values as `ABS`. Enables joystick port 0 as well as port 1. |
 | `CD32=<ports>` | The game ports to read as CD32 pads with lowlevel.library `ReadJoyPort`: bit 0 is port 0 and bit 1 is port 1, so `0` to `3`. The default (`0`) keeps the read-only `JOYxDAT` path. `ReadJoyPort` senses the controller by driving the port pins, which is why it is an explicit opt-in; a port named here is read even without `JOYPORT0`. |
 | `AUDIO=AHI` | Route app PCM to AHI. The default remains the platform's own audio path. |
+| `SPLASH` | `AUTO`, `ON` or `OFF`. See [Startup window](#startup-window). |
 | `MAXMEM=<MiB>` | Positive decimal MiB cap on the app's private memory (`AAR_TAG_PRIVATE_MIB`). |
 | `HOSTMEM=<MiB>` | Positive decimal MiB shared memory limit (`AAR_TAG_SHARED_MIB`), up to the platform's `shared_max_mib` and 4095. |
 | `WEIGHT=<n>` | Decimal CPU share weight from 1 to the platform's `weight_max` (`AAR_TAG_WEIGHT`). |
@@ -309,8 +336,9 @@ a flag too: `ABS=NO` in the project icon turns off an `ABS` of aar-run's icon.
 The `ARGS` of the project replace the `ARGS` of aar-run's icon and are not
 added to them. A value that cannot be used shows `bad <key> ToolType` in a
 requester and returns 10: an `APP` or `ROOT` of 256 characters or more, a non-empty
-`MODE` that is not a number, an `AUDIO` other than `AHI`, a `MAXMEM`, `HOSTMEM` or
-`WEIGHT` that is not a positive decimal number, a `PROFILE` that is not 1 to
+`MODE` that is not a number, an `AUDIO` other than `AHI`, an invalid `SPLASH`,
+a `MAXMEM`, `HOSTMEM` or `WEIGHT` that is not a positive decimal number,
+a `PROFILE` that is not 1 to
 `AAR_PROFILE_HZ_MAX`, and an empty `CRASHLOG` or `PROFILEFILE`. Each of the three
 is taken from the project icon when it sets it, else from aar-run's icon, so
 `PROFILE` and `PROFILEFILE` may come from different icons.
@@ -330,7 +358,7 @@ ABS
 
 The same limits and refusals apply as in a Shell launch. The diagnostic words
 below are not ToolTypes. Workbench opens no console unless the app reads or
-writes one. The launcher shows no window of its own on normal completion.
+writes one. The [startup window](#startup-window) is separate from the console.
 See [Console and audio routes](#console-and-audio-routes).
 
 ## Diagnostics
@@ -538,8 +566,9 @@ each buffer it wants aar-run to use in the request that needs it.
    audio route. The library checks every tag before it applies the list.
 5. aar-run finds the ELF itself, from the current directory or through every
    `GetDeviceProc` candidate of an assign (`aar_serve_locate`), locks it and
-   turns the lock into a full path with `NameFromLock`. `AARLoadFile` opens and
-   reads that path in chunks and has the platform validate and relocate the
+   turns the lock into a full path with `NameFromLock`. `AARLoadFile` (or
+   [AARLoadFileEx](../../docs/aar-client-api.md#aarloadfileex) for progress)
+   reads the file in chunks and has the platform validate and relocate the
    image. A stalled device holds up the load (the lease does not depend on it),
    and Ctrl-C is honoured between reads of at most 256 KiB. A refusal prints `load
    refused:` with the reason, as the library reports it in the status (a
