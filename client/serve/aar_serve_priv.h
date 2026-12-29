@@ -413,6 +413,7 @@ struct aar_serve {
     } dos;
 
     struct aar_serve_requester *requester; /* One native dialog in flight. */
+    int interaction_pending;             /* first_interaction is installed and has not fired */
 
     /* ---- aar_serve_con.c: the console ------------------------------------------------------ */
     struct {

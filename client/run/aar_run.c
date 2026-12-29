@@ -7,7 +7,7 @@
  * claim is taken.
  *
  *   aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>]
- *           [AUDIO=AHI] [NET] [args]
+ *           [AUDIO=AHI] [NET] [SPLASH=AUTO|ON|OFF] [args]
  *   aar-run STATUS
  *   aar-run RELEASE <handle>
  *
@@ -54,6 +54,8 @@ struct IntuitionBase *IntuitionBase;
 struct Library *IconBase;
 
 extern struct WBStartup *_WBenchMsg;
+
+#include "aar_run_splash.c"
 
 static const char version[] __attribute__((used)) =
     "$VER: aar-run " AAR_RUN_VERSION " (20.11.2026)\r\n";
@@ -228,7 +230,7 @@ void __chkabort(void)
 static void usage(void)
 {
     puts("aar-run <app.elf> [ROOT=<dir>] [ABS] [MAXMEM=<MiB>] [HOSTMEM=<MiB>] [WEIGHT=<n>]\n"
-         "        [AUDIO=AHI] [NET] [args]\n"
+         "        [AUDIO=AHI] [NET] [SPLASH=AUTO|ON|OFF] [args]\n"
          "aar-run STATUS\n"
          "aar-run RELEASE <handle>\n"
          "Diagnostics: POLL=<us> DISPLAY=<BUFFERS|PAN3|PAN2|SINGLE>\n"
@@ -236,7 +238,7 @@ static void usage(void)
          "Live debugger: GDB=<port> [GDBPEER=<trusted debugger IPv4>]\n"
          "Run Stack 32768 in this Shell first.\n"
          "Workbench ToolTypes: APP, ROOT, ABS, NET, MODE, ARGS, JOYPORT0, CD32, AUDIO, MAXMEM, HOSTMEM, WEIGHT,\n"
-         "CRASHLOG, PROFILE, PROFILEFILE.\n"
+         "SPLASH, CRASHLOG, PROFILE, PROFILEFILE.\n"
          "ROOT defaults to the current directory, or the icon directory.");
 }
 
@@ -262,6 +264,7 @@ static void requester(const char *msg)
 
     if (!_WBenchMsg)
         return;
+    splash_dismiss(NULL);
     /* The stack check can fail before the launch opens Intuition. V36 has
      * EasyRequestArgs even if the V39 required to run an app is unavailable. */
     temporary = !IntuitionBase;
@@ -315,10 +318,8 @@ static void discard_log(APTR user, const void *data, ULONG len)
     (void)len;
 }
 
-static const aar_serve_hooks wb_hooks = {
-    .size = sizeof(wb_hooks),
-    .status = discard_status,
-    .log = discard_log,
+static aar_serve_hooks run_hooks = {
+    .size = sizeof(run_hooks),
 };
 
 static const char *fault_name(uint32_t code)
@@ -855,6 +856,7 @@ static int finish_run(LONG ended)
 
 static void cleanup(void)
 {
+    splash_dismiss(NULL);
     gdb_close();
     if (g_serve) {
         aar_serve_destroy(g_serve);
@@ -1001,6 +1003,9 @@ static int take_option(const char *arg)
     if (r != AAR_RUN_ARG_OTHER)
         return r;
     r = aar_run_display_arg(arg, &display_strategy);
+    if (r != AAR_RUN_ARG_OTHER)
+        return r;
+    r = aar_run_splash_arg(arg, &settings.splash);
     if (r != AAR_RUN_ARG_OTHER)
         return r;
     r = aar_run_cd32_arg(arg, &cd32_ports);
@@ -1179,8 +1184,12 @@ static int begin_claim(int *rc)
     cfg.screen_title = (CONST_STRPTR)"aar-run";
     if (_WBenchMsg) {
         cfg.console_spec = (CONST_STRPTR)AAR_RUN_WB_CONSOLE;
-        cfg.hooks = &wb_hooks;
+        run_hooks.status = discard_status;
+        run_hooks.log = discard_log;
     }
+    if (splash.finished)
+        run_hooks.first_interaction = splash_dismiss;
+    cfg.hooks = &run_hooks;
     cfg.audio_route = audio_ahi ? AAR_AUDIO_ROUTE_AHI : AAR_AUDIO_ROUTE_PLATFORM;
     cfg.joy_ports = joy_port0 ? 3UL : 2UL;
     /* CD32=<ports>: an explicit opt-in, since ReadJoyPort drives the port pins. */
@@ -1425,6 +1434,7 @@ int main(int argc, char **argv)
     /* The image next, still without a claim: the file asked for, then its
      * profile files. A name that may be a multi-directory assign is probed
      * after the locate below. */
+    splash_begin(settings.splash, (const char *)FilePart((STRPTR)elf_path));
     chosen = probe_candidates(&pending);
     /* Without a ROOT ToolType the root of a Workbench start is the directory of
      * the image that runs. The probe has found it, unless the name waits for
@@ -1488,13 +1498,18 @@ int main(int argc, char **argv)
         return 20;
     }
     printf("loading %s\n", elf_full);
-    status = AARLoadFile(aar_handle, elf_full);
+    if (splash.finished && aar_run_has_load_ex(AARBase->lib_Version, AARBase->lib_Revision,
+                                               AARBase->lib_NegSize))
+        status = AARLoadFileEx(aar_handle, elf_full, splash_progress, NULL);
+    else
+        status = AARLoadFile(aar_handle, elf_full);
     if (status != AAR_OK) {
         load_failed(status);
         rc = aar_run_load_failure_exit(break_seen(), 0);
         cleanup();
         return rc;
     }
+    splash_starting();
     if (!gdb_begin()) {
         rc = aar_run_load_failure_exit(break_seen(), 0);
         cleanup();
@@ -1512,6 +1527,7 @@ int main(int argc, char **argv)
     }
     {
         LONG ended = serve_loop();
+        splash_dismiss(NULL);
         gdb_end(ended);
 
         profile_end();

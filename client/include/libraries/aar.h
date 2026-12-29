@@ -62,6 +62,10 @@ extern "C" {
  * calling it. */
 #define AAR_LIB_REVISION_DEBUG 3UL
 
+/* The first revision with AARLoadFileEx (vector 29). Check lib_Revision before
+ * calling it. */
+#define AAR_LIB_REVISION_LOAD_EX 4UL
+
 /* ---- Profiles as masks ---------------------------------------------------- */
 
 /* AAR_PROFILE_A32 and AAR_PROFILE_A64 are values; AARInfo.profiles is a mask
@@ -277,6 +281,22 @@ struct AARDebugInfo {
  * with the stack convention (__stdargs in SAS/C), as for the functions of
  * the platform extension tables. */
 typedef void (*AARLogSink)(APTR user, const void *data, ULONG len);
+
+/* ---- The load progress callback ------------------------------------------- */
+
+/* What AARLoadFileEx calls while it loads; NULL makes it AARLoadFile. The
+ * calls are synchronous, in the owner task, from inside AARLoadFileEx: first
+ * (0, total_bytes) when the load has begun, then after each complete read of
+ * the file the bytes read so far, the last one (total_bytes, total_bytes)
+ * before the library hands over the end of the file and ends the load. A
+ * failed read, a break and the return of the call report nothing. All bytes
+ * read does not mean that the load succeeded: the result of AARLoadFileEx says
+ * that. `user` is the pointer given to AARLoadFileEx. The callback must not
+ * call into the library.
+ *
+ * Like AARLogSink it is a plain C function, called with the C calling
+ * convention of the compiler that built the library. */
+typedef void (*AARLoadProgress)(APTR user, ULONG bytes_read, ULONG total_bytes);
 
 /* ---- Tags of AARSetTagList ------------------------------------------------ */
 

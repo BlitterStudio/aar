@@ -1315,6 +1315,82 @@ static void test_cd32_argument_and_tooltype(void)
     assert(!aar_run_tt_settings(&chain, &s, &bad) && strcmp(bad, "CD32") == 0);
 }
 
+static void test_splash_file_progress(void)
+{
+    assert(!aar_run_has_load_ex(AAR_LIB_VERSION, 2, 180));
+    assert(!aar_run_has_load_ex(AAR_LIB_VERSION, 3, 200));
+    assert(!aar_run_has_load_ex(AAR_LIB_VERSION, 4, 192));
+    assert(aar_run_has_load_ex(AAR_LIB_VERSION, 4, 198));
+    assert(aar_run_has_load_ex(AAR_LIB_VERSION + 1, 0, 204));
+    assert(aar_run_load_percent(0, 1) == 0);
+    assert(aar_run_load_percent(1, 1) == 100);
+    assert(aar_run_load_percent(0x40000, 0xc0000) == 33);
+    assert(aar_run_load_percent(64 * AAR_RUN_MIB_BYTES, 128 * AAR_RUN_MIB_BYTES) == 50);
+    assert(aar_run_load_percent(INT32_MAX - 1, INT32_MAX) == 99);
+    assert(aar_run_load_percent(INT32_MAX, INT32_MAX) == 100);
+}
+
+static void test_splash_argument_and_tooltype(void)
+{
+    static const struct {
+        const char *word;
+        const char *value;
+        enum aar_run_splash_mode mode;
+    } good[] = {
+        {"SPLASH=AUTO", "AUTO", AAR_RUN_SPLASH_AUTO},
+        {"splash=on", "on", AAR_RUN_SPLASH_ON},
+        {"Splash=Off", "Off", AAR_RUN_SPLASH_OFF},
+        {"sPlAsH=aUtO", "aUtO", AAR_RUN_SPLASH_AUTO},
+    };
+    static const char *const bad_values[] = {"", "O", "OF", "ONN", "OFFF",
+                                             "AUTOMATIC", "ON ", " ON", "1",
+                                             "0", "YES", "NO"};
+    static const char *const other[] = {"SPLASH", "SPLAS=ON", "SPLASHES=ON",
+                                        "-SPLASH=ON", "CD32=1", ""};
+    static const char *const tool_on[] = {"SPLASH", "ON", NULL};
+    struct aar_run_tt_chain chain;
+    struct aar_run_settings s;
+    const char *bad = NULL;
+    enum aar_run_splash_mode mode;
+    char word[32];
+    size_t i;
+
+    for (i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        const char *project[] = {"SPLASH", good[i].value, NULL};
+
+        mode = good[i].mode == AAR_RUN_SPLASH_ON ? AAR_RUN_SPLASH_OFF
+                                                 : AAR_RUN_SPLASH_ON;
+        assert(aar_run_splash_arg(good[i].word, &mode) == AAR_RUN_ARG_TAKEN &&
+               mode == good[i].mode);
+        /* the project's value wins over the tool's, AUTO included */
+        chain = chain_of(project, tool_on);
+        assert(aar_run_tt_settings(&chain, &s, &bad) && s.splash == good[i].mode);
+    }
+    /* A bad value is refused on both routes. The project's is not masked by
+     * the tool icon, and an empty one is not "not given". */
+    for (i = 0; i < sizeof(bad_values) / sizeof(bad_values[0]); i++) {
+        const char *project[] = {"SPLASH", bad_values[i], NULL};
+
+        mode = AAR_RUN_SPLASH_OFF;
+        snprintf(word, sizeof(word), "SPLASH=%s", bad_values[i]);
+        assert(aar_run_splash_arg(word, &mode) == AAR_RUN_ARG_BAD &&
+               mode == AAR_RUN_SPLASH_OFF);
+        chain = chain_of(project, tool_on);
+        assert(!aar_run_tt_settings(&chain, &s, &bad) &&
+               strcmp(bad, "SPLASH") == 0);
+    }
+    mode = AAR_RUN_SPLASH_OFF;
+    for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+        assert(aar_run_splash_arg(other[i], &mode) == AAR_RUN_ARG_OTHER);
+    assert(aar_run_splash_arg(NULL, &mode) == AAR_RUN_ARG_OTHER);
+    assert(mode == AAR_RUN_SPLASH_OFF);
+    /* the tool icon fills in; without the key it is AUTO */
+    chain = chain_of(NULL, tool_on);
+    assert(aar_run_tt_settings(&chain, &s, &bad) && s.splash == AAR_RUN_SPLASH_ON);
+    chain = chain_of(NULL, NULL);
+    assert(aar_run_tt_settings(&chain, &s, &bad) && s.splash == AAR_RUN_SPLASH_AUTO);
+}
+
 /* ROOT=<dir> and ABS of a Shell start fill what the ToolTypes of the same
  * names fill, so the launch after them is the same. */
 static void test_shell_root_and_abs(void)
@@ -1871,6 +1947,8 @@ int main(void)
     test_claim_loss_does_not_look_like_a_clean_exit();
     test_load_break_consumed_by_packet_returns_warn();
     test_cd32_argument_and_tooltype();
+    test_splash_file_progress();
+    test_splash_argument_and_tooltype();
     test_shell_root_and_abs();
     puts("run_policy_test: ok");
     return 0;

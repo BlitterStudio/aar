@@ -412,6 +412,7 @@ static void test_constants(void)
     CHECK_EQ(AAR_LIB_VERSION, 0);
     CHECK_EQ(AAR_LIB_REVISION_READ, 2);
     CHECK_EQ(AAR_LIB_REVISION_DEBUG, 3);
+    CHECK_EQ(AAR_LIB_REVISION_LOAD_EX, 4);
     CHECK_EQ(AAR_PROFILEF_A32, 1);
     CHECK_EQ(AAR_PROFILEF_A64, 2);
     CHECK_EQ(AAR_NOTIFY_MESSAGE, 1);
@@ -485,6 +486,7 @@ _Static_assert(IS_TYPE(AARSetLogSink, LONG (*)(AARHandle *, AARLogSink, APTR)), 
 _Static_assert(IS_TYPE(AARReadStack, LONG (*)(AARHandle *, void *, ULONG, ULONG *)), "AARReadStack");
 _Static_assert(IS_TYPE(AARReadProfile, LONG (*)(AARHandle *, void *, ULONG, ULONG *, ULONG *)), "AARReadProfile");
 _Static_assert(IS_TYPE(AARDebug, LONG (*)(AARHandle *, struct AARDebugInfo *)), "AARDebug");
+_Static_assert(IS_TYPE(AARLoadFileEx, LONG (*)(AARHandle *, const char *, AARLoadProgress, APTR)), "AARLoadFileEx");
 
 /* The sink is a plain C function of three arguments: the type a function that
  * has them is accepted as, and no other. */
@@ -496,6 +498,15 @@ static void sample_sink(APTR user, const void *data, ULONG len)
 }
 _Static_assert(IS_TYPE(sample_sink, void (*)(APTR, const void *, ULONG)), "log sink shape");
 _Static_assert(_Generic(&sample_sink, AARLogSink: 1, default: 0), "AARLogSink");
+
+/* The load progress callback, likewise. */
+static void sample_progress(APTR user, ULONG bytes_read, ULONG total_bytes)
+{
+    (void)user;
+    (void)bytes_read;
+    (void)total_bytes;
+}
+_Static_assert(_Generic(&sample_progress, AARLoadProgress: 1, default: 0), "AARLoadProgress");
 
 /* ---- The platform table ----------------------------------------------------------- */
 

@@ -386,6 +386,13 @@ static void service_messages(struct aar_serve *s)
     }
 }
 
+static int is_interaction(const struct aar_serve_req *q)
+{
+    return q->op == AAR_OP_DISPLAY_OPEN || q->op == AAR_OP_CONSOLE_READ ||
+           (q->op == AAR_OP_CONSOLE_WRITE && q->buf_len != 0) ||
+           q->op == AAR_OP_REQUESTER || q->op == AAR_OP_FILE_REQUEST;
+}
+
 static void service_requests(struct aar_serve *s)
 {
     unsigned served = 0;
@@ -417,6 +424,10 @@ static void service_requests(struct aar_serve *s)
         q.buf_off = r.buf_off;
         q.buf_len = r.buf_len;
         q.buf = (uint8_t *)r.ptr;
+        if (s->interaction_pending && is_interaction(&q)) {
+            s->interaction_pending = 0;
+            s->cfg.hooks->first_interaction(s->cfg.user);
+        }
         memset(&d, 0, sizeof(d));
         if (!group_served(s, q.op))
             d.result = AAR_E_NOSYS;
@@ -654,6 +665,7 @@ LONG aar_serve_create(AARHandle *h, const aar_serve_config *cfg,
     s->cfg = *cfg;
     s->cfg.size = sizeof(s->cfg);
     s->surfaces = AAR_SERVE_HOOK(s, surface) ? cfg->hooks->surface : &zz_surface_ops;
+    s->interaction_pending = AAR_SERVE_HOOK(s, first_interaction);
     s->title = cfg->screen_title ? (const char *)cfg->screen_title : "aar-serve";
     /* The handle's owner and generation are checked by the first call. */
     memset(&st, 0, sizeof(st));

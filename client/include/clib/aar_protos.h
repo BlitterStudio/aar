@@ -48,6 +48,7 @@ LONG AARSetLogSink(AARHandle *handle, AARLogSink sink, APTR user);
 LONG AARReadStack(AARHandle *handle, void *buf, ULONG bytes, ULONG *got);
 LONG AARReadProfile(AARHandle *handle, void *buf, ULONG max_samples, ULONG *got, ULONG *lost);
 LONG AARDebug(AARHandle *handle, struct AARDebugInfo *info);
+LONG AARLoadFileEx(AARHandle *handle, const char *path, AARLoadProgress progress, APTR user);
 
 #ifdef __cplusplus
 }

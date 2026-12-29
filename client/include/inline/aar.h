@@ -423,6 +423,22 @@ static __inline LONG __AARDebugInline(AARHandle *handle, struct AARDebugInfo *in
 }
 #define AARDebug(handle, info) __AARDebugInline((handle), (info))
 
+static __inline LONG __AARLoadFileExInline(AARHandle *handle, const char *path, AARLoadProgress progress, APTR user)
+{
+  register LONG aar_d0 __asm("d0");
+  register struct Library *aar_a6 __asm("a6") = AARBase;
+  register AARHandle *aar_a0 __asm("a0") = handle;
+  register const char *aar_a1 __asm("a1") = path;
+  register AARLoadProgress aar_a2 __asm("a2") = progress;
+  register APTR aar_a3 __asm("a3") = user;
+  __asm volatile("jsr -198(a6)"
+                 : "=r"(aar_d0), "+r"(aar_a0), "+r"(aar_a1)
+                 : "r"(aar_a6), "r"(aar_a2), "r"(aar_a3)
+                 : "cc", "memory", "d1");
+  return aar_d0;
+}
+#define AARLoadFileEx(handle, path, progress, user) __AARLoadFileExInline((handle), (path), (progress), (user))
+
 #ifdef __cplusplus
 }
 #endif

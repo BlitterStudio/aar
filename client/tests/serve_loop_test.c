@@ -3219,6 +3219,106 @@ static void test_a_replacement_console_is_completed_through_the_public_calls(voi
     finish();
 }
 
+/* hooks.first_interaction: what had been started for the app when it was
+ * called. */
+static unsigned first_calls, first_writes, first_reads;
+static int first_screens, first_dialog;
+
+static void hook_first(ULONG user)
+{
+    CHECK(user == 7);
+    first_calls++;
+    first_writes = rc.write_starts;
+    first_reads = rc.read_starts;
+    first_screens = hx_screens;
+    first_dialog = hx_message_request != NULL;
+}
+
+static void first_serve(const char *name, ULONG hooks_size)
+{
+    setup(name);
+    memset(&rc, 0, sizeof(rc));
+    rc.live = 1;
+    use_hooks(NULL, &rc_full);
+    table_hooks.first_interaction = hook_first;
+    table_hooks.size = hooks_size;
+    cfg.user = 7;
+    first_calls = 0;
+    make_serve();
+}
+
+static void test_first_interaction_is_told_once_before_the_request_is_served(void)
+{
+    static const char message[] = "\0Message\0Only";
+    static const char file[] = "File\0";
+    struct comp c;
+    unsigned i;
+
+    for (i = 0; i < 5; i++) {
+        first_serve("first_interaction", sizeof(aar_serve_hooks));
+        if (i == 0) {
+            CHECK(open_display(&c, AAR_FMT_RGB565, 0) && c.result == AAR_OK);
+            CHECK(hx_screens == 1);
+        } else if (i == 1) {
+            CHECK(post(AAR_OP_CONSOLE_READ, 1, 0, 0, 0, 0, 0x200, 64) == AAR_OK);
+            ticks(2);
+            CHECK(rc.read_starts == 1);
+        } else if (i == 2) {
+            put_str(0x200, "x");
+            CHECK(post(AAR_OP_CONSOLE_WRITE, 1, 0, 0, 0, 0, 0x200, 1) == AAR_OK);
+            ticks(2);
+            CHECK(rc.write_starts == 1);
+        } else if (i == 3) {
+            memcpy((void *)(uintptr_t)buf(0x200), message, sizeof(message));
+            CHECK(post(AAR_OP_REQUESTER, 1, 0, 0, 0, 0, 0x200, sizeof(message)) == AAR_OK);
+            ticks(1);
+            CHECK(hx_message_request != NULL);
+        } else {
+            /* The host build has no ASL dialog: a refused request still counts. */
+            memcpy((void *)(uintptr_t)buf(0x200), file, sizeof(file));
+            CHECK(call(AAR_OP_FILE_REQUEST, 1, 0, sizeof(file), sizeof(file), 0,
+                       0x200, sizeof(file), &c) && c.result == AAR_E_NOSYS);
+        }
+        CHECK(first_calls == 1);
+        CHECK(!first_writes && !first_reads && !first_screens && !first_dialog);
+        put_str(0x300, "y");
+        CHECK(post(AAR_OP_CONSOLE_WRITE, 2, 0, 0, 0, 0, 0x300, 1) == AAR_OK);
+        ticks(2);
+        CHECK(first_calls == 1);
+        finish();
+    }
+}
+
+static void test_logs_diagnostics_and_empty_writes_are_not_a_first_interaction(void)
+{
+    struct comp c;
+
+    first_serve("first_interaction_quiet", sizeof(aar_serve_hooks));
+    aar_serve_status(S, "note");
+    put_str(0x300, "abcd");
+    CHECK(refplat_app_log(SLOT, refplat_buf_token(SLOT, 0), 0x300, 4) == AAR_OK);
+    ticks(3);
+    CHECK(call(AAR_OP_CONSOLE_WRITE, 1, 0, 0, 0, 0, 0x100, 0, &c) && c.result == AAR_OK);
+    CHECK(call(AAR_OP_TIME_UNIX, 2, 0, 0, 0, 0, 0, 0, &c) && c.result == AAR_OK);
+    CHECK(first_calls == 0);
+    put_str(0x300, "y");
+    CHECK(post(AAR_OP_CONSOLE_WRITE, 3, 0, 0, 0, 0, 0x300, 1) == AAR_OK);
+    ticks(2);
+    CHECK(first_calls == 1);
+    finish();
+}
+
+static void test_a_hook_table_that_ends_before_first_interaction_never_calls_it(void)
+{
+    first_serve("first_interaction_old_table",
+                (ULONG)offsetof(aar_serve_hooks, first_interaction));
+    put_str(0x300, "y");
+    CHECK(post(AAR_OP_CONSOLE_WRITE, 1, 0, 0, 0, 0, 0x300, 1) == AAR_OK);
+    ticks(2);
+    CHECK(rc.write_starts == 1 && first_calls == 0);
+    finish();
+}
+
 static void test_a_replacement_console_read_and_end_of_input(void)
 {
     struct comp c;
@@ -6465,6 +6565,11 @@ static const struct {
     T(test_the_timer_is_in_the_mask_without_a_heartbeat),
     T(test_a_replacement_display_that_pans),
     T(test_a_replacement_console_without_an_error_hook),
+    /* These use the replacement console too. Let its own tests catch
+     * mutants that crash on the first read, write or destroy. */
+    T(test_first_interaction_is_told_once_before_the_request_is_served),
+    T(test_logs_diagnostics_and_empty_writes_are_not_a_first_interaction),
+    T(test_a_hook_table_that_ends_before_first_interaction_never_calls_it),
     T(test_a_break_the_program_owns_is_not_consumed_by_a_dos_wait),
     T(test_the_window_keys_follow_break_mask),
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
