@@ -6538,9 +6538,6 @@ static const struct {
     T(test_close_shows_the_front_buffer_again),
     T(test_the_log_sink_is_gone_after_destroy),
     T(test_a_hook_table_from_an_older_header_has_only_the_hooks_it_has),
-    T(test_first_interaction_is_told_once_before_the_request_is_served),
-    T(test_logs_diagnostics_and_empty_writes_are_not_a_first_interaction),
-    T(test_a_hook_table_that_ends_before_first_interaction_never_calls_it),
     T(test_destroy_waits_for_the_flip_that_is_out),
     T(test_a_tall_screen_that_opens_too_short_is_not_used),
     T(test_a_completion_of_a_held_request_waits_for_a_full_cq),
@@ -6568,6 +6565,11 @@ static const struct {
     T(test_the_timer_is_in_the_mask_without_a_heartbeat),
     T(test_a_replacement_display_that_pans),
     T(test_a_replacement_console_without_an_error_hook),
+    /* These use the replacement console too. Let its own tests catch
+     * mutants that crash on the first read, write or destroy. */
+    T(test_first_interaction_is_told_once_before_the_request_is_served),
+    T(test_logs_diagnostics_and_empty_writes_are_not_a_first_interaction),
+    T(test_a_hook_table_that_ends_before_first_interaction_never_calls_it),
     T(test_a_break_the_program_owns_is_not_consumed_by_a_dos_wait),
     T(test_the_window_keys_follow_break_mask),
     T(test_a_window_display_shows_its_surface_in_a_window_on_the_public_screen),
