@@ -306,22 +306,18 @@ static void splash_starting(void)
     }
 }
 
+/* The first interaction must not overtake an in-flight OpenWindow. */
 static void splash_dismiss(APTR user)
 {
     (void)user;
+    if (!splash.finished)
+        return;
     Forbid();
     splash.stop = 1;
     if (splash.worker)
         Signal(splash.worker, SIGBREAKF_CTRL_C);
     Permit();
-}
-
-static void splash_finish(void)
-{
-    if (splash.finished) {
-        splash_dismiss(NULL);
-        Wait(splash.finished);
-        FreeSignal(splash.bit);
-        splash.finished = 0;
-    }
+    Wait(splash.finished);
+    FreeSignal(splash.bit);
+    splash.finished = 0;
 }

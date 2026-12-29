@@ -264,7 +264,7 @@ static void requester(const char *msg)
 
     if (!_WBenchMsg)
         return;
-    splash_finish();
+    splash_dismiss(NULL);
     /* The stack check can fail before the launch opens Intuition. V36 has
      * EasyRequestArgs even if the V39 required to run an app is unavailable. */
     temporary = !IntuitionBase;
@@ -856,7 +856,7 @@ static int finish_run(LONG ended)
 
 static void cleanup(void)
 {
-    splash_finish();
+    splash_dismiss(NULL);
     gdb_close();
     if (g_serve) {
         aar_serve_destroy(g_serve);
@@ -1527,7 +1527,7 @@ int main(int argc, char **argv)
     }
     {
         LONG ended = serve_loop();
-        splash_finish();
+        splash_dismiss(NULL);
         gdb_end(ended);
 
         profile_end();
