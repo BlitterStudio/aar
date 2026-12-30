@@ -105,6 +105,7 @@ void host_files_bind(aar_api *api);
 
 int host_env_init(void);
 void host_env_bind(aar_api *api);
+void host_random_bind(aar_api *api);
 
 int host_display_init(void);
 void host_display_shutdown(void);

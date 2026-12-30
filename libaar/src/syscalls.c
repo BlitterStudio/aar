@@ -58,6 +58,11 @@
  * both have a resolution of 1 microsecond. The sleeps (nanosleep and the
  * rest) are in threads.c, because they run the app's other threads.
  *
+ * Random numbers. `_getentropy`, which newlib's getentropy and arc4random
+ * call, is aar_random_bytes. It fails when the runtime has no secure source;
+ * nothing here falls back to a clock. arc4random has no error return and
+ * raises SIGKILL when getentropy fails, so `_kill` ends the app for it.
+ *
  * sysconf. This file defines `__wrap_sysconf`, and the link passes
  * -Wl,--wrap=sysconf: newlib's malloc asks sysconf for the page size, which
  * would pull newlib's A32 sysconf.o, which knows nothing else. The wrapper
@@ -95,6 +100,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -524,10 +530,18 @@ int _isatty(int fd)
     return 0;
 }
 
+/* There are no signals between programs. SIGKILL to the app itself must not
+ * return: newlib's arc4random raises it when getentropy fails, and would go on
+ * with an all-zero key. */
 int _kill(int pid, int sig)
 {
-    (void)pid;
-    (void)sig;
+    static const char msg[] =
+        "aar: SIGKILL raised; arc4random does this without a source of random bytes";
+
+    if (pid == getpid() && sig == SIGKILL) {
+        aar_log(msg, sizeof msg - 1u);
+        _exit(128 + SIGKILL);
+    }
     errno = ENOSYS;
     return -1;
 }
@@ -535,6 +549,21 @@ int _kill(int pid, int sig)
 int _getpid(void)
 {
     return 1;
+}
+
+/* getentropy(3): at most 256 bytes, and EIO for more. */
+int _getentropy(void *buf, size_t len)
+{
+    int rc;
+
+    if (len > AAR_RANDOM_MAX) {
+        errno = EIO;
+        return -1;
+    }
+    if (len == 0)
+        return 0;
+    rc = aar_random_bytes(buf, (uint32_t)len);
+    return rc == AAR_OK ? 0 : fail(rc);
 }
 
 /* ---- Files and console -------------------------------------------------- */

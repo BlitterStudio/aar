@@ -154,6 +154,9 @@ run_fails() { # label status expected-text env... -- app
   echo "runtime test ($PROFILE): $label ok"
 }
 
+run_fails "arc4random without a source of random bytes" 137 "aar: SIGKILL raised" \
+  AAR_RANDOM_MISSING=1 "$QEMU" "$WORK/loader" "$APP"
+
 THREADS="$WORK/build/thread_test.elf"
 python3 "$SDK/tools/aar-check" --profile "$PROFILE" "$THREADS" >/dev/null
 # libaar's threads.o defines newlib's lock functions; libc.a's no-op lock.o

@@ -2,7 +2,7 @@
 
 This suite checks whether a platform implements the AAR standard
 ([specification section 11](../spec/aar.md#11-conformance)). Version 0.3
-of the suite tests API 0.9.
+of the suite tests API 0.10.
 
 | Path | Content |
 |---|---|

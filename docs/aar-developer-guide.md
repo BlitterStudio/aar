@@ -742,6 +742,43 @@ with `AAR_AF_INET6` returns `AAR_E_NOSYS`. An app that has to run on such a
 stack asks for `AF_INET`, or tries each address `getaddrinfo` returns and
 skips a family that fails. The host runner and a stack with IPv6 serve both.
 
+### Random numbers and TLS
+
+A TLS library brings its own secure generator and needs a secret seed for it.
+Take the seed from `getentropy`, or from
+[`aar_random_bytes`](aar-api.md#aar_random_bytes) in a freestanding app. With
+Mbed TLS, define `MBEDTLS_ENTROPY_HARDWARE_ALT` and
+`MBEDTLS_NO_PLATFORM_ENTROPY` and provide the poll function:
+
+```c
+#include <unistd.h>
+#include <mbedtls/entropy.h>
+
+int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *olen)
+{
+    size_t n = len < 256 ? len : 256;
+
+    (void)data;
+    *olen = 0;
+    if (getentropy(out, n) != 0)
+        return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
+    *olen = n;
+    return 0;
+}
+```
+
+The call is optional and new in minor 10. Where the runtime has no secure
+source, `getentropy` fails with `ENOSYS`: refuse HTTPS and tell the user. Never
+seed TLS from `aar_time_us`, the date or a constant. The handshake would
+succeed and the page would load, with session keys that others can guess.
+
+`rand`, `random` and the C++ engines are for games and simulations. Seed them
+from `aar_time_us()` if you like, and do not use them for keys.
+
+`arc4random` is secure where `getentropy` works. It has no error return, so
+without a source it logs a line and ends the app with status 137. Call
+`getentropy` once at startup before you rely on it.
+
 ## Generated code
 
 The code generation group, `AAR_GROUP_CODEGEN` (minor 7), lets an app write
@@ -1245,6 +1282,8 @@ program run:
   duration share the same list (`__cxa_atexit`).
 - `aar_alloc(bytes, align)` and `aar_free(p)` are `malloc` with an alignment.
   Shared memory is `aar_shared_alloc`, and the two allocators do not mix.
+- `getentropy` is `aar_random_bytes`, and `arc4random` takes its key from it.
+  See [Random numbers and TLS](#random-numbers-and-tls).
 - POSIX threads, run cooperatively: see the next section.
 
 ### Threads
@@ -1451,8 +1490,10 @@ RTTI stays on in both modes. `-fno-rtti` in `CXXFLAGS` turns it off.
 What does not work:
 
 - The freestanding flavor. See [Freestanding apps](#freestanding-apps).
-- `std::random_device` returns a fixed sequence, because there is no entropy
-  source. Seed a generator from `aar_time_us()`.
+- `std::random_device` returns a fixed sequence, because the SDK builds
+  `libstdc++` without an entropy source. For a game, seed a generator from
+  `aar_time_us()`. For keys, use `getentropy`
+  ([Random numbers and TLS](#random-numbers-and-tls)).
 
 ## Running on AmigaOS
 
@@ -1917,10 +1958,11 @@ still 0. A compatible minor appends calls without changing the offsets,
 signatures or semantics of any slot available to an older accepted minor.
 The first 30 slots (`exit` through `msg_wait`) can stay stable without a
 note flag, but preserving those slots alone does not make an older minor
-compatible. The current draft accepts API 0.6 through 0.9. Minor 7 appends
+compatible. The current draft accepts API 0.6 through 0.10. Minor 7 appends
 slots, groups, constants and `aar_info` fields. Minor 8 adds the `RELR`
 relocation table ([Packed relocations](#packed-relocations)). Minor 9 adds
-an optional display capability. A 0.6 app runs unchanged on a 0.9 runtime.
+an optional display capability, and minor 10 the optional `aar_random_bytes`. A
+0.6 app runs unchanged on a 0.10 runtime.
 
 Gate every appended slot with `AAR_API_COVERS` and a non-NULL function pointer.
 `libaar` already does this and returns `AAR_E_NOSYS` when a slot is missing. A
@@ -1934,8 +1976,8 @@ API release.
 Once the ELF and note pass structural validation, the runtime returns
 `AAR_E_VERSION` if the note's `api_major` differs from its own or the required
 minor falls outside `AAR_API_MINOR_OLDEST` through `AAR_API_MINOR`, inclusive.
-In this draft the floor is 6 and the ceiling 9. `AAR_NOTE()` declares
-`AAR_API_MINOR_APP` (7), so an unpacked app built with the minor 9 header
+In this draft the floor is 6 and the ceiling 10. `AAR_NOTE()` declares
+`AAR_API_MINOR_APP` (7), so an unpacked app built with the minor 10 header
 loads on a runtime of minor 7. An image with a `RELR` table requires at
 least minor 8. An app that uses the minor 7
 calls only after testing that the table covers them can declare minor 6 with

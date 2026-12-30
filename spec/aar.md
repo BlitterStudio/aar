@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR: Amiga ARM Runtime, API 0.9 (review draft 1)
+# AAR: Amiga ARM Runtime, API 0.10 (review draft 1)
 
 Status: review draft 1, the first public draft. This is the specification of AAR, the standard that lets an AmigaOS program start a native ARM program on hardware next to or under the Amiga. It is published so that the people who write platforms (PiStorm with Emu68, a Raspberry Pi CM5 on a Zorro III card, other ARM add-ons) and the authors of apps and launchers can read it and answer the questions in section 13 before the API is frozen. The ZZ9000 is the one existing implementation. Please send comments, corrections and answers by opening an issue in [BlitterStudio/aar](https://github.com/BlitterStudio/aar/issues).
 
@@ -165,7 +165,7 @@ The runtime does not run constructors. The `crt0` supplied in `libaar` (3.8) MUS
 
 ### 3.3 The table
 
-The table is the `aar_api` structure of [`aar/app.h`](../include/aar/app.h) (call reference: [`docs/aar-api.md`](../docs/aar-api.md)). It begins with four `uint32_t` header words: `size` (bytes of the table the runtime built), `version` (`AAR_API_VERSION`; names the runtime), `groups` (the `AAR_GROUP_*` bits the runtime implements) and `platform_id` (`AAR_PLATFORM_*`, 0 for unspecified). Every later field is a function pointer, so the first slot is at offset 16 on both profiles. API 0.9 has this slot order:
+The table is the `aar_api` structure of [`aar/app.h`](../include/aar/app.h) (call reference: [`docs/aar-api.md`](../docs/aar-api.md)). It begins with four `uint32_t` header words: `size` (bytes of the table the runtime built), `version` (`AAR_API_VERSION`; names the runtime), `groups` (the `AAR_GROUP_*` bits the runtime implements) and `platform_id` (`AAR_PLATFORM_*`, 0 for unspecified). Every later field is a function pointer, so the first slot is at offset 16 on both profiles. API 0.10 has this slot order:
 
 1. Core, 42 slots, `exit` through `clip_write`: lifecycle and time (`exit`, `yield`, `should_stop`, `time_us`, `sleep_us`, `info`); private heap (`heap_range`, `heap_grow`, `heap_shrink`, `heap_info`); shared buffers and visibility (`shared_alloc`, `shared_free`, `publish`, `acquire`); log, files and console (`log`, the nine `file_*` calls from `file_open` through `file_list_close`, `console_write`, `console_read`); events and messages (`event_poll`, `msg_send`, `msg_poll`, `msg_wait`); further file calls (`file_delete`, `file_rename`, `dir_create`, `file_set_date`, `file_set_protect`, `file_truncate`, `volume_info`); and the host environment (`time_unix_us`, `locale_info`, `env_get`, `clip_read`, `clip_write`).
 2. Optional, five slots: `ext`, `map_file`, `unmap_file`, `file_get_comment`, `file_set_comment`.
@@ -174,8 +174,9 @@ The table is the `aar_api` structure of [`aar/app.h`](../include/aar/app.h) (cal
 5. Optional native requesters, two slots: `file_request`, `requester`.
 6. Optional native menu, slot 98 (zero-based): `display_set_menu`. It is available only with both display and input, but neither group requires it.
 7. Groups added by minor 7, in this order: code generation (`code_alloc`, `code_sync`, `code_sync_all`, `code_free`, slots 99 to 102 zero-based, 8.10), then block storage (`block_list`, `block_open`, `block_close`, `block_read`, `block_write`, `block_flush`, `block_read_async`, `block_write_async`, `block_collect`, slots 103 to 111, 8.11). They follow rule 2 below.
+8. Optional random bytes, added by minor 10, slot 112 (zero-based): `random_bytes` (7.6). No group requires it.
 
-The table has 112 slots in all (`AAR_API_SLOT_COUNT`), 42 of them core (`AAR_API_CORE_SLOT_COUNT`). A table of minor 6 ends at `display_set_menu` and has 99. A wrapper is named after the slot, with an `aar_` prefix, except that a slot whose name is a type name gets a `get`: the slots `info`, `heap_info`, `audio_stats`, `volume_info`, `locale_info` and `display_info` are reached through `aar_get_info`, `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`, `aar_get_locale_info` and `aar_display_get_info`, because `aar_info`, `aar_heap_info`, `aar_audio_stats`, `aar_volume_info`, `aar_locale_info` and `aar_display_info` are type names. The signatures are in the header.
+The table has 113 slots in all (`AAR_API_SLOT_COUNT`), 42 of them core (`AAR_API_CORE_SLOT_COUNT`). A table of minor 6 ends at `display_set_menu` and has 99, and a table of minor 7 to 9 ends at `block_collect` and has 112. A wrapper is named after the slot, with an `aar_` prefix, except that a slot whose name is a type name gets a `get`: the slots `info`, `heap_info`, `audio_stats`, `volume_info`, `locale_info` and `display_info` are reached through `aar_get_info`, `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`, `aar_get_locale_info` and `aar_display_get_info`, because `aar_info`, `aar_heap_info`, `aar_audio_stats`, `aar_volume_info`, `aar_locale_info` and `aar_display_info` are type names. The signatures are in the header.
 
 Rules:
 
@@ -251,10 +252,11 @@ Per-call meaning is stated in the call reference ([`docs/aar-api.md`](../docs/aa
 - `AAR_API_MAJOR` changes only for a break. `AAR_API_MINOR` increments for releases that add table slots, constants, groups or image features. A compatible minor preserves the offsets, signatures and semantics of all slots available to older accepted minors, as well as the values of their constants and the layouts and meanings of their data structures.
 - The call reference states, for each call and constant, the minor that introduced it ("Minimum minor"). A header also provides `AAR_API_AT_LEAST(api, minor)` for convenience; the preferred gate is still `AAR_API_COVERS`.
 - Compatibility starts at the first shipped baseline, even if the major is still 0. The 0.6 draft moved table slots relative to the 0.5 draft and does not support 0.5 binaries. Version 1.0 is cut when a second platform passes conformance; from 1.0 an ABI break requires a new major.
-- `AAR_API_MINOR_OLDEST` is the oldest minor of the current major whose API the runtime supports. An append-only release that preserves the contracts of all accepted minors can leave the floor unchanged. An incompatible change MUST raise the floor past the affected minors unless the runtime actually provides their ABI. The runtime MUST reject API mismatches with `AAR_E_VERSION` (2.3). `AAR_NOTE_EX` rejects a minor outside the supported range at compile time. In this draft the floor is 6 and the ceiling 9.
+- `AAR_API_MINOR_OLDEST` is the oldest minor of the current major whose API the runtime supports. An append-only release that preserves the contracts of all accepted minors can leave the floor unchanged. An incompatible change MUST raise the floor past the affected minors unless the runtime actually provides their ABI. The runtime MUST reject API mismatches with `AAR_E_VERSION` (2.3). `AAR_NOTE_EX` rejects a minor outside the supported range at compile time. In this draft the floor is 6 and the ceiling 10.
 - Minor 7 is append-only. It adds slots after `display_set_menu`, groups, constants and fields at the end of `aar_info`, and changes no offset, signature, value or meaning that minor 6 defined, so the floor stays 6: a runtime of minor 7 loads an image that requires minor 6. An image that requires minor 7 is refused with `AAR_E_VERSION` by a runtime of minor 6. An app that uses the minor 7 calls only where the table covers them can declare minor 6 with `AAR_NOTE_EX` and run on both.
 - Minor 8 adds the `RELR` relocation table to the image rules (2.2 rules 4 and 5), and no slot, group, constant or structure. It changes nothing that minors 6 and 7 defined, so the floor stays 6. An image with a `RELR` table declares minor 8; `AAR_NOTE()` still declares minor 7 (`AAR_API_MINOR_APP`, 2.3), so an app rebuilt with the minor 8 header and left unpacked loads on a runtime of minor 7. A runtime of minor 7 or older does not know the tags and refuses such an image with `AAR_E_INVAL`, not `AAR_E_VERSION`: under its rules the image is malformed (the ZZ9000 runtime refuses `DT_RELR` while it reads `PT_DYNAMIC`, before its API test). The image probe of an `aar.library` of minor 8 accepts the image, so `aar-run` reports that the platform's API is older than the image needs before it tries to load (9.2). An app that must also load on older runtimes leaves its relocations unpacked.
 - Minor 9 adds one optional output bit, `AAR_DISPCAP_RENDER_AHEAD` (8.2). It changes no request, slot or structure. The floor stays 6 and the default image requirement stays 7 (2.3).
+- Minor 10 appends one optional slot, `random_bytes`, and the constant `AAR_RANDOM_MAX` (7.6). It changes nothing that older minors defined. The floor stays 6 and the default image requirement stays 7 (2.3): on an older runtime the table does not cover the slot, and `aar_random_bytes` returns `AAR_E_NOSYS`.
 - The client library has its own library version and revision (Exec). `AARQuery` returns the API major and minor the platform runtime implements; the library revision is not the API minor. The note layout (`AAR_NOTE_VERSION`) and the control block layout (`AAR_CB_LAYOUT_VERSION`) are versioned separately and are not the API minor either.
 
 ### 3.7 Concurrency and signals
@@ -273,6 +275,8 @@ A stop request does not prevent calls. A call made after it that needs the clien
 4. linker scripts for each profile (`libaar/a32/aar.ld`, `libaar/a64/aar.ld`), `mk/aar.mk` and `cmake/` toolchain files, and the SDK image `ghcr.io/blitterstudio/aar-sdk` (published on `v*` tags and manual runs only);
 5. layer 1, **core**, with no libc: no `malloc`; weak `memcpy`, `memmove`, `memset`, `memcmp` for compiler-generated calls. This is the freestanding mode (build flag `AAR_FREESTANDING`), which does not declare `aar_alloc` and `aar_free`. In this layer private memory comes from `heap_range`/`heap_grow` only;
 6. layer 2, **libc glue**, for a PIC newlib build: `_sbrk` over `heap_grow`/`heap_shrink`, `_write`/`_read` for fd 0 to 2 over the console, and `_open`, `_close`, `_read`, `_write`, `_lseek`, `_fstat` and `_stat` for fd 3 and above over `aar_file_*`, so `fopen` works. `O_CREAT`, `O_TRUNC` and `O_EXCL` pass straight into `AAR_FILE_CREATE`, `_TRUNCATE` and `_EXCL`. A descriptor opened with `O_APPEND` seeks to the end before every write. `_stat` and `_fstat` set `EOVERFLOW` when a size does not fit `off_t` (A32). `_stat` gives the permission bits of the owner from `aar_stat.protect` (read, write and execute allowed when `AAR_PROT_READ`, `_WRITE` and `_EXECUTE` are clear; group and other get the read and execute bits of the owner) and the date. `_fstat` knows only the descriptor, and the table has no stat on an id: it gives the size from the descriptor, a regular-file mode with the default permission bits and the date 0, whatever the path names by then. The calls of 7.1, 7.3 and 7.4 reach libc as follows: `unlink` and `remove` are `aar_file_delete`; `rename` and `_rename` are `aar_file_rename` with `AAR_RENAME_REPLACE`, so an existing target is replaced as POSIX says, which is not atomic on AmigaDOS (7.1); `mkdir`, `rmdir`, `ftruncate` and `truncate` are `aar_dir_create`, `aar_file_delete` (after a stat that refuses a file) and `aar_file_truncate`; `chmod` is `aar_file_set_protect` with the owner's read, write and execute bits mapped to the deny bits (a mode without write also denies delete) and the archive, pure, script and hold bits kept; `utime` and `utimes` are `aar_file_set_date` for the modification time; `gettimeofday` and so `time` are `aar_time_unix_us`; `times` and so `clock` count `aar_time_us` from the start of the program in `CLOCKS_PER_SEC` ticks; `getenv`, `setenv`, `unsetenv` and `putenv` use a private table that `aar_env_get` fills the first time a name is read, so a returned pointer stays valid until that name is set or unset, and what the program changes stays in the program. `link`, `fchmod`, `futimes`, `symlink`, `readlink` and `fsync` are not provided.
+
+Layer 2 also defines newlib's `_getentropy` over `aar_random_bytes` (7.6), so `getentropy` and `arc4random` link. `getentropy` returns -1 with `ENOSYS` on a runtime without the slot. `arc4random` cannot report an error, so there it ends the app with status 137.
 
 The private allocator `aar_alloc(bytes, align)` belongs to layer 2. The shared allocator is core. The SDK also builds a PIC C++ runtime (`libstdc++`, `libsupc++`, `libgcc_eh`) on layer 2, with a linker script (`aar-cxx.ld`) that keeps the unwind tables; the freestanding mode has no C++ runtime.
 
@@ -546,6 +550,18 @@ These are core calls. The client serves them (9.6), each parks the app, a client
 On a choice, the call returns `AAR_OK` and writes the selected label's position to `*choice`, starting at 1. The client MUST NOT add a Cancel button. Intuition reports its last button as 0; the client reports it as the number of labels, including when there is only one. The requester parks with no timeout. On stop, the client MUST close the dialog and the wait ends promptly with `AAR_E_IO`. No error changes `*choice`.
 
 The `requester` slot is optional. A runtime that does not provide it leaves the slot absent or NULL, so the wrapper returns `AAR_E_NOSYS`. A client that does not provide the service replies `AAR_E_NOSYS` (9.6). There is no capability bit.
+
+### 7.6 Random bytes
+
+`aar_random_bytes(buf, len)` fills `buf` with `len` random bytes that are fit for cryptographic keys, nonces and seeds. `len` is 1 to `AAR_RANDOM_MAX` (256). Minor 10 added the call. An app that needs more bytes calls again, or seeds a generator of its own.
+
+- The bytes MUST come from a cryptographically secure generator whose seed holds at least 256 bits of entropy. A clock, a counter, a serial number, an address or a constant MUST NOT count toward that entropy, although a runtime MAY mix them in.
+- A runtime without such a source MUST leave the slot absent or NULL, so the wrapper returns `AAR_E_NOSYS`. It MUST NOT provide the call with weaker bytes.
+- A runtime MUST NOT return an error-free result from a source that failed its own checks or is not seeded yet. A failed source is `AAR_E_IO`. The call MAY park the app until the source is seeded; a stop ends that wait with `AAR_E_IO`.
+- An app MUST NOT be able to derive the bytes that another app received, and a restart of the runtime MUST NOT repeat an earlier sequence. Apps MAY share one generator.
+- A NULL `buf`, a `len` of 0 and a `len` above `AAR_RANDOM_MAX` are `AAR_E_INVAL`. On any error the contents of `buf` are unspecified and an app MUST NOT use them.
+
+The `random_bytes` slot is optional and there is no capability bit. The platform MUST document its source. In the libc layer, `getentropy` is this call and fails with `ENOSYS` where the slot is missing (3.8).
 
 ## 8. Optional groups
 
@@ -1110,7 +1126,7 @@ The host runner (SDL) passes the suite for the core group and serves as the refe
 
 ### 11.2 The suite
 
-The suite is in aar [`conformance/`](../conformance) (MIT). It tests API 0.9. A row marked `todo` in the catalogue is not tested yet and says why, for example C-TABLE.26 (the order and offsets of all 112 slots); [`conformance/README.md`](../conformance/README.md) says how to build and run it.
+The suite is in aar [`conformance/`](../conformance) (MIT). It tests API 0.10. A row marked `todo` in the catalogue is not tested yet and says why, for example C-TABLE.26 (the order and offsets of all 113 slots); [`conformance/README.md`](../conformance/README.md) says how to build and run it.
 
 - [`conformance/TESTS.md`](../conformance/TESTS.md) lists every test id, grouped in areas (C-ELF, C-ENTRY, C-TABLE, C-MEM, C-SHARED, C-MSG, C-QUEUE, C-FILE, C-CON, C-TIME, C-HOST, C-LIFE, C-CLIENT, C-DISPLAY, C-INPUT, C-AUDIO, C-GL, C-SERVICES, C-NET, C-CODEGEN, C-BLOCK, C-FREE). Each row gives the spec section, MUST, SHOULD or MAY, group (core, display, audio, gl, services, input, net, or the `zz9000` extension), profile, and who judges it: payload, runner, operator, or none. A row judged by none says why (no observable effect, or nothing in the API to see it with). The rows for concurrent apps (admission, release, CPU share; 5.6) are in C-QUEUE: they use the claim and the queue pair of section 10. C-LIFE holds the rows for one app.
 - The payloads are ARM apps (`conf_<area>.elf`) that judge their area from the inside and print `AAR-CONF <id> PASS|FAIL|SKIP <detail>`, then `AAR-CONF-END <area> pass= fail= skip=`. The runner passes facts in argv words (`info:<key>=<n>`, `conf:peer=1`), and peer steps use `CONF-<AREA>-*` message keywords.
@@ -1192,10 +1208,11 @@ Questions 7, 28, 38, 49 and 63 also have a proposal for a later minor (appendix)
 11. The A64 baseline assumes no crypto, CRC32, LSE, dot-product or SVE (2.1). Does it match your cores? Can you confirm the A64 encodings given for `AAR_FAULT_ALIGN` (5.3), and for AArch32 under an AArch64 kernel, where the alignment status is 100001?
 12. Lifecycle edges (5.1): which state and end reason should a platform report after a load that fails, and after a stop request, a lease loss, a reset or a fault before the app's entry is reached? Should a load refused at its begin leave the claim usable for another load?
 13. Code generation and block storage (8.10, 8.11): can your platform map an app's code region twice, writable and executable at different addresses, and clean and invalidate the caches for a short range without a cache-wide flush? Does your kernel set `SCTLR_EL1.UCI`? Where would block stores live, and how would a user create and expose them?
+14. Random bytes (7.6): what entropy source does your hardware have, how is it conditioned and checked, and how soon after power-on is it seeded?
 
 ## Appendix: Planned for a later minor
 
-These are changes that would alter a header. They are not part of API 0.9 and are listed so that reviewers can comment on them now. Names are proposals.
+These are changes that would alter a header. They are not part of API 0.10 and are listed so that reviewers can comment on them now. Names are proposals.
 
 - A flag in the `flags` argument of `AARSharedMap` that asks for a cacheable map (4.3), for example `AAR_MAPREQ_CACHEABLE`; the library MAY answer `AAR_E_NOSYS`. The rule that a non-zero `flags` is `AAR_E_INVAL` then changes for that bit. It lets the suite test the Acquire path on a platform whose maps are normally uncached.
 - An optional standard extension of `aar.library` for "release a claim from outside the owner" and "pause the lease" (5.5, 11.2), so that the suite can test rules 4 and 5 of 5.5 on every platform. Section 13 asks whether the platforms can offer it.
@@ -1204,6 +1221,8 @@ These are changes that would alter a header. They are not part of API 0.9 and ar
 - A platform-written word in the accounting line of the control block (for example `AAR_CB_EVENTS_LOST` at 0x198; blocks are zero-filled, so a reader that does not know the word reads 0) and an `AARStatusInfo.events_lost` field, so that a client can read the events the runtime discarded (8.3).
 
 ## Changes
+
+**API 0.10** adds one optional slot after `block_collect`, `random_bytes`, and the constant `AAR_RANDOM_MAX` (7.6); `AAR_API_SLOT_COUNT` becomes 113. `libaar` implements `getentropy` and `arc4random` on it (3.8). C-TABLE.37 tests the call.
 
 **API 0.9** adds `AAR_DISPCAP_RENDER_AHEAD` for asynchronous pixel flips in a window (8.2). C-DISPLAY.28 checks page ownership.
 

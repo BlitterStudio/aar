@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Dimitris Panokostas <midwan@gmail.com>
 SPDX-License-Identifier: MIT
 -->
 
-# AAR API reference (0.9)
+# AAR API reference (0.10)
 
 The public contract of `include/aar/app.h`, `note.h`, `gl.h` and
 `ext_zz9000.h`. The transport headers for platform implementers are covered in
@@ -13,10 +13,10 @@ and run an app is in the [developer guide](aar-developer-guide.md). The Amiga
 side, `aar.library`, which a launcher uses to load, start and serve an app, is
 in [aar-client-api.md](aar-client-api.md).
 
-`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 9. Each entry's "Minimum minor"
+`AAR_API_MAJOR` is 0 and `AAR_API_MINOR` is 10. Each entry's "Minimum minor"
 gives the version that introduced it. Compatibility starts at the first
-shipped baseline. This draft accepts API 0.6 through 0.9. An app built for
-0.6 runs on a runtime of 0.9.
+shipped baseline. This draft accepts API 0.6 through 0.10. An app built for
+0.6 runs on a runtime of 0.10.
 
 ## How an app reaches the runtime
 
@@ -44,11 +44,11 @@ calls `aar_main`.
   `AAR_E_NOSYS` when the client does not serve that op. Optional slots outside
   groups (`ext`, `map_file`, `unmap_file`, `file_get_comment`,
   `file_set_comment`, `file_read_async`, `file_write_async`, `file_collect`,
-  `file_request`, `requester` and `display_set_menu`) are NULL or absent where
-  the platform does not provide them. A group is present when its bit is set
-  in `aar_api.groups`. Every call of that group that the table's `size` covers
-  is non-NULL, except where a slot is marked optional. An app that needs a
-  group checks `groups` once. If the bit is clear, every slot of that group
+  `file_request`, `requester`, `display_set_menu` and `random_bytes`) are NULL
+  or absent where the platform does not provide them. A group is present when
+  its bit is set in `aar_api.groups`. Every call of that group that the
+  table's `size` covers is non-NULL, except where a slot is marked optional.
+  An app that needs a group checks `groups` once. If the bit is clear, every slot of that group
   is absent or NULL.
 - An app has one thread. No call is reentrant and no call takes variable
   arguments. A call that parks (files, requesters, console, display flip,
@@ -124,8 +124,9 @@ structurally valid image declares a different API major.
 
 ### AAR_API_MINOR
 
-`9u`. Increments for each release that adds table slots, constants, groups or
-image features. Minor 9 adds `AAR_DISPCAP_RENDER_AHEAD`.
+`10u`. Increments for each release that adds table slots, constants, groups or
+image features. Minor 9 adds `AAR_DISPCAP_RENDER_AHEAD`, and minor 10 adds
+`aar_random_bytes`.
 Compatible releases preserve the values of constants and the layouts and
 meanings of structures used by accepted older minors. The runtime returns
 `AAR_E_VERSION` if a structurally valid image needs a minor above this value
@@ -139,13 +140,13 @@ binaries. A compatible release appends new calls and can keep the floor only
 if it preserves the offsets, signatures and semantics of every slot available
 to every accepted older minor. An incompatible release raises the floor
 unless it implements the older ABI. `AAR_NOTE_EX` rejects a minor outside
-the supported range at compile time. Minors 7 through 9 preserve the 0.6 ABI,
+the supported range at compile time. Minors 7 through 10 preserve the 0.6 ABI,
 so the floor stays 6. Minimum minor: 6.
 
 ### AAR_API_MINOR_APP
 
 `7u`. The default image requirement for `AAR_NOTE()`. An unpacked app
-rebuilt with the minor 9 header still loads on a runtime of minor 7.
+rebuilt with the minor 10 header still loads on a runtime of minor 7.
 `tools/aar-pack-relocs` raises the requirement to at least 8 for `RELR`.
 The optional render-ahead bit needs no new call or request. Older runtimes
 leave it clear.
@@ -1221,8 +1222,10 @@ runtime](#how-an-app-reaches-the-runtime). The slot order is fixed until 1.0:
    `block_read_async`, `block_write_async`, `block_collect`). They follow the
    group rule: with the bit set every slot is non-NULL, with it clear every
    slot is absent or NULL.
+9. Optional random bytes, minor 10: `random_bytes` (zero-based slot 112).
 
-The table has 112 pointer slots after the header; a table of minor 6 has 99. The table is const and apps
+The table has 113 pointer slots after the header; a table of minor 6 has 99
+and one of minor 7 to 9 has 112. The table is const and apps
 must not write to it. A wrapper has the slot's name with an `aar_` prefix, except
 that a slot whose name is a type name gets a `get`: `aar_get_info`,
 `aar_get_heap_info`, `aar_audio_get_stats`, `aar_get_volume_info`,
@@ -1248,8 +1251,8 @@ structures.
 
 ### AAR_API_SLOT_COUNT
 
-`112u`. The number of pointer slots in `aar_api` after the 16-byte header,
-from `exit` to `block_collect`. It was 99 in minor 6.
+`113u`. The number of pointer slots in `aar_api` after the 16-byte header,
+from `exit` to `random_bytes`. It was 99 in minor 6 and 112 in minors 7 to 9.
 
 ### AAR_API_CORE_SLOT_COUNT
 
@@ -2158,6 +2161,32 @@ void aar_unmap_file(const void *data);
 Releases the buffer from `aar_map_file`. NULL is ignored. The same file can be
 mapped again afterwards. Gate: `AAR_API_COVERS(api, unmap_file)`. Missing slot:
 returns. Minimum minor: 5.
+
+## Random bytes
+
+### aar_random_bytes
+
+```c
+int aar_random_bytes(void *buf, uint32_t len);
+```
+
+Fills `buf` with `len` random bytes for cryptographic keys, nonces and seeds.
+`len` is 1 to `AAR_RANDOM_MAX`; call again for more. The rules for the source
+are in [spec 7.6](../spec/aar.md#76-random-bytes). The call may park until the
+source is seeded.
+
+`AAR_E_NOSYS` means that the platform has no secure source. Do not replace it
+with a clock or a fixed seed: a TLS connection would still work, but its keys
+could be guessed. `AAR_E_IO` is a source that failed, or a stop. A NULL
+`buf`, a `len` of 0 and a `len` above the limit are `AAR_E_INVAL`. After an
+error, do not use the contents of `buf`. In the libc flavor `getentropy` is
+this call. Gate: `AAR_API_COVERS(api, random_bytes)` and a non-NULL slot.
+Missing slot: `AAR_E_NOSYS`. Minimum minor: 10.
+**ZZ9000:** the runtime does not provide the slot yet.
+
+### AAR_RANDOM_MAX
+
+`256u`. The most bytes one `aar_random_bytes` call returns. Minimum minor: 10.
 
 ## Wall-clock time, locale, environment and clipboard
 

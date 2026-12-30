@@ -49,7 +49,8 @@ AAR_NOTE(0, 0, 0, 0)
 #define SLOT_DISPLAY_MENU 98u /* optional native menu, not part of DISPLAY */
 #define SLOT_CODEGEN   99u  /* code_alloc .. code_free: 4 slots */
 #define SLOT_BLOCK     103u /* block_list .. block_collect: 9 slots */
-#define SLOT_COUNT     112u
+#define SLOT_RANDOM    112u /* optional random_bytes */
+#define SLOT_COUNT     113u
 
 AAR_STATIC_ASSERT(SLOT_COUNT == AAR_API_SLOT_COUNT, "table slot count");
 
@@ -83,6 +84,7 @@ static const char *const slot_names[SLOT_COUNT] = {
     "code_alloc", "code_sync", "code_sync_all", "code_free",
     "block_list", "block_open", "block_close", "block_read", "block_write", "block_flush",
     "block_read_async", "block_write_async", "block_collect",
+    "random_bytes",
 };
 
 static uint32_t slot_end(uint32_t i)
@@ -639,6 +641,56 @@ static void test_optional_slots(const aar_api *api)
             }
         }
     }
+    conf_end(&t);
+}
+
+/* ---- C-TABLE.37: random_bytes ------------------------------------------------------------------------ */
+
+static void random_rc(struct conf_test *t, int rc, int want, const char *what)
+{
+    if (rc != want && conf_fail_first(t)) {
+        conf_buf_str(&t->why, what);
+        conf_buf_str(&t->why, " returned ");
+        conf_buf_i64(&t->why, rc);
+        conf_buf_str(&t->why, ", not ");
+        conf_buf_i64(&t->why, want);
+    }
+}
+
+/* The contract of the call. No test of the bytes can show that they are
+ * unpredictable: two equal results of 32 bytes only catch a source that is
+ * plainly broken. */
+static void test_random_bytes(const aar_api *api)
+{
+    struct conf_test t;
+    uint8_t a[AAR_RANDOM_MAX + 2u];
+    uint8_t b[32];
+    uint32_t i;
+    uint32_t same = 0;
+
+    conf_begin(&t, "C-TABLE.37");
+    for (i = 0; i < (uint32_t)sizeof a; i++)
+        a[i] = 0xA5u;
+    for (i = 0; i < (uint32_t)sizeof b; i++)
+        b[i] = 0;
+    if (slot_absent(api, SLOT_RANDOM)) {
+        random_rc(&t, aar_random_bytes(b, 32u), AAR_E_NOSYS, "aar_random_bytes over an absent slot");
+        conf_buf_str(&t.note, "absent: AAR_E_NOSYS");
+        conf_end(&t);
+        return;
+    }
+    random_rc(&t, aar_random_bytes(0, 16u), AAR_E_INVAL, "aar_random_bytes with a NULL buffer");
+    random_rc(&t, aar_random_bytes(b, 0u), AAR_E_INVAL, "aar_random_bytes of 0 bytes");
+    random_rc(&t, aar_random_bytes(a, AAR_RANDOM_MAX + 1u), AAR_E_INVAL,
+              "aar_random_bytes of 257 bytes");
+    random_rc(&t, aar_random_bytes(a + 1, AAR_RANDOM_MAX), AAR_OK, "aar_random_bytes of 256 bytes");
+    conf_check(&t, a[0] == 0xA5u && a[AAR_RANDOM_MAX + 1u] == 0xA5u,
+               "aar_random_bytes wrote outside the buffer");
+    random_rc(&t, aar_random_bytes(b, 32u), AAR_OK, "aar_random_bytes of 32 bytes");
+    for (i = 0; i < 32u; i++)
+        same += a[1u + i] == b[i];
+    conf_check(&t, same != 32u, "two calls returned the same 32 bytes");
+    conf_buf_str(&t.note, "present");
     conf_end(&t);
 }
 
@@ -1268,6 +1320,7 @@ int aar_main(int argc, char **argv)
     test_group_slots(api, declared);
     test_clear_groups(api, declared);
     test_optional_slots(api);
+    test_random_bytes(api);
     test_platform_id(api, &c);
     test_info_small();
     test_info_large();

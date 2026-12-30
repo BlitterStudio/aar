@@ -1095,6 +1095,15 @@ int aar_block_collect(uint32_t ticket, int32_t *status)
     return AAR_E_NOSYS;
 }
 
+int aar_random_bytes(void *buf, uint32_t len)
+{
+    const aar_api *api = aar_api_ptr;
+
+    if (AAR_API_COVERS(api, random_bytes) && api->random_bytes)
+        return api->random_bytes(buf, len);
+    return AAR_E_NOSYS;
+}
+
 int aar_display_pointer(uint32_t id, uint32_t mode, const aar_pointer *image)
 {
     const aar_api *api = aar_api_ptr;

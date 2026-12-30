@@ -21,6 +21,7 @@
 #include <time.h>
 #include <utime.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <dirent.h>
 #include <unistd.h>
 
@@ -1415,16 +1416,94 @@ static int test_codegen_block(void)
     return rc;
 }
 
+/* ---- random bytes: the wrapper, getentropy and arc4random ---- */
+
+static uint32_t rnd_calls, rnd_len;
+static int rnd_rc;
+
+/* Counts, so every call gives different bytes; the test needs no more. */
+static int rnd_bytes(void *buf, uint32_t len)
+{
+    static unsigned char next = 1;
+    uint32_t i;
+
+    rnd_calls++;
+    rnd_len = len;
+    if (rnd_rc != AAR_OK)
+        return rnd_rc;
+    for (i = 0; i < len; i++)
+        ((unsigned char *)buf)[i] = next++;
+    return AAR_OK;
+}
+
+static int random_checks(aar_api *fake)
+{
+    unsigned char buf[258];
+    uint32_t a, b;
+
+    /* A table that ends before the slot, and a NULL slot. */
+    fake->random_bytes = rnd_bytes;
+    fake->size = (uint32_t)offsetof(aar_api, random_bytes);
+    CHECK(aar_random_bytes(buf, 16) == AAR_E_NOSYS && rnd_calls == 0);
+    fake->size = sizeof *fake;
+    fake->random_bytes = NULL;
+    CHECK(aar_random_bytes(buf, 16) == AAR_E_NOSYS);
+    errno = 0;
+    CHECK(getentropy(buf, 16) == -1 && errno == ENOSYS);
+
+    fake->random_bytes = rnd_bytes;
+    CHECK(aar_random_bytes(buf, 16) == AAR_OK && rnd_calls == 1 && rnd_len == 16);
+    memset(buf, 0, sizeof buf);
+    CHECK(getentropy(buf + 1, 256) == 0 && rnd_len == 256 && rnd_calls == 2);
+    CHECK(buf[0] == 0 && buf[257] == 0 && buf[1] != buf[2]);
+    /* Too long is refused and nothing asks the runtime; 0 bytes succeed. */
+    errno = 0;
+    CHECK(getentropy(buf, 257) == -1 && errno == EIO && rnd_calls == 2);
+    CHECK(getentropy(buf, 0) == 0 && rnd_calls == 2);
+    /* A source that failed. */
+    rnd_rc = AAR_E_IO;
+    errno = 0;
+    CHECK(getentropy(buf, 16) == -1 && errno == EIO && rnd_calls == 3);
+    rnd_rc = AAR_OK;
+
+    a = arc4random();
+    b = arc4random();
+    CHECK(rnd_calls == 4 && a != b);
+    /* Only SIGKILL ends the app. */
+    errno = 0;
+    CHECK(kill(getpid(), SIGUSR1) == -1 && errno == ENOSYS);
+    return 0;
+}
+
+static int test_random(void)
+{
+    const aar_api *saved = aar_api_ptr;
+    aar_api fake = {0};
+    int rc;
+
+    memcpy(&fake, saved, saved->size < sizeof fake ? saved->size : sizeof fake);
+    aar_api_ptr = &fake;
+    rc = random_checks(&fake);
+    aar_api_ptr = saved;
+    return rc;
+}
+
 int aar_main(int argc, char **argv)
 {
     CHECK(argc == 2 && strcmp(argv[0], "app") == 0 && strcmp(argv[1], "one") == 0);
     CHECK(aar_api_ptr != NULL);
+    /* The loader has no random_bytes, so arc4random must not return. */
+    if (getenv("AAR_RANDOM_MISSING")) {
+        printf("arc4random returned %lu\n", (unsigned long)arc4random());
+        return 0;
+    }
     if (test_init_arrays() || test_heap() || test_files() ||
         test_open_flags() || test_big_size() || test_wrappers() ||
         test_names() || test_truncate() || test_modes() || test_fstat_descriptor() ||
         test_keep_date() || test_shared_date() || test_open_nomem() ||
         test_busy_list_close() || test_cwd() || test_utime() ||
-        test_clock() || test_env() || test_net() || test_codegen_block())
+        test_clock() || test_env() || test_net() || test_codegen_block() ||
+        test_random())
         return 1;
     printf("printf %d %s %5.2f\n", 42, "ok", 3.14159);
     puts("runtime_test PASS");
