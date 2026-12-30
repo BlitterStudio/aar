@@ -1,7 +1,7 @@
 # AAR conformance catalogue
 
 Suite version: 0.3
-Specification: AAR API 0.9 (draft), section 11
+Specification: AAR API 0.10 (draft), section 11
 
 The runner (`runner/aar-conf.c`) and payloads (`payloads/`) use
 `AAR-CONF <id> PASS|FAIL|SKIP <detail>` for results. The tools parse the
@@ -157,7 +157,7 @@ because the registers differ.
 | C-TABLE.23 | 8.8 | MUST | zz9000 | any | payload | yes | `aar_ext(AAR_PLATFORM_ZZ9000, AAR_EXT_ZZ9000_MAIN)` returns a table whose `size` covers `build_id`; `gl_bind_flags` is NULL when the GL group is absent |
 | C-TABLE.24 | 3.5 | MUST | core | any | payload | yes | the error codes a call returns are the ones of section 3.5: over a battery of failing calls the payload makes (files, heap, shared buffers, groups, absent slots), no code is outside -1 to -29 (the codes of the network group, -19 to -29, are included) |
 | C-TABLE.25 | 3.6 | MUST | core | any | none | todo | not tested here: the major and minor check on the client's view is C-CLIENT.3 |
-| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 112 slots (42 core, five optional slots, the groups including the fourteen network slots, three async file slots, two optional native requesters, one optional native menu slot, then the four code generation and nine block storage slots of minor 7) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
+| C-TABLE.26 | 3.3 | MUST | core | any | none | todo | not tested here: slot order, offsets and all 113 slots (42 core, five optional slots, the groups including the fourteen network slots, three async file slots, two optional native requesters, one optional native menu slot, then the four code generation and nine block storage slots of minor 7, and the optional `random_bytes` of minor 10) are pinned by `_Static_assert`s and `tests/abi_check.sh` in CI. C-TABLE.1 covers the core slots; C-FILE.53 to C-FILE.61 and C-DISPLAY.36 to C-DISPLAY.37 exercise optional calls |
 | C-TABLE.27 | 3.3 | MUST | core | any | none | todo | not tested: apps MUST NOT gate on `version`; an obligation of the app |
 | C-TABLE.28 | 3.5 | MUST | core | any | none | todo | not tested: the numeric values of the error codes are pinned by the header and `tests/abi_check.sh` |
 | C-TABLE.29 | 8.8 | SHOULD | core | any | none | todo | not tested: an app that uses an extension SHOULD say it is not portable; documentation of the app |
@@ -168,6 +168,8 @@ because the registers differ.
 | C-TABLE.34 | 3.3 | MUST | codegen | any | payload | yes | with the code generation group declared the table covers and fills the four code generation slots (`code_alloc` to `code_free`) |
 | C-TABLE.35 | 3.3 | MUST | block | any | payload | yes | with the block storage group declared the table covers and fills the nine block slots (`block_list` to `block_collect`) |
 | C-TABLE.36 | 3.4 | MUST | core | any | payload | yes | `aar_info.code_limit` and `code_used` are 0 without the code generation group; with it `code_limit` is above 0 and not above `aar_heap_info.limit`, and `code_used` is 0 before the first `code_alloc`. The three `reserved` words after `app_cores` are 0 |
+| C-TABLE.37 | 7.6 | MUST | core | any | payload | yes | `aar_random_bytes` is either absent (the wrapper gives `AAR_E_NOSYS`) or works: 32 and 256 bytes are `AAR_OK` with nothing written outside the buffer, two calls differ, and a NULL buffer, 0 bytes and 257 bytes are `AAR_E_INVAL` |
+| C-TABLE.38 | 7.6 | MUST | core | any | none | todo | not tested: the bytes come from a secure generator with at least 256 bits of entropy in its seed. No test of the output can show it; the platform documents its source |
 
 ## C-MEM: private memory (section 4.1)
 

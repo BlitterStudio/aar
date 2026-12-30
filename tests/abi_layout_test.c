@@ -89,7 +89,7 @@ static unsigned long failures;
     X(code_alloc) X(code_sync) X(code_sync_all) X(code_free)             \
     X(block_list) X(block_open) X(block_close) X(block_read)             \
     X(block_write) X(block_flush) X(block_read_async)                    \
-    X(block_write_async) X(block_collect)
+    X(block_write_async) X(block_collect) X(random_bytes)
 
 #define GL_SLOTS(X)                                                      \
     X(Begin) X(End) X(Vertex2f) X(Vertex3f) X(Vertex3fv) X(TexCoord2f)   \
@@ -133,7 +133,7 @@ static void test_table(void)
     API_SLOTS(X)
 #undef X
     CHECK_EQ(index, AAR_API_SLOT_COUNT);
-    CHECK_EQ(AAR_API_SLOT_COUNT, 112);
+    CHECK_EQ(AAR_API_SLOT_COUNT, 113);
     CHECK_EQ(sizeof(aar_api), 16 + AAR_API_SLOT_COUNT * P);
     CHECK_EQ(offsetof(aar_api, size), 0);
     CHECK_EQ(offsetof(aar_api, version), 4);
@@ -175,6 +175,7 @@ static void test_table(void)
     CHECK_EQ(offsetof(aar_api, block_read), 16 + 106 * P);
     CHECK_EQ(offsetof(aar_api, block_read_async), 16 + 109 * P);
     CHECK_EQ(offsetof(aar_api, block_collect), 16 + 111 * P);
+    CHECK_EQ(offsetof(aar_api, random_bytes), 16 + 112 * P);
 
     /* AAR_API_COVERS gates on size. */
     {
@@ -201,14 +202,19 @@ static void test_table(void)
         t.size = (uint32_t)offsetof(aar_api, block_list);
         CHECK(AAR_API_COVERS(&t, code_free));
         CHECK(!AAR_API_COVERS(&t, block_list));
-        t.size = (uint32_t)sizeof(t) - 1u;
+        /* A minor 9 table ends at block_collect. */
+        t.size = (uint32_t)offsetof(aar_api, random_bytes) - 1u;
         CHECK(AAR_API_COVERS(&t, block_write_async));
         CHECK(!AAR_API_COVERS(&t, block_collect));
+        t.size = (uint32_t)offsetof(aar_api, random_bytes);
+        CHECK(AAR_API_COVERS(&t, block_collect));
+        CHECK(!AAR_API_COVERS(&t, random_bytes));
         t.size = (uint32_t)sizeof(t);
         CHECK(AAR_API_COVERS(&t, file_request));
         CHECK(AAR_API_COVERS(&t, requester));
         CHECK(AAR_API_COVERS(&t, display_set_menu));
         CHECK(AAR_API_COVERS(&t, block_collect));
+        CHECK(AAR_API_COVERS(&t, random_bytes));
         t.version = AAR_API_VERSION;
         CHECK(AAR_API_AT_LEAST(&t, AAR_API_MINOR));
         CHECK(!AAR_API_AT_LEAST(&t, AAR_API_MINOR + 1u));
@@ -492,7 +498,7 @@ static void test_structures(void)
         CHECK_EQ(sizeof(aar_audio), 40);
         CHECK_EQ(sizeof(aar_image_params), 32);
         CHECK_EQ(sizeof(aar_pointer), 32);
-        CHECK_EQ(sizeof(aar_api), 16 + 112 * 8);
+        CHECK_EQ(sizeof(aar_api), 16 + 113 * 8);
         CHECK_EQ(sizeof(aar_code_region), 32);
         CHECK_EQ(sizeof(aar_gl), 8 + 127 * 8);
     } else {
@@ -500,7 +506,7 @@ static void test_structures(void)
         CHECK_EQ(sizeof(aar_audio), 28);
         CHECK_EQ(sizeof(aar_image_params), 28);
         CHECK_EQ(sizeof(aar_pointer), 28);
-        CHECK_EQ(sizeof(aar_api), 16 + 112 * 4);
+        CHECK_EQ(sizeof(aar_api), 16 + 113 * 4);
         CHECK_EQ(sizeof(aar_code_region), 24);
         CHECK_EQ(sizeof(aar_gl), 8 + 127 * 4);
 #if defined(__arm__)
@@ -514,8 +520,8 @@ static void test_structures(void)
 static void test_constants(void)
 {
     CHECK_EQ(AAR_API_MAJOR, 0);
-    CHECK_EQ(AAR_API_MINOR, 9);
-    CHECK_EQ(AAR_API_VERSION, 9);
+    CHECK_EQ(AAR_API_MINOR, 10);
+    CHECK_EQ(AAR_API_VERSION, 10);
     CHECK_EQ(AAR_API_MINOR_OLDEST, 6);
     CHECK_EQ(AAR_API_MINOR_APP, 7);
     CHECK_EQ(AAR_PROFILE_A32, 1);

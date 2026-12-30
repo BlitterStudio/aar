@@ -169,6 +169,30 @@ serves the group alone, and the sectors never cross the transport.
 **ZZ9000 note.** A store is a preallocated image file in a folder on the
 FAT32 partition of the card's SD card.
 
+### Random bytes (optional)
+
+`random_bytes` (minor 10) gives apps the seed that TLS needs. The rules are in
+[spec section 7.6](../spec/aar.md#76-random-bytes).
+
+- Start from a physical source: a hardware generator, ring oscillators in an
+  FPGA, or converter noise. On Linux, use `getrandom`.
+- Measure the raw samples of a source you build yourself, before any hashing
+  and on several boards, warm and cold. NIST SP 800-90B describes the
+  estimators. Hashed output passes statistical tests even when the source is a
+  counter.
+- Collect well over 256 bits of measured entropy, condition them with a hash
+  such as SHA-256, and seed a generator such as HMAC-DRBG or ChaCha20 with the
+  result. Replace the key after each request, so a later leak of the state does
+  not reveal earlier output.
+- Check the raw samples while the platform runs, at least for a stuck value and
+  for one value that is too frequent. After a failure return `AAR_E_IO`.
+- Keep the generator's state where no app can read it.
+- Leave the slot NULL until all of this holds. An app can refuse HTTPS when the
+  call is missing, but it cannot detect weak bytes.
+
+**ZZ9000 note.** The runtime does not provide the slot yet. The Zynq-7000 has
+no hardware random number generator.
+
 ### Palette changes with the frame (client)
 
 `AAR_DISPLAY_PALETTE_SYNC` (minor 7, spec 8.2) asks that palette changes

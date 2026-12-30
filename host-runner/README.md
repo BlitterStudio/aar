@@ -285,6 +285,11 @@ host-clock sleep, not a platform tick.
 since 1970 UTC. It can change when the system clock is adjusted. Use
 `aar_time_us` for elapsed time.
 
+### Random bytes
+
+`aar_random_bytes` returns bytes from the operating system's generator:
+`getentropy`, or `BCryptGenRandom` on Windows.
+
 ### Log
 
 `aar_log` is printed immediately, truncated to `AAR_LOG_MAX`, with

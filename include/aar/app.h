@@ -40,15 +40,16 @@ extern "C" {
 /* ---- Versioning (spec 3.6) ------------------------------------------------ */
 
 #define AAR_API_MAJOR 0u
-#define AAR_API_MINOR 9u
+#define AAR_API_MINOR 10u
 /* The oldest minor whose table layout this header describes. Before 1.0 a
  * minor may move slots (0.6 did), so a runtime built from this header refuses
  * a note with an api_minor_required below this value as well as one above
- * AAR_API_MINOR (spec 3.6). Minors 7 through 9 preserve the 0.6 ABI. */
+ * AAR_API_MINOR (spec 3.6). Minors 7 through 10 preserve the 0.6 ABI. */
 #define AAR_API_MINOR_OLDEST 6u
 /* Default image requirement (spec 2.3, 3.6). The packer raises it for RELR
- * (minor 8). An optional output capability (minor 9) needs no newer image:
- * an older runtime leaves the bit clear. */
+ * (minor 8). An optional output capability (minor 9) and an optional slot
+ * (minor 10) need no newer image: an older runtime leaves the bit clear, and
+ * its table ends before the slot. */
 #define AAR_API_MINOR_APP 7u
 #define AAR_API_VERSION ((AAR_API_MAJOR << 16) | AAR_API_MINOR)
 
@@ -764,6 +765,10 @@ typedef struct aar_block_info {
     char     name[64];        /* NUL-terminated, at most AAR_BLOCK_NAME_MAX bytes */
 } aar_block_info;
 
+/* ---- Random bytes (spec 7.6, minor 10) ---------------------------------------------- */
+
+#define AAR_RANDOM_MAX 256u /* most bytes one random_bytes call returns */
+
 /* ---- The table (spec 3.3) ----------------------------------------------------------------------------- */
 
 /*
@@ -780,6 +785,7 @@ typedef struct aar_block_info {
  *   5. Optional asynchronous file slots.
  *   6. Optional native UI slots, independent of the group slots.
  *   7. Minor 7 groups, in this order: codegen, block. They follow rule 4.
+ *   8. Optional random bytes, minor 10, independent of the group slots.
  * A slot exists if `size` covers it (AAR_API_COVERS). A slot that exists and is
  * NULL means "not implemented".
  *
@@ -976,6 +982,10 @@ typedef struct aar_api {
     int      (*block_write_async)(int id, uint64_t sector, uint32_t count,
                                   const void *buf, uint32_t *ticket);
     int      (*block_collect)(uint32_t ticket, int32_t *status);
+
+    /* -- optional: random bytes, minor 10 (spec 7.6). NULL when the platform
+     *    has no secure source -- */
+    int      (*random_bytes)(void *buf, uint32_t len);
 } aar_api;
 
 /* True when size covers field. A NULL function pointer still means absent. */
@@ -1263,6 +1273,12 @@ int      aar_block_write_async(int id, uint64_t sector, uint32_t count,
                                const void *buf, uint32_t *ticket);
 int      aar_block_collect(uint32_t ticket, int32_t *status);
 
+/* Random bytes for cryptography (optional, minor 10). Fills buf with len bytes,
+ * 1 to AAR_RANDOM_MAX. AAR_E_NOSYS when the platform has no secure source and
+ * AAR_E_IO when the source failed. On any error the contents of buf are
+ * unspecified: do not use them, and do not fall back to a clock. */
+int      aar_random_bytes(void *buf, uint32_t len);
+
 #ifndef AAR_FREESTANDING
 /* Private allocator, libc flavor only (layer 2 of libaar). Shared memory is
  * aar_shared_alloc. A freestanding build (AAR_FREESTANDING) has no malloc and
@@ -1288,7 +1304,7 @@ void     aar_free(void *p);
       AAR_ALIGNOF(type) - 1u) & ~(AAR_ALIGNOF(type) - 1u))
 
 /* Number of pointer slots in the table after the 16-byte header. */
-#define AAR_API_SLOT_COUNT 112u
+#define AAR_API_SLOT_COUNT 113u
 #define AAR_API_CORE_SLOT_COUNT 42u
 
 AAR_STATIC_ASSERT(sizeof(aar_info) == 112, "aar_info size");
@@ -1438,9 +1454,12 @@ AAR_STATIC_ASSERT(offsetof(aar_api, code_alloc) ==
 AAR_STATIC_ASSERT(offsetof(aar_api, block_list) ==
                       offsetof(aar_api, code_free) + sizeof(void *),
                   "aar_api block group follows the codegen group");
-AAR_STATIC_ASSERT(offsetof(aar_api, block_collect) ==
+AAR_STATIC_ASSERT(offsetof(aar_api, random_bytes) ==
+                      offsetof(aar_api, block_collect) + sizeof(void *),
+                  "aar_api minor 10 random bytes follow the block group");
+AAR_STATIC_ASSERT(offsetof(aar_api, random_bytes) ==
                       16 + (AAR_API_SLOT_COUNT - 1) * sizeof(void *),
-                  "aar_api ends at block_collect");
+                  "aar_api ends at random_bytes");
 
 #ifdef __cplusplus
 }

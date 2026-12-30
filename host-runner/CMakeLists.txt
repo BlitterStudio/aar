@@ -80,6 +80,7 @@ add_library(aar-host STATIC
   src/net.c
   src/codegen.c
   src/block.c
+  src/random.c
 )
 set_target_properties(aar-host PROPERTIES OUTPUT_NAME aar-host)
 target_include_directories(aar-host
@@ -88,7 +89,7 @@ target_include_directories(aar-host
 )
 target_link_libraries(aar-host PUBLIC ${AAR_SDL2})
 if(WIN32)
-  target_link_libraries(aar-host PUBLIC user32 ws2_32)
+  target_link_libraries(aar-host PUBLIC user32 ws2_32 bcrypt)
 else()
   # hostgl.c calls tan() for gluPerspective.
   target_link_libraries(aar-host PUBLIC m)

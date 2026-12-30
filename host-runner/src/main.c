@@ -498,6 +498,7 @@ int main(int argc, char **argv)
     api.platform_id = AAR_PLATFORM_NONE;
     bind_lifecycle(&api);
     host_env_bind(&api);
+    host_random_bind(&api);
     host_memory_bind(&api);
     host_files_bind(&api);
     host_net_init();
