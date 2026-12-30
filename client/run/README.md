@@ -524,7 +524,10 @@ an app after a stop, read by `aar_serve`), the supported `profiles` and
 **ZZ9000.** The first platform behind `aar.library`. It needs a Zorro III board
 with firmware that reports AAR API 0.6 through 0.9, `zz9k.library` revision 36 or
 later (only to reach the board's mailbox) and `mmu.library` 41 or later,
-because the board's shared buffers must be mapped cache-inhibited. The
+because the board's shared buffers must be mapped cache-inhibited. A
+68EC030 has no MMU and does not need `mmu.library`: the ZZ9000 library sets one
+of the CPU's access control registers instead. The 68EC040 and 68EC060 are not
+supported. The
 platform has the API version the firmware reports, so an app that needs 0.8
 (for example one packed with `AAR_PACK_RELOCS=1`) runs only on firmware that
 reports 0.8 or later. The platform takes 16

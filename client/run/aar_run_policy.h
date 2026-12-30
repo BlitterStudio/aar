@@ -510,7 +510,8 @@ static inline void aar_run_failure_line(char *buf, size_t size, const char *what
 }
 
 /* AAROpen. With no platform, or without a library the platform needs (the
- * ZZ9000 build needs mmu.library), the library answers AAR_E_NOSYS. */
+ * ZZ9000 build needs mmu.library except on a 68EC030), the library answers
+ * AAR_E_NOSYS. */
 static inline void aar_run_claim_failure_line(char *buf, size_t size, int rc,
                                               uint32_t reason)
 {

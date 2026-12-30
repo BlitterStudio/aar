@@ -137,7 +137,7 @@ struct aar_plat_ops {
     int (*attach)(struct aar_plat *p);
     void (*detach)(struct aar_plat *p);
 
-    /* AARQuery. Needs no claim and no mmu.library. */
+    /* AARQuery. Needs no claim and no mapping. */
     int (*query)(struct aar_plat *p, struct aar_plat_query *q);
 
     /*
@@ -146,7 +146,8 @@ struct aar_plat_ops {
      * checks AAR_CB_MAGIC and the handle, binds both queues from their
      * descriptors, and calls `release` if any of that fails. AAR_E_NORESOURCE
      * with *reason an AAR_REASON_*; AAR_E_NOSYS when the platform cannot map
-     * (ZZ9000: mmu.library is missing). `reason` is never NULL.
+     * (ZZ9000: neither mmu.library nor an access control register of the CPU
+     * can keep the board out of the data cache). `reason` is never NULL.
      */
     int (*claim)(struct aar_plat *p, struct aar_plat_claim *c, uint32_t *reason);
 
