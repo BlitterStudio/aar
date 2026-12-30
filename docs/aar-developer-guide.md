@@ -518,6 +518,45 @@ waits for the user without the file I/O timeout. Open the path yourself
 after a return of `1`; `0` means the user cancelled, and `AAR_E_NOSYS` means
 you need another way to choose a path.
 
+### Load large files with few requests
+
+Every file request is a round trip to the client, so a few large reads are
+much faster than many small ones. `fread` and `fseek` are slow for archives and
+other files read out of order: newlib reads in buffer-sized pieces and can drop
+the buffer on a seek. Use `open`, `read` and `lseek`, or `aar_file_open`,
+`aar_file_read` and `aar_file_seek`, with a cache of your own.
+
+If the file fits comfortably in memory, read it once into one buffer and parse
+it there. Use [`aar_get_heap_info`](aar-api.md#aar_get_heap_info) to choose the
+limit: the room left is the smaller of `limit - committed` and `pool_free`.
+The FBNeo port reads a file whole when it is no larger than 128 MiB or a
+quarter of that room, whichever is less. It keeps the contents until the game
+has loaded, because the emulator opens the same archive several times.
+
+For a larger file, put a small block cache behind your read and seek
+functions. FBNeo's cache works like this:
+
+- It holds four blocks and replaces the least recently used one.
+- A read outside the cached blocks loads 1 MiB, aligned to 1 MiB. If it
+  continues where the last load ended, it loads 4 MiB.
+- A read of 4 MiB or more goes straight into the caller's buffer.
+- A seek only changes the position kept by the cache. The file itself is
+  moved only when the next load needs it.
+
+If a library reads the file, connect the cache through the library's I/O
+callbacks, such as the libretro VFS interface, minizip's `ioapi` or SDL's
+`SDL_RWops`. The rest of the port can stay as it is. If the app probes for
+many optional files, remember which paths are missing, and forget an entry when
+the app creates that path.
+
+**ZZ9000 note.** On an A4000, replacing stdio with one read of the whole
+archive cut the load of a 1.4 MB FBNeo game from 23.4 to 1.1 seconds. A 73 MiB
+set loaded in 27.4 seconds whole and 30.0 seconds in blocks, but reading it
+whole used 57 MiB more memory at the peak. Use blocks to save memory.
+
+These reads wait for the client, and all threads of the app wait with them. To
+load during play, use the asynchronous calls below.
+
 ### Stream files without stalling the app
 
 Open the file before entering the frame loop. Use `aar_file_read_async` for
@@ -527,6 +566,8 @@ Keep the buffer alive and untouched. On each later frame, call
 `aar_file_collect`; on `AAR_E_BUSY`, handle input and render as usual, then
 poll again. `AAR_OK` from collect returns the I/O status and confirmed byte
 count separately. For a read, use the bytes only after collection.
+For continuous data such as music or video, use two buffers: play from one
+while the next read fills the other.
 
 The calls are optional. If submission returns `AAR_E_NOSYS`, or a client
 reports that status on collection, schedule the synchronous fallback
@@ -1782,7 +1823,8 @@ the Amiga.
    [audio rate and ring size granted by `aar_audio_open`](aar-api.md#aar_audio_open),
    not the rate you requested, to schedule the mixer.
 6. Load assets under the launcher's file root. Preload frequently used assets
-   before play and use [asynchronous file transfers](#stream-files-without-stalling-the-app)
+   before play with [few, large reads](#load-large-files-with-few-requests),
+   and use [asynchronous file transfers](#stream-files-without-stalling-the-app)
    when loading during play. For multiplayer, resolve names before entering
    the loop and use [nonblocking network I/O](#waiting-and-the-game-loop) in it.
 
