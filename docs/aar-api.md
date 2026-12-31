@@ -2182,7 +2182,8 @@ could be guessed. `AAR_E_IO` is a source that failed, or a stop. A NULL
 error, do not use the contents of `buf`. In the libc flavor `getentropy` is
 this call. Gate: `AAR_API_COVERS(api, random_bytes)` and a non-NULL slot.
 Missing slot: `AAR_E_NOSYS`. Minimum minor: 10.
-**ZZ9000:** the runtime does not provide the slot yet.
+**ZZ9000:** provided by firmware that implements API 0.10, when the card's
+noise source passed its checks at boot. Older firmware returns `AAR_E_NOSYS`.
 
 ### AAR_RANDOM_MAX
 

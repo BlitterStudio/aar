@@ -751,6 +751,7 @@ Mbed TLS, define `MBEDTLS_ENTROPY_HARDWARE_ALT` and
 `MBEDTLS_NO_PLATFORM_ENTROPY` and provide the poll function:
 
 ```c
+#define _DEFAULT_SOURCE 1   /* before the first include */
 #include <unistd.h>
 #include <mbedtls/entropy.h>
 
@@ -766,6 +767,10 @@ int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *ol
     return 0;
 }
 ```
+
+The SDK compiles C as strict C11, where newlib's headers declare `getentropy`
+and `arc4random` only with `_DEFAULT_SOURCE`. Without it the build stops with
+an implicit declaration error.
 
 The call is optional and new in minor 10. Where the runtime has no secure
 source, `getentropy` fails with `ENOSYS`: refuse HTTPS and tell the user. Never

@@ -190,8 +190,10 @@ FAT32 partition of the card's SD card.
 - Leave the slot NULL until all of this holds. An app can refuse HTTPS when the
   call is missing, but it cannot detect weak bytes.
 
-**ZZ9000 note.** The runtime does not provide the slot yet. The Zynq-7000 has
-no hardware random number generator.
+**ZZ9000 note.** The Zynq-7000 has no hardware random number generator.
+Firmware that implements API 0.10 seeds an HMAC-DRBG at boot from the noise of
+the chip's temperature sensor, and leaves the slot NULL when the noise fails
+its checks.
 
 ### Palette changes with the frame (client)
 
