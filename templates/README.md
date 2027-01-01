@@ -49,7 +49,7 @@ runs and the checks that need separate targets. These templates have fixed notes
 | `hello`, `freestanding` | 0 | 0 | none | none |
 | `pixels` | 0 | 0 | display | input |
 | `tone` | 0 | 0 | audio | none |
-| `mgl-conformance` | 0 | 0 | display, GL | none |
+| `mgl-conformance`, `mgl-mixed`, `mgl-stream`, `mgl-vertices` | 0 | 0 | display, GL | none |
 | `console` | 0 | 0 | none | input |
 | `membench` | 0 | 0 | none | display |
 | `cxx_hello` | 0 | 0 | none | none |
@@ -201,6 +201,98 @@ covers Workbench document arguments, menus, requesters and saving.
   implementation of the pattern.
 - `mgl_conformance.c`: MiniGL texture-environment conformance probe through
   `aar_gl_bind`; see the [probe manual](mgl-conformance-README.md).
+- `mgl_mixed.c`: run `make check-a32-mgl-mixed`, then
+  `aar-run build/a32/mgl-mixed.elf`. It draws `mgl-stream`'s changing textured
+  picture and an overlay of flat-shaded RGBA8 quads from vertex arrays in the
+  same GL context. It reads back all 640x480 pixels of 36 frames, each before
+  its swap, after two swapped frames that are not read. The checked frames
+  cover native, byte-swapped and RGBA8 uploads; picture with overlay, picture
+  alone and overlay alone; and 342, 683 and 1,366 quads. The app overwrites
+  its texture and vertex storage as soon as the GL call returns. With present
+  feedback, the last swap must be acknowledged. It ends with a
+  `mixed result=PASS` or `FAIL` line. A mismatch, a GL error or a stop gives
+  exit 1. Exit 2 means display open or GL bind failed. On ZZ9000, `aar-run
+  build/a32/mgl-mixed.elf --direct` requests the RGB565 lease; run both forms.
+  As with `mgl-stream`, a successful bind can still use a copy, so confirm
+  `[app] present: direct` in the UART log. Host: `mgl-mixed --headless`.
+- `mgl_stream.c`: run `make check-a32-mgl-stream`, then
+  `aar-run build/a32/mgl-stream.elf`. It streams a changing 496x384 RGB565
+  picture through four 256x256 RGB textures with nearest filtering. It compares
+  native words, byte-swapped words with `GL_UNPACK_SWAP_BYTES`, and RGBA8
+  expanded on the CPU. `--check` runs only the pixel checks: scaled output,
+  a draw queued before a partial update, the updated picture at 1:1, and
+  a native RGB565 restore using unpack skips and padded rows.
+  `scaled` counts differences from ideal nearest sampling. `adjacent` counts
+  how many of those pixels have a neighbouring texel's colour. `vs_native`
+  compares the scaled RGB565 output pixel by pixel with the native upload.
+  Even an adjacent sample counts as a mismatch.
+  A mismatch or GL error gives exit 1. Exit 2 means display open or GL bind
+  failed. The host runner can run `mgl-stream --headless -- --check`.
+  Each timing line averages 16 frames after two warm-ups. Times are elapsed
+  microseconds per stage, not cumulative. Generation and readback are outside
+  the timings. Upload includes the texture binds. `offscreen` omits swaps;
+  `present` includes a clear in the draw time and measures `aar_gl_swap`
+  after `glFinish`. A swap can return before scanout. `latest=1` means the
+  display granted frame replacement.
+
+  To time presentation without readback, run `aar-run build/a32/mgl-stream.elf
+  --pipeline swap565`. Replace `--pipeline` with `--finish` to call `glFinish`
+  before each swap. Inputs: `565`, `swap565`, `rgba8`. On ZZ9000, append
+  `--direct` to either command or to `--check` to request the RGB565 lease.
+  For direct mailbox runs, confirm both `latest=1` in the app and
+  `[app] present: direct` in the UART log. A successful bind can still use
+  a copy, and a direct bind without LATEST uses a different swap path.
+
+  Append `--trace` to `--pipeline` or `--finish`, after `--direct` if present,
+  to record when swaps returned and when frames were shown, without readback.
+  After the timing lines it prints:
+
+  ```
+  stream trace base_us=<us> frames=64 latches=<n>
+  swap <frame> <done> <submitted>
+  latch <time> <time> ...
+  stream trace dropped=<d> missing=<m>
+  ```
+
+  `base_us` is the `aar_time_us` value at the start of frame 0. All other times
+  are microseconds after it. There are 64 `swap` lines, frames 0 to 63: `done`
+  is taken before the swap (after `glFinish` with `--finish`, after the draw
+  calls otherwise) and `submitted` after the swap returns. `latch` lists each
+  distinct `aar_display_last_present_us` value seen, in order. The app samples
+  it after each texture upload, the draw, each swap and each acknowledgement,
+  so a latch replaced before the next sample is not seen. `missing` is
+  64 - `dropped` - `n`: frames neither replaced nor seen. The app does not
+  estimate their times, and a latch does not name its frame. A decreasing or
+  out-of-range latch time, or more than 64 latches, gives exit 1 and no trace.
+  The sampling calls add to the stage times of a traced run.
+
+  `first_us` runs from picture generation after setup to swap return and to
+  the first acknowledgement. After that acknowledgement, `batch` times 63
+  more frames through the last acknowledgement. Only the endpoints use
+  `AAR_PRESENT_GL` feedback. `steady` averages the 60 ordinary swaps between
+  two warm-ups and the last tracked frame. Total includes generation and
+  loop overhead. `drain_us` is the time left to acknowledgement when the
+  last swap returned (zero if already acknowledged). `replaced` counts LATEST
+  replacements in the batch, not in just the steady window. Submission rate
+  is not display rate, and acknowledgement is not a scanout timestamp.
+- `mgl_vertices.c`: `make check-a32-mgl-vertices`, then
+  `aar-run build/a32/mgl-vertices.elf`. A single `glDrawArrays(GL_QUADS)`
+  submits changing XYZ float and RGBA8 arrays at a 16-byte stride. At
+  `side=0`, the quads tile 496x384 without overlap (zero is a clear-only
+  control). The other cases keep 1,769 quads and vary the square side.
+  `pixels` counts submitted area including overdraw, not distinct pixels.
+  Times are mean microseconds over 16 frames after two warm-ups. `total`
+  includes the scissored clear, draw and finish. `read` is a separate
+  496x384 RGBA8 readback. To test whether reading affects the next draw,
+  use `--no-readback`: it checks pixels before and after the timing loop
+  but omits intervening reads and reports `read=0`.
+  There are no swaps. The flat pixel checks give the four corners different
+  colours and expect the fourth on both triangles. The smooth-shaded controls
+  use a single colour per quad. They test both sides
+  of the 2,048 and 8,192 index limits. `--check` skips timing runs
+  and checks two frames per case, including draw order and the border
+  outside the scissor. A mismatch or GL error gives exit 1. Exit 2 means
+  display open or GL bind failed. Host: `mgl-vertices --headless -- --check`.
 - `sbrk_smoke.c`: a link fixture, not a template. It pulls newlib `malloc` so
   the relocation check sees more than the `hello` pointer.
 - `cxx_hello.cpp`: the C++ template. A global object with a constructor and a

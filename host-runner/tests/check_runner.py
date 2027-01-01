@@ -522,6 +522,128 @@ def check_glconf(exe):
             raise SystemExit(f"mgl-conformance: {env}/{fmt}/{draw} did not pass on the host GL: {got}")
 
 
+def check_glmixed(exe):
+    proc = run(exe, ["--headless"])
+    if proc.returncode == 2:
+        gl_missing(proc, "glmixed")
+    expect_ok(proc)
+    lines = proc.stdout.decode("utf-8", "replace").splitlines()
+    # 36 checked frames, each read back before its swap, after two unread ones.
+    if "mixed result=PASS checked=36/36 bad_frames=0 mismatches=0 rendered=108" not in lines:
+        show(proc)
+        raise SystemExit("glmixed: the image and overlay did not pass all pixel checks")
+    if b" flips=108 " not in proc.stderr:
+        show(proc)
+        raise SystemExit("glmixed: expected 108 completed swaps")
+
+
+def check_glstream_trace(proc, kind):
+    def fail(why):
+        show(proc)
+        raise SystemExit(f"glstream: --{kind} --trace: {why}")
+
+    lines = proc.stdout.decode("utf-8", "replace").splitlines()
+    heads = [i for i, line in enumerate(lines)
+             if re.fullmatch(r"stream trace base_us=\d+ frames=64 latches=64", line)]
+    if len(heads) != 1:
+        fail("no single header with 64 latches")
+    trace = lines[heads[0] + 1:]
+    if len(trace) != 66 or trace[65] != "stream trace dropped=0 missing=0":
+        fail("expected 64 swaps, the latches and a clean summary")
+    swaps = []
+    for i, line in enumerate(trace[:64]):
+        m = re.fullmatch(rf"swap {i} (\d+) (\d+)", line)
+        if not m:
+            fail(f"bad swap line {i}: {line!r}")
+        swaps.append((int(m[1]), int(m[2])))
+    if not re.fullmatch(r"latch( \d+){64}", trace[64]):
+        fail("bad latch line")
+    latches = [int(value) for value in trace[64].split()[1:]]
+    # Headless SDL shows each frame inside its swap, so every latch, the last
+    # one included, lies between that frame's two times.
+    previous = 0
+    for i, ((done, submitted), latch) in enumerate(zip(swaps, latches)):
+        if not previous <= done <= latch <= submitted:
+            fail(f"frame {i} times out of order: {previous} {done} {latch} {submitted}")
+        previous = submitted
+
+
+def check_glstream(exe):
+    proc = run(exe, ["--headless", "--", "--check"])
+    if proc.returncode == 2:
+        gl_missing(proc, "glstream")
+    expect_ok(proc)
+    lines = proc.stdout.decode("utf-8", "replace").splitlines()
+    for mode in ("565", "swap565", "rgba8"):
+        if (f"stream {mode} scaled adjacent=0 vs_native=0" not in lines or
+                f"stream {mode} mismatches scaled=0 old=0 patched=0 restored=0" not in lines):
+            show(proc)
+            raise SystemExit(f"glstream: {mode} did not pass all pixel checks")
+
+    for kind in ("pipeline", "finish"):
+        # --dump-front reads back every swap, forcing synchronisation.
+        proc = run(exe, ["--headless", "--", f"--{kind}", "swap565"])
+        expect_ok(proc)
+        lines = proc.stdout.decode("utf-8", "replace").splitlines()
+        # A pipeline run calls no glFinish, so it has no finish time.
+        finish = "0" if kind == "pipeline" else r"\d+"
+        for pattern in (
+            rf"stream swap565 {kind} first_us submit=\d+ ack=\d+",
+            r"stream steady frames=60 mean_us generate=\d+ pack=\d+ upload=\d+ draw=\d+ "
+            rf"finish={finish} swap=\d+ total=\d+",
+            # Headless SDL completes every swap at once: nothing is replaced.
+            r"stream batch frames=63 elapsed_us=\d+ drain_us=\d+ replaced=0",
+        ):
+            if not any(re.fullmatch(pattern, line) for line in lines):
+                show(proc)
+                raise SystemExit(f"glstream: --{kind} swap565: no line matches {pattern!r}")
+        if any(line.startswith(("stream trace", "swap ", "latch")) for line in lines):
+            show(proc)
+            raise SystemExit(f"glstream: --{kind} swap565: trace output without --trace")
+        # The runner's flips count is the number of completed GL swaps.
+        if b" flips=64 " not in proc.stderr:
+            show(proc)
+            raise SystemExit(f"glstream: --{kind} swap565: expected 64 swaps")
+
+    for kind in ("pipeline", "finish"):
+        # No --dump-front: the swaps and latches keep their own timing.
+        proc = run(exe, ["--headless", "--", f"--{kind}", "rgba8", "--trace"])
+        expect_ok(proc)
+        check_glstream_trace(proc, kind)
+
+    for kind, mode in (("pipeline", "565"), ("pipeline", "swap565"), ("finish", "rgba8")):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "gl.bin")
+            proc = run(exe, ["--headless", "--dump-front", path, "--", f"--{kind}", mode])
+            expect_ok(proc)
+            with open(path, "rb") as fh:
+                data = fh.read()
+        # GL (100, 50) shows source texel (77, 53). Frame 63 gives 0x364f.
+        if len(data) != 640 * 480 * 2 or rgb565_at(data, 640, 100, 50, 480) != (0x36, 0x4F):
+            raise SystemExit(f"glstream: --{kind} {mode}: frame 63 is not in front")
+
+    proc = run(exe, ["--headless", "--", "--pipeline", "invalid"])
+    if proc.returncode != 10:
+        show(proc)
+        raise SystemExit(f"glstream: an invalid mode exited {proc.returncode}, expected 10")
+
+
+def check_glvertices(exe):
+    proc = run(exe, ["--headless", "--", "--check"])
+    if proc.returncode == 2:
+        gl_missing(proc, "glvertices")
+    expect_ok(proc)
+    lines = proc.stdout.decode("utf-8", "replace").splitlines()
+    cases = [("flat", n, 0) for n in (0, 1, 64, 512, 1365, 1366, 1769, 2452)]
+    cases += [("flat", 1769, side) for side in (4, 16, 32)]
+    cases += [("smooth", n, 0) for n in (341, 342, 1365, 1366)]
+    for shade, n, side in cases:
+        pixels = n * side * side if side else (496 * 384 if n else 0)
+        if f"vertices {shade} quads={n} side={side} pixels={pixels} mismatches=0" not in lines:
+            show(proc)
+            raise SystemExit(f"glvertices: {shade} coverage or order failed for {n} quads, side {side}")
+
+
 def check_glpixels(exe):
     proc = run(exe, ["--headless", "--", "conf:variant=pixels"])
     if proc.returncode == 2:
@@ -1579,6 +1701,9 @@ CHECKS = {
     "glwindow": check_glwindow,
     "glresize": check_glresize,
     "glconf": check_glconf,
+    "glmixed": check_glmixed,
+    "glstream": check_glstream,
+    "glvertices": check_glvertices,
     "glpixels": check_glpixels,
     "constop": check_constop,
     "sysinfo": check_sysinfo,

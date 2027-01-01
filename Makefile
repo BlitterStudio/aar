@@ -47,6 +47,9 @@ svcbench_SRCS := templates/svcbench.c
 memhog_SRCS := templates/memhog.c
 svcprobe_SRCS := templates/svcprobe.c
 mgl-conformance_SRCS := templates/mgl_conformance.c
+mgl-mixed_SRCS := templates/mgl_mixed.c
+mgl-stream_SRCS := templates/mgl_stream.c
+mgl-vertices_SRCS := templates/mgl_vertices.c
 filter_SRCS := templates/filter.c
 freestanding_SRCS := templates/freestanding.c
 freestanding_FREESTANDING := 1
@@ -88,7 +91,7 @@ $(foreach a,$(CONF_AREAS),$(eval conf_$(a)_SRCS := conformance/payloads/conf_$(a
 $(foreach a,$(CONF_AREAS),$(if $(wildcard $(CONF_DIR)/conf_$(a).ldlibs),$(eval conf_$(a)_LDLIBS := $(shell cat $(CONF_DIR)/conf_$(a).ldlibs))))
 $(foreach a,$(CONF_AREAS),$(if $(wildcard $(CONF_DIR)/conf_$(a).freestanding),$(eval conf_$(a)_FREESTANDING := 1)))
 
-TEMPLATES := hello pixels fault tone echo console membench isolate spin svcbench memhog svcprobe mgl-conformance filter freestanding fpenv ringflood cxx_hello
+TEMPLATES := hello pixels fault tone echo console membench isolate spin svcbench memhog svcprobe mgl-conformance mgl-mixed mgl-stream mgl-vertices filter freestanding fpenv ringflood cxx_hello
 EXAMPLES := notes breakout waveform-worker sysinfo filecopy nettail snake imageview player expander-worker glscene fire
 CHECK_APPS := $(TEMPLATES) $(EXAMPLES) sbrk_smoke cxx_hello_noexc $(CONF_APPS)
 
@@ -184,11 +187,14 @@ check-expect-note: $(EXPECT_TARGETS)
 
 define EXPECT_RULE
 .PHONY: expect-note-$(1)
-expect-note-$(1): $(foreach a,hello pixels tone mgl-conformance freestanding console membench cxx_hello,check-$(1)-$(a))
+expect-note-$(1): $(foreach a,hello pixels tone mgl-conformance mgl-mixed mgl-stream mgl-vertices freestanding console membench cxx_hello,check-$(1)-$(a))
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/hello.elf 0 0 0 0
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/pixels.elf 0 0 1 2
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/tone.elf 0 0 4 0
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/mgl-conformance.elf 0 0 9 0
+	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/mgl-mixed.elf 0 0 9 0
+	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/mgl-stream.elf 0 0 9 0
+	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/mgl-vertices.elf 0 0 9 0
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/freestanding.elf 0 0 0 0
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/console.elf 0 0 0 2
 	$$(PYTHON) $$(AAR_SDK)/tools/aar-check --expect-note $$(AAR_SDK)/build/$(1)/membench.elf 0 0 0 1
