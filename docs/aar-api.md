@@ -3231,16 +3231,21 @@ void aar_gl_swap(void);
 Flushes the GL front end and passes the frame to the platform to copy and
 flip. It parks as `aar_display_flip` does, but it may return before the frame
 is visible. The platform keeps at most two swapped frames in flight, the frame
-of this swap included. So when a swap returns, every frame from an earlier swap
-except the most recent one is visible. An app that needs its last frame visible
-without drawing another calls `aar_gl_swap` twice more. A pipelined platform
+of this swap included. Without `AAR_DISPCAP_LATEST`, two more swaps make
+the last frame visible. With `AAR_DISPCAP_LATEST`, a newer frame can replace
+it instead. If the surface offers present feedback, use `aar_display_present`
+with `AAR_PRESENT_GL` and poll for that frame's ID to check for acknowledgement.
+Acknowledgement does not guarantee physical scanout. A pipelined platform
 should also present a queued frame when the app next parks and at
 `aar_gl_unbind`. A frame still queued when the app ends may never be shown.
 Gate: `AAR_API_COVERS(api,
-gl_swap)`. Missing slot: returns. Minimum minor: 5. **ZZ9000:** it drains
-RasterIX and copies the context target into the bound P96 bitmap. A GL call that
-does not return is subject to the 10 second stuck-call limit; a call longer than
-50 ms is logged, not preempted.
+gl_swap)`. Missing slot: returns. Minimum minor: 5. **ZZ9000:** MiniGL can
+copy the frame to the P96 bitmap or render directly into a leased RGB565
+page. With direct presentation on `LATEST`, a worker can hand off a queued
+page when its GPU fence signals, even if the app makes no more swaps. A
+newer page can replace it before the display latches it. A GL call that
+does not return is subject to the 10 second stuck-call limit; a call longer
+than 50 ms is logged, not preempted.
 
 ### aar_gl_unbind
 
